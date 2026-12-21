@@ -1,0 +1,178 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rune::{Live, LiveText};
+use ytm_core::{PlayerEvent, Track, format_duration};
+
+use super::{State, spawn};
+
+const SEEK_STEP_SECONDS: f64 = 10.0;
+
+/// The queue and what mpv is doing with it.
+pub(crate) struct Playback {
+    pub(crate) queue: Vec<Track>,
+    pub(crate) current: Option<usize>,
+    pub(crate) paused: bool,
+    /// Between a click and mpv reporting the stream's duration.
+    pub(crate) buffering: bool,
+    /// Seconds; 0 until known.
+    pub(crate) duration: f64,
+    /// 0 to 1. Written from mpv's thread, drawn without running `view`.
+    pub(crate) progress: Live<f32>,
+    pub(crate) elapsed: LiveText,
+    /// Incremented by each play request, so a slow one that a newer one replaced can tell.
+    request: Arc<AtomicU64>,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            queue: Vec::new(),
+            current: None,
+            paused: true,
+            buffering: false,
+            duration: 0.0,
+            progress: Live::new(0.0),
+            elapsed: LiveText::new(""),
+            request: Arc::default(),
+        }
+    }
+}
+
+impl Playback {
+    pub(crate) fn now_playing(&self) -> Option<&Track> {
+        self.queue.get(self.current?)
+    }
+}
+
+impl State {
+    /// mpv reports the position about 15 times a second. Writing it into `Live` values redraws
+    /// only the progress bar and the time.
+    pub(super) fn player_events(&self) -> impl FnMut(PlayerEvent) + Send + 'static {
+        let (progress, elapsed) = (self.playback.progress.clone(), self.playback.elapsed.clone());
+        let handle = self.handle.clone();
+        let (mut duration, mut shown_second) = (0.0, u32::MAX);
+        move |event| match event {
+            PlayerEvent::Position(t) => {
+                if duration > 0.0 {
+                    progress.set((t / duration).clamp(0.0, 1.0) as f32);
+                }
+                let second = t as u32;
+                if second != shown_second {
+                    shown_second = second;
+                    elapsed.set(format_duration(second).as_str());
+                }
+            }
+            PlayerEvent::Duration(d) => {
+                duration = d;
+                handle.update(move |s, _| {
+                    s.playback.duration = d;
+                    s.playback.buffering = false;
+                });
+            }
+            PlayerEvent::Paused(paused) => handle.update(move |s, _| s.playback.paused = paused),
+            PlayerEvent::Ended => handle.update(|s, _| s.next()),
+            PlayerEvent::Failed => handle.update(|s, _| {
+                s.playback.buffering = false;
+                s.error = Some("mpv could not play this track".into());
+            }),
+        }
+    }
+
+    /// Plays a track from the main list the way YouTube Music does: the track, then its radio.
+    pub(crate) fn play_from_browse(&mut self, index: usize) {
+        let Some(track) = self.browse.tracks.get(index).cloned() else { return };
+        self.playback.queue = vec![track.clone()];
+        self.play_at(0);
+        let (Some(client), handle) = (self.client(), self.handle.clone()) else { return };
+        spawn("ytm-radio", move || {
+            let Ok(radio) = client.catalog().radio(&track.id) else { return };
+            handle.update(move |s, _| {
+                if s.playback.queue.first().is_some_and(|t| t.id == track.id) {
+                    s.playback.queue.extend(radio.into_iter().filter(|t| t.id != track.id));
+                    s.prefetch_next();
+                }
+            });
+        });
+    }
+
+    pub(crate) fn play_at(&mut self, index: usize) {
+        let (Some(client), Some(player)) = (self.client(), self.player().cloned()) else { return };
+        let Some(track) = self.playback.queue.get(index).cloned() else { return };
+        self.fetch_artwork(track.cover.iter().cloned().collect());
+        let playback = &mut self.playback;
+        playback.current = Some(index);
+        playback.buffering = true;
+        playback.duration = 0.0;
+        playback.progress.snap(0.0);
+        playback.elapsed.set("0:00");
+        self.error = None;
+
+        let request = playback.request.fetch_add(1, Ordering::SeqCst) + 1;
+        let (latest, handle) = (Arc::clone(&playback.request), self.handle.clone());
+        spawn("ytm-play", move || {
+            let played = client.streams().resolve(&track.id).and_then(|stream| {
+                if latest.load(Ordering::SeqCst) != request {
+                    return Ok(());
+                }
+                player.load(&stream)?;
+                client.library().record_play(&track)
+            });
+            handle.update(move |s, _| match played {
+                Ok(()) => s.prefetch_next(),
+                Err(err) => {
+                    s.playback.buffering = false;
+                    s.error = Some(format!("Could not play {}: {err}", track.title));
+                }
+            });
+        });
+    }
+
+    /// Resolving a stream can take seconds, so resolve the next track while this one plays.
+    /// `Streams` caches the result.
+    fn prefetch_next(&self) {
+        let next = self.playback.current.and_then(|i| self.playback.queue.get(i + 1));
+        let (Some(client), Some(next)) = (self.client(), next) else { return };
+        let id = next.id.clone();
+        spawn("ytm-prefetch", move || {
+            client.streams().resolve(&id).ok();
+        });
+    }
+
+    pub(crate) fn next(&mut self) {
+        match self.playback.current {
+            Some(i) if i + 1 < self.playback.queue.len() => self.play_at(i + 1),
+            _ => {
+                if let Some(player) = self.player() {
+                    player.stop().ok();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn previous(&mut self) {
+        if let Some(i) = self.playback.current {
+            self.play_at(i.saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn toggle_pause(&mut self) {
+        if let Some(player) = self.player() {
+            player.toggle_pause().ok();
+        }
+    }
+
+    pub(super) fn seek_forward(&self) {
+        self.seek_by(SEEK_STEP_SECONDS);
+    }
+
+    pub(super) fn seek_back(&self) {
+        self.seek_by(-SEEK_STEP_SECONDS);
+    }
+
+    fn seek_by(&self, seconds: f64) {
+        if let Some(player) = self.player() {
+            player.seek_relative(seconds).ok();
+        }
+    }
+}

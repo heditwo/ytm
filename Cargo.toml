@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/ytm", "crates/ytm-core"]
+default-members = ["crates/ytm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+repository = "https://github.com/heditwo/ytm"
+publish = false
+
+[workspace.dependencies]
+ytm-core = { path = "crates/ytm-core" }
+
+# Rune is pre-release: pin one `dev` revision and bump it on purpose.
+rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b" }
+
+aes = "0.8"
+dirs = "6"
+libmpv2 = "7"
+pbkdf2 = "0.12"
+reqwest = { version = "0.12", default-features = false }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustypipe = { version = "0.11", features = ["userdata"] }
+serde_json = "1"
+sha1 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tungstenite = "0.30"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
