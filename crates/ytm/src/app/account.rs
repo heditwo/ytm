@@ -43,14 +43,4 @@ impl State {
             }
         });
     }
-
-    /// A session taken from a browser goes stale as that browser rotates it.
-    pub(super) fn refresh_session(&self) {
-        let Some(client) = self.client() else { return };
-        spawn("ytm-refresh-session", move || {
-            if let Err(err) = client.refresh_session() {
-                eprintln!("ytm: could not refresh the session: {err}");
-            }
-        });
-    }
 }

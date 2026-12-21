@@ -4,22 +4,20 @@
 //! local port, polls the profile's cookies until YouTube's login cookie appears, then closes the
 //! window. It does not use the automation mode that Google refuses sign-in from.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
+use super::browser;
 use super::cookies::{Cookie, LOGIN_COOKIE, is_youtube};
 use crate::{Error, Result};
 
 /// The URL YouTube Music's own "Sign in" button opens.
 const SIGN_IN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true\
     &continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
-
-const BROWSERS: &[&str] =
-    &["chromium", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable"];
 
 const GIVE_UP_AFTER: Duration = Duration::from_secs(15 * 60);
 const POLL_EVERY: Duration = Duration::from_millis(500);
@@ -30,6 +28,7 @@ type Socket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 /// Opens the sign-in window and blocks until the user has signed in, then returns the YouTube
 /// cookies. Closing the window cancels.
 pub(super) fn sign_in(profile: &Path) -> Result<Vec<Cookie>> {
+    // --class names the window for Linux window managers; other platforms ignore it.
     let (mut window, mut devtools) =
         Window::open(profile, SIGN_IN_URL, &["--window-size=500,720", "--class=ytm-sign-in"])?;
     let deadline = Instant::now() + GIVE_UP_AFTER;
@@ -56,9 +55,8 @@ struct Window {
 
 impl Window {
     fn open(profile: &Path, url: &str, extra_args: &[&str]) -> Result<(Self, Socket)> {
-        let browser = find_browser().ok_or_else(|| {
-            Error::SignIn(format!("needs a Chromium-based browser; none of {} is installed", BROWSERS.join(", ")))
-        })?;
+        let browser = browser::find()
+            .ok_or_else(|| Error::SignIn(format!("needs a Chromium-based browser such as {}", browser::KNOWN)))?;
         std::fs::create_dir_all(profile)?;
         let port_file = profile.join("DevToolsActivePort");
         std::fs::remove_file(&port_file).ok();
@@ -117,11 +115,6 @@ impl Drop for Window {
         }
         self.child.wait().ok();
     }
-}
-
-fn find_browser() -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    BROWSERS.iter().find_map(|name| std::env::split_paths(&paths).map(|dir| dir.join(name)).find(|path| path.is_file()))
 }
 
 /// Once DevTools listens, Chromium writes its port and browser target path to this file.

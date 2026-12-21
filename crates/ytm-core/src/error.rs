@@ -18,6 +18,8 @@ pub enum Error {
     NoStream(String),
     #[error("sign-in: {0}")]
     SignIn(String),
+    #[error("system media controls: {0}")]
+    MediaControls(String),
     #[error("no {0} directory")]
     NoDirectory(&'static str),
     #[error(transparent)]
@@ -39,5 +41,12 @@ impl From<tungstenite::Error> for Error {
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
         Self::SignIn(format!("browser DevTools reply: {err}"))
+    }
+}
+
+#[cfg(windows)]
+impl From<windows::core::Error> for Error {
+    fn from(err: windows::core::Error) -> Self {
+        Self::MediaControls(err.to_string())
     }
 }

@@ -4,8 +4,11 @@
 //! elements and never mutates it outside event handlers. Network and disk work lives in
 //! `ytm-core` and runs on Rune's task pool.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod cli;
+mod console;
 mod ui;
 
 use rune::{App, AppSpec};
@@ -16,7 +19,11 @@ const TITLE: &str = "YouTube Music";
 const WINDOW_SIZE: (f32, f32) = (1120.0, 740.0);
 
 fn main() {
-    if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        console::attach_to_parent();
+    }
+    if let Some(code) = cli::run(&args) {
         std::process::exit(code);
     }
     let spec = AppSpec {

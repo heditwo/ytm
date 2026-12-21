@@ -72,33 +72,17 @@ impl Client {
     }
 
     /// Opens Google's sign-in page in a browser window that ytm owns and waits until the user
-    /// finishes. See [`crate::auth`] for why sign-in works this way.
+    /// finishes. This is how ytm signs in on every platform; see [`crate::auth`] for why.
     pub fn sign_in_with_window(&self) -> Result<()> {
         self.auth.sign_in_with_window()?;
         self.streams.invalidate();
         Ok(())
     }
 
-    /// Takes the YouTube session of a browser profile, such as `chromium` or
-    /// `chrome:Profile 1`, and takes it again at each [`Client::refresh_session`].
-    pub fn sign_in_from_browser(&self, browser: &str) -> Result<()> {
-        self.auth.sign_in_from_browser(browser)?;
-        self.streams.invalidate();
-        Ok(())
-    }
-
+    /// For machines without a browser: a Netscape cookies.txt file exported elsewhere.
     pub fn sign_in_with_cookies_txt(&self, cookies_txt: &str) -> Result<()> {
         self.auth.sign_in_with_cookies_txt(cookies_txt)?;
         self.streams.invalidate();
-        Ok(())
-    }
-
-    /// A session taken from a browser goes stale as that browser rotates its cookies, so take
-    /// it again. Does nothing for other sessions.
-    pub fn refresh_session(&self) -> Result<()> {
-        if self.auth.refresh()? {
-            self.streams.invalidate();
-        }
         Ok(())
     }
 
@@ -112,12 +96,12 @@ impl Client {
 /// rustypipe-botguard makes the PO tokens that unlock full streams. rustypipe finds it on PATH by
 /// itself; also look where `cargo install` puts it.
 fn botguard_bin() -> Option<PathBuf> {
-    const NAME: &str = "rustypipe-botguard";
-    let on_path =
-        std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(NAME).is_file()));
+    let name = format!("rustypipe-botguard{}", std::env::consts::EXE_SUFFIX);
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&name).is_file()));
     if on_path {
         return None;
     }
-    let cargo_bin = dirs::home_dir()?.join(".cargo/bin").join(NAME);
+    let cargo_bin = dirs::home_dir()?.join(".cargo").join("bin").join(name);
     cargo_bin.is_file().then_some(cargo_bin)
 }

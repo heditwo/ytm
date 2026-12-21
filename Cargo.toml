@@ -16,22 +16,24 @@ ytm-core = { path = "crates/ytm-core" }
 
 # Rune is pre-release: pin one `dev` revision and bump it on purpose.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b" }
-
-aes = "0.8"
 dirs = "6"
 libmpv2 = "7"
-pbkdf2 = "0.12"
 reqwest = { version = "0.12", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustypipe = { version = "0.11", features = ["userdata"] }
 serde_json = "1"
-sha1 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tungstenite = "0.30"
 
+# Platform media controls, so media keys work while another app has focus.
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+windows = { version = "0.101", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
+
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied rather than forbidden so one audited Windows console call can opt out.
+unsafe_code = "deny"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unreachable_pub = "warn"
 

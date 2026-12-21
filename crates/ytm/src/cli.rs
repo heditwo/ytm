@@ -7,9 +7,6 @@ use ytm_core::{Client, Error, Result};
 const USAGE: &str = "Usage:
   ytm                       Start the app
   ytm login                 Sign in with Google in a browser window
-  ytm login --from-browser <browser>
-                            Use the YouTube session of a browser profile, for example
-                            chromium or \"chrome:Profile 1\". ytm takes it again at each start.
   ytm login <cookies.txt>   Sign in with a Netscape cookies.txt file
   ytm logout                Sign out and forget the session";
 
@@ -41,7 +38,6 @@ fn login(args: &[String]) -> Result<String> {
             println!("Sign in with Google in the window that opens.");
             client.sign_in_with_window()?;
         }
-        [flag, browser] if flag == "--from-browser" => client.sign_in_from_browser(browser)?,
         [path] if !path.starts_with('-') => client.sign_in_with_cookies_txt(&std::fs::read_to_string(path)?)?,
         _ => return Err(Error::SignIn(USAGE.into())),
     }

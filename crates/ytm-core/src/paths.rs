@@ -1,11 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
 
-/// Where ytm keeps its files, following the XDG base directories.
+/// Where ytm keeps its files: `~/.local/share/ytm` and `~/.cache/ytm` on Linux,
+/// `%LOCALAPPDATA%\ytm` on Windows. Local, not roaming, because the session must not follow
+/// the user to other machines.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
     /// Long-lived state: the library database, the session, rustypipe's cache.
@@ -16,11 +17,17 @@ pub(crate) struct Paths {
 
 impl Paths {
     pub(crate) fn resolve() -> Result<Self> {
-        let data = dirs::data_dir().ok_or(Error::NoDirectory("data"))?.join("ytm");
-        let cache = dirs::cache_dir().ok_or(Error::NoDirectory("cache"))?.join("ytm");
+        let data = dirs::data_local_dir().ok_or(Error::NoDirectory("data"))?.join("ytm");
+        // Windows has one local app data folder for both.
+        let cache = if cfg!(windows) {
+            data.join("cache")
+        } else {
+            dirs::cache_dir().ok_or(Error::NoDirectory("cache"))?.join("ytm")
+        };
         let paths = Self { data, cache };
         fs::create_dir_all(&paths.data)?;
         fs::create_dir_all(paths.thumbnails())?;
+        paths.remove_legacy_files();
         Ok(paths)
     }
 
@@ -42,11 +49,6 @@ impl Paths {
         self.data.join("cookies.txt")
     }
 
-    /// The browser to take the session from again at each start, if the user chose one.
-    pub(crate) fn session_source(&self) -> PathBuf {
-        self.data.join("sign-in-browser.txt")
-    }
-
     /// The private browser profile of the sign-in window.
     pub(crate) fn sign_in_profile(&self) -> PathBuf {
         self.data.join("sign-in-browser")
@@ -59,20 +61,36 @@ impl Paths {
     pub(crate) fn botguard_snapshot(&self) -> PathBuf {
         self.cache.join("botguard-snapshot.bin")
     }
+
+    /// Before sign-in used only the sign-in window, this named a browser profile to take the
+    /// session from at each start.
+    fn remove_legacy_files(&self) {
+        remove_if_exists(&self.data.join("sign-in-browser.txt")).ok();
+    }
 }
 
-/// Writes a file that only the owner can read, without a moment where it is readable by others.
+/// Writes a file that only the owner can read. On Unix it is created with mode 600, so it is
+/// never readable by others; on Windows the per-user app data folder already restricts it.
 pub(crate) fn write_private(path: &Path, contents: &str) -> Result<()> {
-    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
     restrict_to_owner(path)?;
     file.write_all(contents.as_bytes())?;
     Ok(())
 }
 
+/// Makes an existing file owner-only on Unix. A no-op on Windows; see [`write_private`].
 pub(crate) fn restrict_to_owner(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     if path.exists() {
+        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -89,14 +107,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn private_files_are_owner_only() {
+    fn writes_private_files() {
         let dir = std::env::temp_dir().join(format!("ytm-paths-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("secret");
         fs::write(&path, "old").unwrap();
         write_private(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         remove_if_exists(&dir).unwrap();
         assert!(!dir.exists());
     }

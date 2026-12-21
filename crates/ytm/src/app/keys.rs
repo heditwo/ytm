@@ -1,4 +1,5 @@
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, MediaKey, Tx};
+use ytm_core::{MediaCommand, MediaControls};
 
 use super::State;
 
@@ -13,7 +14,25 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => s.seek_forward(),
         Key::Left => s.seek_back(),
         Key::Command('q') => tx.quit(),
+        Key::Media(key) if !MediaControls::OWNS_FOCUSED_KEYS => match media_command(*key) {
+            Some(command) => s.run_media_command(command),
+            None => return false,
+        },
         _ => return false,
     }
     true
+}
+
+fn media_command(key: MediaKey) -> Option<MediaCommand> {
+    Some(match key {
+        MediaKey::PlayPause => MediaCommand::TogglePause,
+        MediaKey::Play => MediaCommand::Play,
+        MediaKey::Pause => MediaCommand::Pause,
+        MediaKey::Next => MediaCommand::Next,
+        MediaKey::Previous => MediaCommand::Previous,
+        MediaKey::Stop => MediaCommand::Stop,
+        MediaKey::FastForward => MediaCommand::SeekBy(super::playback::SEEK_STEP_SECONDS),
+        MediaKey::Rewind => MediaCommand::SeekBy(-super::playback::SEEK_STEP_SECONDS),
+        _ => return None,
+    })
 }

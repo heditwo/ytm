@@ -8,13 +8,14 @@ mod account;
 mod artwork;
 mod browse;
 mod keys;
+mod media;
 mod playback;
 mod scenes;
 
 use std::sync::Arc;
 
 use rune::{AppHandle, Tx, Waker};
-use ytm_core::{Client, Player};
+use ytm_core::{Client, MediaControls, Player};
 
 pub(crate) use account::Account;
 pub(crate) use artwork::Artwork;
@@ -39,6 +40,8 @@ pub(crate) struct State {
 struct Services {
     client: Arc<Client>,
     player: Player,
+    /// `None` when the system has no media controls service, such as no D-Bus session.
+    media: Option<Arc<MediaControls>>,
 }
 
 impl State {
@@ -66,19 +69,27 @@ impl State {
         self.services.as_ref().map(|s| &s.player)
     }
 
+    fn media(&self) -> Option<&MediaControls> {
+        self.services.as_ref()?.media.as_deref()
+    }
+
     /// Opens the database, the YouTube client and mpv after the first frame, so the window
     /// shows at once.
     pub(crate) fn start(&mut self) {
         let handle = self.handle.clone();
         let events = self.player_events();
+        let media_commands = self.media_commands();
         spawn("ytm-start", move || {
             let opened = Client::open().and_then(|client| Ok((client, Player::new(events)?)));
+            let media = MediaControls::new(media_commands)
+                .inspect_err(|err| eprintln!("ytm: media keys are off: {err}"))
+                .ok()
+                .map(Arc::new);
             handle.update(move |s, _| match opened {
                 Ok((client, player)) => {
                     s.account.signed_in = client.is_signed_in();
-                    s.services = Some(Services { client: Arc::new(client), player });
+                    s.services = Some(Services { client: Arc::new(client), player, media });
                     s.show_library(if s.account.signed_in { LibraryTab::Liked } else { LibraryTab::Recent });
-                    s.refresh_session();
                 }
                 Err(err) => s.error = Some(format!("Could not start: {err}")),
             });
