@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Music
+GenericName=Music Player
+Comment=Native YouTube Music client
+Exec=ytm
+Icon=io.github.heditwo.ytm
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=youtube;music;ytm;
+StartupWMClass=io.github.heditwo.ytm

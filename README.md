@@ -18,6 +18,8 @@ You need Rust 1.88 or later, `mpv` (for `libmpv.so`), and one of Deno, Node or Q
 cargo run --release
 ```
 
+To install it for your user, with an entry and icon in the app launcher, run `scripts/install-linux.sh`. It installs `ytm` in `~/.local/bin`.
+
 ### Windows
 
 Get `ytm-windows-x86_64.zip` (see [Build for Windows](#build-for-windows)), extract it to a folder and start `ytm.exe`. You install nothing else: the zip holds `ytm.exe`, `libmpv-2.dll`, `yt-dlp.exe` and `qjs.exe`, and ytm uses them from its own folder.

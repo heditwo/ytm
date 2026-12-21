@@ -1,0 +1,2 @@
+// Windows resources: the executable's icon, as Explorer, the taskbar and Alt+Tab show it.
+1 ICON "../../assets/icon/ytm.ico"
