@@ -1,0 +1,555 @@
+//! Disk caches for resolved stream URLs and downloaded audio.
+//!
+//! Stream URLs live in `<cache>/streams/urls.json` until YouTube expires them. Downloaded audio
+//! lives in `<cache>/audio/<id>.<ext>`, with the stream's gain in `<id>.json`. A local file
+//! replaces the network URL on later resolves and is evicted least recently used above the cap.
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+use tokio::runtime::Handle;
+use url::Url;
+
+use super::Stream;
+use crate::{Error, Result};
+
+/// Bounds each HTTP request; googlevideo can refuse unbounded requests.
+const CHUNK_SIZE: u64 = 10 * 1024 * 1024;
+/// Total size above which the least recently used audio files are removed.
+const AUDIO_CACHE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+const LOCAL_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+const AUDIO_EXTENSIONS: [&str; 2] = ["webm", "m4a"];
+
+pub(crate) struct DiskCache {
+    urls: UrlCache,
+    audio: AudioCache,
+}
+
+impl DiskCache {
+    pub(crate) fn new(rt: Handle, http: reqwest::Client, url_dir: PathBuf, audio_dir: PathBuf) -> Self {
+        Self { urls: UrlCache::new(url_dir), audio: AudioCache::new(rt, http, audio_dir) }
+    }
+
+    pub(crate) fn load_url(&self, track_id: &str) -> Option<Stream> {
+        self.urls.load(track_id)
+    }
+
+    pub(crate) fn save_url(&self, track_id: &str, stream: &Stream) -> Result<()> {
+        self.urls.save(track_id, stream)
+    }
+
+    pub(crate) fn clear_urls(&self) -> Result<()> {
+        self.urls.clear()
+    }
+
+    pub(crate) fn cached_audio(&self, track_id: &str) -> Option<Stream> {
+        self.audio.cached(track_id)
+    }
+
+    pub(crate) fn start_download(&self, track_id: &str, stream: &Stream) {
+        self.audio.start_download(track_id, stream);
+    }
+}
+
+struct UrlEntry {
+    url: String,
+    user_agent: Option<String>,
+    gain_db: f64,
+    expires_at: u64,
+}
+
+impl UrlEntry {
+    fn to_json(&self) -> Value {
+        json!({
+            "url": self.url,
+            "user_agent": self.user_agent,
+            "gain_db": self.gain_db,
+            "expires_at": self.expires_at,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            url: value.get("url")?.as_str()?.to_owned(),
+            user_agent: value.get("user_agent").and_then(Value::as_str).map(str::to_owned),
+            gain_db: value.get("gain_db").and_then(Value::as_f64).unwrap_or(0.0),
+            expires_at: value.get("expires_at")?.as_u64()?,
+        })
+    }
+}
+
+struct UrlCache {
+    dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl UrlCache {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir, lock: Mutex::default() }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join("urls.json")
+    }
+
+    fn load(&self, track_id: &str) -> Option<Stream> {
+        let _guard = self.lock.lock().unwrap();
+        let raw = fs::read_to_string(self.path()).ok()?;
+        let Ok(Value::Object(mut entries)) = serde_json::from_str::<Value>(&raw) else {
+            return None;
+        };
+        let now = unix_now();
+        let before = entries.len();
+        let mut matched = None;
+        entries.retain(|id, value| {
+            let Some(entry) = UrlEntry::from_json(value) else {
+                return false;
+            };
+            if entry.expires_at <= now {
+                return false;
+            }
+            if id.as_str() == track_id {
+                matched = Some(entry);
+            }
+            true
+        });
+        if entries.len() != before {
+            let _ = self.write_entries(&entries);
+        }
+        let entry = matched?;
+        Some(Stream {
+            url: entry.url,
+            user_agent: entry.user_agent,
+            gain_db: entry.gain_db,
+            expires: Instant::now() + Duration::from_secs(entry.expires_at - now),
+        })
+    }
+
+    fn save(&self, track_id: &str, stream: &Stream) -> Result<()> {
+        let remaining = stream.expires.saturating_duration_since(Instant::now()).as_secs();
+        if remaining == 0 {
+            return Ok(());
+        }
+        let entry = UrlEntry {
+            url: stream.url.clone(),
+            user_agent: stream.user_agent.clone(),
+            gain_db: stream.gain_db,
+            expires_at: unix_now() + remaining,
+        };
+        let _guard = self.lock.lock().unwrap();
+        let mut entries = read_entries(&self.path());
+        let now = unix_now();
+        entries.retain(|_, value| UrlEntry::from_json(value).is_some_and(|entry| entry.expires_at > now));
+        entries.insert(track_id.to_owned(), entry.to_json());
+        self.write_entries(&entries)
+    }
+
+    fn clear(&self) -> Result<()> {
+        let _guard = self.lock.lock().unwrap();
+        remove_file_if_exists(&self.path())
+    }
+
+    fn write_entries(&self, entries: &Map<String, Value>) -> Result<()> {
+        if entries.is_empty() {
+            return remove_file_if_exists(&self.path());
+        }
+        fs::create_dir_all(&self.dir)?;
+        let text = serde_json::to_string(&Value::Object(entries.clone()))
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        fs::write(self.path(), text)?;
+        Ok(())
+    }
+}
+
+fn read_entries(path: &Path) -> Map<String, Value> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| match value {
+            Value::Object(entries) => Some(entries),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+}
+
+struct AudioCache {
+    rt: Handle,
+    http: reqwest::Client,
+    dir: PathBuf,
+    downloads: Arc<Mutex<HashSet<String>>>,
+}
+
+impl AudioCache {
+    fn new(rt: Handle, http: reqwest::Client, dir: PathBuf) -> Self {
+        Self { rt, http, dir, downloads: Arc::default() }
+    }
+
+    fn cached(&self, track_id: &str) -> Option<Stream> {
+        let name = safe_name(track_id);
+        for ext in AUDIO_EXTENSIONS {
+            let path = self.dir.join(format!("{name}.{ext}"));
+            if path.is_file() {
+                touch(&path);
+                let gain_db = read_gain(&self.dir.join(format!("{name}.json"))).unwrap_or(0.0);
+                return Some(Stream {
+                    url: path.to_string_lossy().into_owned(),
+                    user_agent: None,
+                    gain_db,
+                    expires: Instant::now() + LOCAL_LIFETIME,
+                });
+            }
+        }
+        None
+    }
+
+    fn start_download(&self, track_id: &str, stream: &Stream) {
+        let name = safe_name(track_id);
+        if AUDIO_EXTENSIONS.iter().any(|ext| self.dir.join(format!("{name}.{ext}")).is_file()) {
+            return;
+        }
+        let in_flight = {
+            let mut downloads = self.downloads.lock().unwrap();
+            if !downloads.insert(track_id.to_owned()) {
+                return;
+            }
+            InFlightGuard { downloads: Arc::clone(&self.downloads), track_id: track_id.to_owned() }
+        };
+        let http = self.http.clone();
+        let dir = self.dir.clone();
+        let url = stream.url.clone();
+        let user_agent = stream.user_agent.clone();
+        let gain_db = stream.gain_db;
+        let ext = audio_ext(&url);
+        let track = track_id.to_owned();
+        self.rt.spawn(async move {
+            let _in_flight = in_flight;
+            let result = download_audio(&http, &dir, &name, &url, user_agent.as_deref(), ext, gain_db).await;
+            if let Err(err) = result {
+                eprintln!("ytm: could not cache audio for {track}: {err}");
+            }
+        });
+    }
+}
+
+struct InFlightGuard {
+    downloads: Arc<Mutex<HashSet<String>>>,
+    track_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut downloads) = self.downloads.lock() {
+            downloads.remove(&self.track_id);
+        }
+    }
+}
+
+struct PartialFile {
+    path: PathBuf,
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        fs::remove_file(&self.path).ok();
+    }
+}
+
+async fn download_audio(
+    http: &reqwest::Client,
+    dir: &Path,
+    name: &str,
+    url: &str,
+    user_agent: Option<&str>,
+    ext: &str,
+    gain_db: f64,
+) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let final_path = dir.join(format!("{name}.{ext}"));
+    let part_path = dir.join(format!("{name}.{ext}.part"));
+    let partial = PartialFile { path: part_path.clone() };
+    {
+        let mut file = File::create(&part_path)?;
+        fetch_ranges(http, url, user_agent, &mut file).await?;
+        file.flush()?;
+    }
+    let sidecar = dir.join(format!("{name}.json"));
+    let gain = serde_json::to_string(&json!({ "gain_db": gain_db }))
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    fs::write(&sidecar, gain)?;
+    if let Err(err) = fs::rename(&part_path, &final_path) {
+        fs::remove_file(&sidecar).ok();
+        return Err(err.into());
+    }
+    drop(partial);
+    evict_lru(dir, AUDIO_CACHE_LIMIT);
+    Ok(())
+}
+
+async fn fetch_ranges(http: &reqwest::Client, url: &str, user_agent: Option<&str>, file: &mut File) -> Result<()> {
+    let mut start: u64 = 0;
+    let mut total: Option<u64> = None;
+    loop {
+        let end = start + CHUNK_SIZE - 1;
+        let mut request = http.get(url).header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+        if let Some(agent) = user_agent {
+            request = request.header(reqwest::header::USER_AGENT, agent);
+        }
+        let response = request.send().await?.error_for_status()?;
+        let status = response.status();
+        if start == 0 && status == reqwest::StatusCode::OK {
+            let bytes = response.bytes().await?;
+            file.write_all(&bytes)?;
+            return Ok(());
+        }
+        if status != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(invalid_data("unexpected HTTP status for ranged audio request"));
+        }
+        if total.is_none() {
+            total = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(content_range_total);
+        }
+        let bytes = response.bytes().await?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        file.write_all(&bytes)?;
+        start += bytes.len() as u64;
+        match total {
+            Some(total) if start >= total => return Ok(()),
+            Some(_) => {}
+            None if (bytes.len() as u64) < CHUNK_SIZE => return Ok(()),
+            None => {}
+        }
+    }
+}
+
+fn content_range_total(header: &str) -> Option<u64> {
+    header.rsplit_once('/').and_then(|(_, total)| total.trim().parse().ok())
+}
+
+fn invalid_data(message: &str) -> Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message).into()
+}
+
+fn touch(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        file.set_modified(SystemTime::now()).ok();
+    }
+}
+
+fn read_gain(path: &Path) -> Option<f64> {
+    let raw = fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    value.get("gain_db")?.as_f64()
+}
+
+fn audio_ext(url: &str) -> &'static str {
+    let mime = Url::parse(url)
+        .ok()
+        .and_then(|url| url.query_pairs().find(|(key, _)| key == "mime").map(|(_, value)| value.into_owned()))
+        .unwrap_or_default();
+    ext_from_mime(&mime)
+}
+
+fn ext_from_mime(mime: &str) -> &'static str {
+    if mime.contains("webm") {
+        "webm"
+    } else if mime.contains("mp4") || mime.contains("m4a") {
+        "m4a"
+    } else {
+        "webm"
+    }
+}
+
+fn safe_name(track_id: &str) -> String {
+    let name: String =
+        track_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    if name.is_empty() { "_".into() } else { name }
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext))
+}
+
+fn evict_lru(dir: &Path, limit: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !is_audio_file(&path) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), path))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    if total <= limit {
+        return;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    for (_, len, path) in files {
+        if total <= limit {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            fs::remove_file(path.with_extension("json")).ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ytm-disk-cache-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn entry(url: &str, expires_at: u64) -> Value {
+        json!({ "url": url, "user_agent": "ua", "gain_db": -1.5, "expires_at": expires_at })
+    }
+
+    #[test]
+    fn url_cache_prunes_expired_entries() {
+        let dir = temp_dir("url-expiry");
+        let cache = UrlCache::new(dir.clone());
+        let now = unix_now();
+        let entries = json!({
+            "old": entry("https://old", now.saturating_sub(10)),
+            "fresh": entry("https://fresh", now + 3600),
+        });
+        fs::write(dir.join("urls.json"), entries.to_string()).unwrap();
+
+        assert!(cache.load("old").is_none());
+        let raw = fs::read_to_string(dir.join("urls.json")).unwrap();
+        let remaining: Value = serde_json::from_str(&raw).unwrap();
+        assert!(remaining.get("old").is_none());
+        assert!(remaining.get("fresh").is_some());
+
+        let fresh = cache.load("fresh").unwrap();
+        assert_eq!(fresh.url, "https://fresh");
+        assert_eq!(fresh.user_agent.as_deref(), Some("ua"));
+        assert_eq!(fresh.gain_db, -1.5);
+        assert!(fresh.expires > Instant::now());
+
+        cache.clear().unwrap();
+        assert!(!dir.join("urls.json").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn url_cache_saves_stream_expiry() {
+        let dir = temp_dir("url-save");
+        let cache = UrlCache::new(dir.clone());
+        let stream = Stream {
+            url: "https://example/audio?mime=audio%2Fwebm".into(),
+            user_agent: Some("agent".into()),
+            gain_db: -2.0,
+            expires: Instant::now() + Duration::from_secs(120),
+        };
+        cache.save("track", &stream).unwrap();
+        let loaded = cache.load("track").unwrap();
+        assert_eq!(loaded.url, stream.url);
+        assert_eq!(loaded.user_agent, stream.user_agent);
+        assert_eq!(loaded.gain_db, stream.gain_db);
+        let remaining = loaded.expires.saturating_duration_since(Instant::now());
+        assert!(remaining > Duration::from_secs(100) && remaining <= Duration::from_secs(120));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detects_audio_extension_from_mime_param() {
+        assert_eq!(
+            audio_ext("https://r1.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm%3B+codecs%3D%22opus%22"),
+            "webm"
+        );
+        assert_eq!(audio_ext("https://r1.googlevideo.com/videoplayback?mime=audio%2Fmp4&itag=140"), "m4a");
+        assert_eq!(ext_from_mime("audio/webm; codecs=\"opus\""), "webm");
+        assert_eq!(ext_from_mime("audio/mp4; codecs=\"mp4a.40.2\""), "m4a");
+    }
+
+    #[test]
+    fn evicts_least_recently_used_audio_files() {
+        let dir = temp_dir("lru");
+        for (name, age) in [("old", 1u64), ("middle", 2), ("new", 3)] {
+            let path = dir.join(format!("{name}.webm"));
+            fs::write(&path, vec![0u8; 100]).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(age)).unwrap();
+        }
+        fs::write(dir.join("old.json"), "{\"gain_db\":0}").unwrap();
+        fs::write(dir.join("stray.part"), vec![0u8; 500]).unwrap();
+
+        evict_lru(&dir, 250);
+
+        assert!(!dir.join("old.webm").exists());
+        assert!(!dir.join("old.json").exists());
+        assert!(dir.join("middle.webm").exists());
+        assert!(dir.join("new.webm").exists());
+        assert!(dir.join("stray.part").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_download_leaves_no_part_file() {
+        let dir = temp_dir("part-cleanup");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for attempt in 0..2 {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = std::io::Read::read(&mut socket, &mut buf);
+                let response: &[u8] = if attempt == 0 {
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/5\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"
+                } else {
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = std::io::Write::write_all(&mut socket, response);
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let http = reqwest::Client::new();
+        let url = format!("http://{addr}/audio");
+        let result = runtime.block_on(download_audio(&http, &dir, "track", &url, None, "webm", -1.0));
+        assert!(result.is_err());
+        let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.path()).collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        server.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

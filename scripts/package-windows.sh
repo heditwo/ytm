@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-compiles ytm for Windows from Linux and packages it with its runtime files:
-#   dist/ytm-windows-x86_64.zip  →  ytm.exe, libmpv-2.dll, yt-dlp.exe, deno.exe
+#   dist/ytm-windows-x86_64.zip  →  ytm.exe, libmpv-2.dll, yt-dlp.exe, qjs.exe
 #
 # Needs: rustup with the x86_64-pc-windows-msvc target, cargo-xwin, gh, bsdtar, llvm-readobj,
 # llvm-dlltool and zip. ytm uses helpers from its own folder first, so the zip needs nothing
@@ -33,17 +33,17 @@ if [[ ! -f $work/yt-dlp.exe ]]; then
     gh release download --repo yt-dlp/yt-dlp --pattern yt-dlp.exe --dir "$work" --clobber
 fi
 
-# yt-dlp runs YouTube's JavaScript challenge in Deno.
-if [[ ! -f $work/deno.exe ]]; then
-    gh release download --repo denoland/deno --pattern deno-x86_64-pc-windows-msvc.zip --dir "$work" --clobber
-    bsdtar -xf "$work/deno-x86_64-pc-windows-msvc.zip" -C "$work"
+# ytm preprocesses YouTube's player once per player version with quickjs-ng's qjs.
+if [[ ! -f $work/qjs.exe ]]; then
+    gh release download --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe --dir "$work" --clobber
+    mv "$work/qjs-windows-x86_64.exe" "$work/qjs.exe"
 fi
 
 (cd "$root" && MPV_LIB_DIR=$work cargo xwin build --release --target "$target")
 
 stage=$work/ytm
 rm -rf "$stage" && mkdir -p "$stage"
-cp "$root/target/$target/release/ytm.exe" "$work/libmpv-2.dll" "$work/yt-dlp.exe" "$work/deno.exe" "$stage/"
+cp "$root/target/$target/release/ytm.exe" "$work/libmpv-2.dll" "$work/yt-dlp.exe" "$work/qjs.exe" "$stage/"
 rm -f "$dist/ytm-windows-x86_64.zip"
 (cd "$stage" && zip -q -9 "$dist/ytm-windows-x86_64.zip" ./*)
 echo "$dist/ytm-windows-x86_64.zip"

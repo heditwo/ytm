@@ -19,12 +19,15 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e850
 dirs = "6"
 libmpv2 = "7"
 reqwest = { version = "0.12", default-features = false }
+# Must match rustypipe's: two QuickJS builds in one binary would clash on C symbols.
+rquickjs = "0.9"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustypipe = { version = "0.11", features = ["userdata"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tungstenite = "0.30"
+url = "2"
 
 # Platform media controls, so media keys work while another app has focus.
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }

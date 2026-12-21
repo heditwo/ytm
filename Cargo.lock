@@ -3713,6 +3713,7 @@ dependencies = [
  "dirs",
  "libmpv2",
  "reqwest",
+ "rquickjs",
  "rusqlite",
  "rustypipe",
  "serde_json",
@@ -3720,6 +3721,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tungstenite",
+ "url",
  "windows 0.101.0",
 ]
 

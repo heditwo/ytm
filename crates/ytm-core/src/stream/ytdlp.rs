@@ -13,11 +13,10 @@ const ASSUMED_LIFETIME: Duration = Duration::from_secs(60 * 60);
 pub(super) fn resolve(track_id: &str, session_cookies: Option<&Path>) -> Result<Stream> {
     let mut command = process::helper("yt-dlp");
     command.args(["--format", "bestaudio", "--get-url", "--no-warnings", "--no-playlist"]);
-    // YouTube gates streams behind a JavaScript challenge, which yt-dlp runs in Deno. Packaged
-    // builds ship Deno next to ytm; elsewhere yt-dlp finds a runtime on PATH. QuickJS would be
-    // 2 MB instead of 100, but takes about 15 s per track against Deno's 5.
-    if let Some(deno) = process::bundled("deno") {
-        command.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
+    // yt-dlp needs a JavaScript runtime for YouTube's challenges. It finds Deno on its own; point
+    // it at QuickJS when that is what ships next to ytm.
+    if let Some(qjs) = process::bundled("qjs") {
+        command.arg("--js-runtimes").arg(format!("quickjs:{}", qjs.display()));
     }
     if let Some(cookies) = session_cookies {
         command.arg("--cookies").arg(cookies);

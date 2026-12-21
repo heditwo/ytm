@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use rustypipe::client::RustyPipe;
@@ -32,18 +31,22 @@ impl Client {
         let runtime = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?);
         let rustypipe = {
             let _guard = runtime.enter();
-            let mut builder =
-                RustyPipe::builder().storage_dir(paths.data()).botguard_snapshot_file(paths.botguard_snapshot());
-            if let Some(bin) = botguard_bin() {
-                builder = builder.botguard_bin(bin);
-            }
-            builder.build()?
+            // ytm makes its own player requests and needs no PO tokens.
+            RustyPipe::builder().storage_dir(paths.data()).no_botguard().build()?
         };
         let rt = runtime.handle().clone();
         let http = reqwest::Client::new();
         Ok(Self {
             catalog: Catalog::new(rt.clone(), rustypipe.clone()),
-            streams: Streams::new(rt.clone(), rustypipe.clone(), http.clone(), paths.cookies_txt()),
+            streams: Streams::new(
+                rt.clone(),
+                rustypipe.clone(),
+                http.clone(),
+                paths.cookies_txt(),
+                paths.challenges(),
+                paths.stream_cache(),
+                paths.audio_cache(),
+            ),
             library: Library::open(&paths.library_db())?,
             artwork: Artwork::new(rt.clone(), http, paths.thumbnails()),
             auth: Auth::new(rt, rustypipe, paths),
@@ -91,17 +94,4 @@ impl Client {
         self.streams.invalidate();
         Ok(())
     }
-}
-
-/// rustypipe-botguard makes the PO tokens that unlock full streams. rustypipe finds it on PATH by
-/// itself; also look where `cargo install` puts it.
-fn botguard_bin() -> Option<PathBuf> {
-    let name = format!("rustypipe-botguard{}", std::env::consts::EXE_SUFFIX);
-    let on_path = std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&name).is_file()));
-    if on_path {
-        return None;
-    }
-    let cargo_bin = dirs::home_dir()?.join(".cargo").join("bin").join(name);
-    cargo_bin.is_file().then_some(cargo_bin)
 }

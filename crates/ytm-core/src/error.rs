@@ -16,6 +16,8 @@ pub enum Error {
     YtDlp(String),
     #[error("no playable audio: {0}")]
     NoStream(String),
+    #[error("YouTube JavaScript challenge: {0}")]
+    Challenge(String),
     #[error("sign-in: {0}")]
     SignIn(String),
     #[error("system media controls: {0}")]

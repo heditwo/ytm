@@ -11,7 +11,7 @@ use crate::{Error, Result};
 pub(crate) struct Paths {
     /// Long-lived state: the library database, the session, rustypipe's cache.
     data: PathBuf,
-    /// Anything that can be fetched again: album art, the botguard snapshot.
+    /// Anything that can be fetched again: album art, preprocessed players.
     cache: PathBuf,
 }
 
@@ -58,14 +58,26 @@ impl Paths {
         self.cache.join("thumbs")
     }
 
-    pub(crate) fn botguard_snapshot(&self) -> PathBuf {
-        self.cache.join("botguard-snapshot.bin")
+    /// YouTube players, preprocessed for the challenge engine.
+    pub(crate) fn challenges(&self) -> PathBuf {
+        self.cache.join("players")
     }
 
-    /// Before sign-in used only the sign-in window, this named a browser profile to take the
-    /// session from at each start.
+    /// Resolved stream URLs persisted until YouTube expires them.
+    pub(crate) fn stream_cache(&self) -> PathBuf {
+        self.cache.join("streams")
+    }
+
+    /// Downloaded audio files played without the network.
+    pub(crate) fn audio_cache(&self) -> PathBuf {
+        self.cache.join("audio")
+    }
+
+    /// Files from earlier versions: a browser profile to take the session from at each start,
+    /// and the snapshot of a PO token generator.
     fn remove_legacy_files(&self) {
         remove_if_exists(&self.data.join("sign-in-browser.txt")).ok();
+        remove_if_exists(&self.cache.join("botguard-snapshot.bin")).ok();
     }
 }
 

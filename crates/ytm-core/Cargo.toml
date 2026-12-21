@@ -12,12 +12,14 @@ publish.workspace = true
 dirs.workspace = true
 libmpv2.workspace = true
 reqwest.workspace = true
+rquickjs.workspace = true
 rusqlite.workspace = true
 rustypipe.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tungstenite.workspace = true
+url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 souvlaki.workspace = true

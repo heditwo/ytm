@@ -10,6 +10,7 @@ mod browse;
 mod keys;
 mod media;
 mod playback;
+mod prefetch;
 mod scenes;
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub(crate) use artwork::Artwork;
 pub(crate) use browse::{Browse, LibraryTab, TrackList};
 pub(crate) use keys::on_key;
 pub(crate) use playback::Playback;
+pub(crate) use prefetch::{HOVER_DELAY, Prefetch};
 pub(crate) use scenes::SCENES;
 
 pub(crate) struct State {
@@ -32,6 +34,7 @@ pub(crate) struct State {
     pub(crate) playback: Playback,
     pub(crate) account: Account,
     pub(crate) artwork: Artwork,
+    pub(crate) prefetch: Prefetch,
     /// The last failure, shown in the header until the next action clears it.
     pub(crate) error: Option<String>,
 }
@@ -53,6 +56,7 @@ impl State {
             playback: Playback::default(),
             account: Account::default(),
             artwork: Artwork::default(),
+            prefetch: Prefetch::default(),
             error: None,
         }
     }
@@ -90,9 +94,22 @@ impl State {
                     s.account.signed_in = client.is_signed_in();
                     s.services = Some(Services { client: Arc::new(client), player, media });
                     s.show_library(if s.account.signed_in { LibraryTab::Liked } else { LibraryTab::Recent });
+                    s.warm_up_streams();
                 }
                 Err(err) => s.error = Some(format!("Could not start: {err}")),
             });
+        });
+    }
+}
+
+impl State {
+    /// Readies YouTube's challenge solver before the first click, so that click plays at once.
+    fn warm_up_streams(&self) {
+        let Some(client) = self.client() else { return };
+        spawn("ytm-warm-up", move || {
+            if let Err(err) = client.streams().warm_up() {
+                eprintln!("ytm: stream warm-up failed: {err}");
+            }
         });
     }
 }

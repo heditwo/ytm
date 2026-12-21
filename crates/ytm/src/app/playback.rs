@@ -137,6 +137,7 @@ impl State {
                     return Ok(());
                 }
                 player.load(&stream)?;
+                client.streams().keep(&track.id);
                 client.library().record_play(&track)
             });
             handle.update(move |s, _| match played {
@@ -146,17 +147,6 @@ impl State {
                     s.error = Some(format!("Could not play {}: {err}", track.title));
                 }
             });
-        });
-    }
-
-    /// Resolving a stream can take seconds, so resolve the next track while this one plays.
-    /// `Streams` caches the result.
-    fn prefetch_next(&self) {
-        let next = self.playback.current.and_then(|i| self.playback.queue.get(i + 1));
-        let (Some(client), Some(next)) = (self.client(), next) else { return };
-        let id = next.id.clone();
-        spawn("ytm-prefetch", move || {
-            client.streams().resolve(&id).ok();
         });
     }
 

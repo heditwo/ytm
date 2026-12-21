@@ -13,7 +13,11 @@ flowchart TB
     subgraph core["crates/ytm-core (library, no UI)"]
         client["Client"]
         catalog["Catalog: search, radio, liked"]
-        streams["Streams: track ID → audio URL"]
+        streams["Streams: track ID → audio URL, URL cache"]
+        innertube["innertube: player API request"]
+        challenge["challenge: player versions, n and sig answers"]
+        preprocess["challenge/preprocess: external JS runtime"]
+        engine["challenge/engine: embedded QuickJS thread"]
         auth["auth: sign-in, session storage"]
         library["Library: play history (SQLite)"]
         artwork["Artwork: album art disk cache"]
@@ -26,7 +30,9 @@ flowchart TB
     cli --> client
     client --> catalog & streams & auth & library & artwork
     catalog & auth --> rustypipe["rustypipe (InnerTube)"]
-    streams --> rustypipe & ytdlp["yt-dlp"]
+    streams --> innertube & challenge & ytdlp["yt-dlp (fallback)"]
+    innertube --> rustypipe
+    challenge --> preprocess & engine
 ```
 
 `ytm-core` knows nothing about Rune, so it can be tested and reused without a window. `Client` owns the one tokio runtime and the one rustypipe client, and gives each service a handle to them. Its methods block. Sign-in and sign-out go through `Client` rather than a public auth service, because they also drop stream URLs that belong to the previous session.
@@ -55,14 +61,84 @@ sequenceDiagram
 
 ## Streams
 
-YouTube Music has no public API. ytm uses InnerTube, YouTube's internal API, through two resolvers:
+YouTube Music has no public API. ytm makes the player request itself through InnerTube:
 
-| Resolver | Advantage | Problem |
-| --- | --- | --- |
-| rustypipe | In-process and fast | YouTube breaks it until a release catches up. Without a PO token, googlevideo.com serves only the first MiB, so ytm requests one byte past that limit before it trusts a URL. |
-| yt-dlp | Fixes land within hours. With the session it gets Premium formats (774: Opus, about 256 kbps). | A subprocess that takes seconds |
+| Session | Client | Formats | Notes |
+| --- | --- | --- | --- |
+| Signed in | `web_music` (`WEB_REMIX`), through rustypipe with the session | 774 (Opus, about 256 kbps) with Premium | No PO token needed |
+| Signed out | `VISIONOS` | 251 (Opus, about 130 kbps) | No challenges and no PO token. YouTube puts some visitor IDs in an experiment that refuses ranges past the first MiB, so ytm requests one range past it and gets a fresh visitor ID when it fails (up to four times). The TV client does not work: rustypipe's version gets "The page needs to be reloaded", and the current one returns server-driven (SABR) streams without URLs. | Stream URLs then carry two JavaScript challenges that only YouTube's player script can answer: `n`, which YouTube throttles to a crawl when wrong, and `sig`, without which some URLs are refused. The player script is about 3 MB and changes every week or two.
 
-When the user is signed in, ytm uses yt-dlp. When rustypipe fails, ytm uses only yt-dlp for 30 minutes. `Streams` caches each URL until shortly before it expires, and the app resolves the next track while the current one plays, so "next" is instant.
+ytm answers the challenges with yt-dlp's solver scripts (yt-dlp/ejs, Unlicense, vendored in `crates/ytm-core/vendor/ejs/`) in two steps:
+
+1. Once per player version, the external runtime found next to `ytm` (then on `PATH`) parses the player and cuts out the two functions. The result is cached in the cache folder under `players/`, newest three kept.
+2. An embedded QuickJS (rquickjs) on its own thread keeps those functions loaded. Each answer takes less than a millisecond.
+
+```mermaid
+sequenceDiagram
+    participant Streams as Streams
+    participant Iframe as iframe_api
+    participant Cache as players/ cache
+    participant Runtime as Deno / Node / qjs
+    participant Engine as QuickJS thread
+    participant API as Player API
+    participant Mpv as mpv
+    Streams->>Iframe: get player version (checked every 30 minutes)
+    alt new player version
+        Streams->>Cache: find the player .js and .sts files
+        alt cached
+            Cache-->>Streams: preprocessed player and signature timestamp
+        else not cached
+            Streams->>Streams: download base.js, read signatureTimestamp
+            Streams->>Runtime: preprocess player with yt-dlp/ejs solver
+            Runtime-->>Streams: challenge functions
+            Streams->>Cache: write the player .js and .sts files
+        end
+        Streams->>Engine: load player (about 0.6 s)
+    end
+    Streams->>API: player request with signatureTimestamp (web_music signed in, VISIONOS signed out)
+    API-->>Streams: adaptive formats
+    Streams->>Streams: pick best audio (774 Opus ~256 kbps with Premium, else 251 ~130 kbps)
+    Streams->>Engine: solve n and sig
+    Engine-->>Streams: answers (< 1 ms)
+    Streams->>Streams: put answers in the URL
+    Streams->>Mpv: play URL
+```
+
+| Step | Measured time |
+| --- | --- |
+| Preprocess a new player with Node | 0.69 s |
+| Preprocess a new player with Deno | 0.76 s |
+| Preprocess a new player with QuickJS `qjs` 0.18 | 4.5 s |
+| Load the preprocessed player in the embedded QuickJS | about 0.6 s |
+| Answer `n` and `sig` in the embedded QuickJS | under 1 ms |
+| Resolve a track with ytm (cached player) | 0.12–0.18 s |
+| Resolve a track with yt-dlp and Deno | about 5 s |
+| Resolve a track with yt-dlp and QuickJS | about 15 s |
+
+yt-dlp repeats the preprocessing for every track, which is where its seconds per track go. ytm preprocesses once per player version and answers from memory after that.
+
+When the direct path fails, `Streams` falls back to yt-dlp. When `qjs` ships next to `ytm.exe`, ytm starts yt-dlp with `--js-runtimes quickjs:<path>`, because yt-dlp does not find QuickJS on its own. `Streams` caches each URL until shortly before it expires, in memory and on disk, so a click on a recent track stays instant after a restart. The app resolves the next track while the current one plays, and a row under the pointer for 150 ms (at most two at a time), so a click rarely waits for the network. `Streams::warm_up` prepares the current player at startup, off the UI thread, so the first track does not wait for it.
+
+### Caches
+
+```mermaid
+flowchart LR
+    resolve["Streams::resolve(id)"] --> audio{"audio/&lt;id&gt; on disk?"}
+    audio -- yes --> file["local file (about 60 µs)"]
+    audio -- no --> memory{"URL in memory?"}
+    memory -- yes --> url["URL"]
+    memory -- no --> disk{"URL in streams/urls.json, not expired?"}
+    disk -- yes --> url
+    disk -- no --> network["player API (about 0.15 s), or yt-dlp"]
+    network --> url
+    play["track starts playing"] --> keep["Streams::keep(id): download in 10 MiB ranges"]
+    keep --> audiofile["audio/&lt;id&gt;.webm or .m4a"]
+```
+
+- **URLs:** `streams/urls.json` maps track IDs to URL, user agent, gain and expiry. Sign-in and sign-out clear it, because URLs belong to the session that resolved them.
+- **Audio:** only tracks that play are downloaded, never prefetched ones, so hovering a list costs no megabytes. A download writes a `.part` file and renames it when complete; a failure leaves nothing. When the folder passes 2 GiB, the least recently played files go first. A track you played before starts from disk, with no network and no challenges.
+
+ytm pins rquickjs 0.9 because rustypipe uses the same version. Two QuickJS builds in one binary clash on C symbols, so rquickjs cannot move to a newer release until rustypipe does.
 
 ## Sign-in
 
@@ -111,6 +187,6 @@ A media key pressed in ytm's own window also reaches the Windows controls, so th
 | Files | XDG: `~/.local/share/ytm`, `~/.cache/ytm` | `%LOCALAPPDATA%\ytm` |
 | Private files | Created with mode 600 | The per-user app data folder already restricts them |
 | libmpv | System `libmpv.so` | `libmpv-2.dll` next to `ytm.exe`; `MPV_LIB_DIR` at build time |
-| Helpers | yt-dlp and Deno or Node on `PATH` | `yt-dlp.exe` and `deno.exe` next to `ytm.exe`, started without a console window. A helper next to the executable wins on any platform. |
+| Helpers | `yt-dlp` and one of Deno, Node or `qjs` on `PATH`. The runtime is needed only to preprocess a new player. | `yt-dlp.exe` and `qjs.exe` next to `ytm.exe`, started without a console window. A helper next to the executable wins on any platform. |
 | Console | Normal | Release builds use the GUI subsystem; `ytm login` attaches to the terminal it runs from |
 | C runtime | System | Linked into `ytm.exe` (`.cargo/config.toml`) |

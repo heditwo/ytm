@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use rune::tok::{Theme, type_};
 use rune::{El, SurfaceFit, col, el, text};
 use ytm_core::{Track, format_duration};
 
 use super::accent;
-use crate::app::State;
+use crate::app::{HOVER_DELAY, State};
 
 pub(super) const ROW_HEIGHT: f32 = 56.0;
 const ROW_COVER: f32 = 40.0;
@@ -11,6 +13,7 @@ const ROW_COVER: f32 = 40.0;
 /// A track in a list: cover, title, artists and duration.
 pub(super) fn row(s: &State, t: &Theme, track: &Track, playing: bool) -> El {
     let title_color = if playing { accent() } else { t.text };
+    let id = track.id.clone();
     rune::row()
         .role("button")
         .label(format!("{} by {}", track.title, track.artists))
@@ -21,6 +24,13 @@ pub(super) fn row(s: &State, t: &Theme, track: &Track, playing: bool) -> El {
         .items_center()
         .radius(8.0)
         .hover(t.hover)
+        .hover_delays(HOVER_DELAY, Duration::ZERO)
+        .on_hover_change(move |s: &mut State, inside, tx| {
+            if inside {
+                s.hovered(&id);
+            }
+            tx.live_only();
+        })
         .child(cover(s, t, Some(track), ROW_COVER))
         .child(
             col()

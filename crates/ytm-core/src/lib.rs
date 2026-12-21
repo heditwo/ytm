@@ -26,4 +26,4 @@ pub use library::Library;
 pub use media_controls::{MediaCommand, MediaControls, NowPlaying, PlaybackState};
 pub use model::{Track, format_duration};
 pub use player::{Player, PlayerEvent};
-pub use stream::{Stream, Streams};
+pub use stream::{Stream, StreamSource, Streams};
