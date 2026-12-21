@@ -7,6 +7,7 @@ use crate::Result;
 use crate::artwork::Artwork;
 use crate::auth::Auth;
 use crate::catalog::Catalog;
+use crate::discover::Discover;
 use crate::library::Library;
 use crate::paths::Paths;
 use crate::stream::Streams;
@@ -17,6 +18,7 @@ use crate::stream::Streams;
 /// service because they also invalidate stream URLs resolved for the previous session.
 pub struct Client {
     catalog: Catalog,
+    discover: Discover,
     streams: Streams,
     library: Library,
     artwork: Artwork,
@@ -38,6 +40,7 @@ impl Client {
         let http = reqwest::Client::new();
         Ok(Self {
             catalog: Catalog::new(rt.clone(), rustypipe.clone()),
+            discover: Discover::new(rt.clone(), rustypipe.clone(), paths.discover_cache()),
             streams: Streams::new(
                 rt.clone(),
                 rustypipe.clone(),
@@ -56,6 +59,10 @@ impl Client {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    pub fn discover(&self) -> &Discover {
+        &self.discover
     }
 
     pub fn streams(&self) -> &Streams {

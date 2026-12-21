@@ -16,6 +16,7 @@ ytm-core = { path = "crates/ytm-core" }
 
 # Rune is pre-release: pin one `dev` revision and bump it on purpose.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false }
 dirs = "6"
 libmpv2 = "7"
 reqwest = { version = "0.12", default-features = false }
@@ -25,7 +26,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 rustypipe = { version = "0.11", features = ["userdata"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tungstenite = "0.30"
 url = "2"
 

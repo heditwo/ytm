@@ -98,6 +98,10 @@ impl Controls {
         }
         Ok(())
     }
+
+    pub(super) fn set_volume(&mut self, _volume: f64) -> Result<()> {
+        Ok(())
+    }
 }
 
 fn button_command(button: SystemMediaTransportControlsButton) -> Option<MediaCommand> {

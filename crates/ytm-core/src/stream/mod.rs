@@ -6,12 +6,15 @@
 
 mod challenge;
 mod disk_cache;
+mod hedge;
 mod innertube;
+mod proxy;
+mod source;
 mod ytdlp;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ::rustypipe::client::RustyPipe;
@@ -20,6 +23,8 @@ use tokio::runtime::Handle;
 use crate::Result;
 use challenge::Challenges;
 use disk_cache::DiskCache;
+use proxy::Proxy;
+use source::SourceRegistry;
 
 #[derive(Debug, Clone)]
 pub struct Stream {
@@ -52,7 +57,9 @@ pub struct Streams {
     /// Present while signed in; yt-dlp reads it for the session.
     session_cookies: PathBuf,
     cache: Mutex<HashMap<String, Stream>>,
-    disk: DiskCache,
+    disk: Arc<DiskCache>,
+    sources: Arc<SourceRegistry>,
+    proxy: Proxy,
 }
 
 impl Streams {
@@ -66,8 +73,10 @@ impl Streams {
         audio_cache: PathBuf,
     ) -> Self {
         let challenges = Challenges::new(rt.clone(), http.clone(), challenge_cache);
-        let disk = DiskCache::new(rt.clone(), http, stream_cache, audio_cache);
-        Self { rt, rp, challenges, session_cookies, cache: Mutex::default(), disk }
+        let disk = Arc::new(DiskCache::new(rt.clone(), http.clone(), stream_cache, audio_cache));
+        let sources = Arc::new(SourceRegistry::new(rt.clone(), http.clone()));
+        let proxy = Proxy::new(http, Arc::clone(&sources), Arc::clone(&disk));
+        Self { rt, rp, challenges, session_cookies, cache: Mutex::default(), disk, sources, proxy }
     }
 
     /// Gets YouTube's current player ready, so the first track plays without that wait. Slow
@@ -88,31 +97,57 @@ impl Streams {
             return Ok((stream, StreamSource::DiskAudio));
         }
         if let Some(stream) = self.memory_get(track_id) {
-            return Ok((stream, StreamSource::Memory));
+            return Ok((self.proxied(track_id, &stream)?, StreamSource::Memory));
         }
         if let Some(stream) = self.disk.load_url(track_id) {
             self.cache.lock().unwrap().insert(track_id.to_owned(), stream.clone());
-            return Ok((stream, StreamSource::DiskUrl));
+            return Ok((self.proxied(track_id, &stream)?, StreamSource::DiskUrl));
         }
         let signed_in = self.session_cookies.is_file();
         let stream = innertube::resolve(&self.rt, &self.rp, &self.challenges, track_id, signed_in).or_else(|err| {
             eprintln!("ytm: could not resolve {track_id} directly ({err}); trying yt-dlp");
-            ytdlp::resolve(track_id, signed_in.then_some(self.session_cookies.as_path()))
+            ytdlp::resolve(
+                track_id,
+                signed_in.then_some(self.session_cookies.as_path()),
+                &self.challenges.ytdlp_js_runtimes(),
+            )
         })?;
         self.cache.lock().unwrap().insert(track_id.to_owned(), stream.clone());
         if let Err(err) = self.disk.save_url(track_id, &stream) {
             eprintln!("ytm: could not persist stream URL for {track_id}: {err}");
         }
-        Ok((stream, StreamSource::Network))
+        Ok((self.proxied(track_id, &stream)?, StreamSource::Network))
     }
 
-    /// Downloads a track that is playing to the audio cache in the background, so it plays from
-    /// disk next time. Prefetched tracks are not downloaded: hovering a list would otherwise
-    /// fetch megabytes per row.
+    /// Returns the loopback URL mpv plays, and starts the track's head preload.
+    fn proxied(&self, track_id: &str, upstream: &Stream) -> Result<Stream> {
+        let url = self.proxy.url_for(track_id)?;
+        self.sources.ensure(track_id, upstream);
+        Ok(Stream { url, user_agent: None, gain_db: upstream.gain_db, expires: upstream.expires })
+    }
+
+    /// Makes sure a playing track reaches the audio cache. A proxy read-through usually claims the
+    /// write first; wait briefly for mpv's request before starting a standalone download.
     pub fn keep(&self, track_id: &str) {
-        if let Some(stream) = self.memory_get(track_id).or_else(|| self.disk.load_url(track_id)) {
-            self.disk.start_download(track_id, &stream);
+        if self.disk.is_cached(track_id) || self.disk.is_download_active(track_id) {
+            return;
         }
+        let Some(stream) = self.memory_get(track_id).or_else(|| self.disk.load_url(track_id)) else {
+            return;
+        };
+        let disk = Arc::clone(&self.disk);
+        let id = track_id.to_owned();
+        self.rt.spawn(async move {
+            for _ in 0..10 {
+                if disk.is_cached(&id) || disk.is_download_active(&id) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if !disk.is_cached(&id) && !disk.is_download_active(&id) {
+                disk.start_download(&id, &stream);
+            }
+        });
     }
 
     /// Drops in-memory URLs; the persisted URL cache stays. Used by the probe to show the disk tier.
@@ -120,9 +155,10 @@ impl Streams {
         self.cache.lock().unwrap().clear();
     }
 
-    /// Drops cached URLs, which belong to the session that resolved them.
+    /// Drops cached URLs and buffers, which belong to the session that resolved them.
     pub(crate) fn invalidate(&self) {
         self.cache.lock().unwrap().clear();
+        self.sources.clear();
         if let Err(err) = self.disk.clear_urls() {
             eprintln!("ytm: could not clear persisted stream URLs: {err}");
         }

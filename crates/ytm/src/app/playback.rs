@@ -20,6 +20,11 @@ pub(crate) struct Playback {
     /// 0 to 1. Written from mpv's thread, drawn without running `view`.
     pub(crate) progress: Live<f32>,
     pub(crate) elapsed: LiveText,
+    /// Slider position, 0 to 100 percent.
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+    /// Leftover fractional notches from precise trackpad scrolling.
+    pub(crate) wheel_remainder: f32,
     /// Seconds, as `f64` bits. Written from mpv's thread; read for system media controls.
     position: Arc<AtomicU64>,
     /// Incremented by each play request, so a slow one that a newer one replaced can tell.
@@ -36,6 +41,9 @@ impl Default for Playback {
             duration: 0.0,
             progress: Live::new(0.0),
             elapsed: LiveText::new(""),
+            volume: ytm_core::Settings::default().volume,
+            muted: false,
+            wheel_remainder: 0.0,
             position: Arc::default(),
             request: Arc::default(),
         }
@@ -53,6 +61,10 @@ impl Playback {
 
     fn set_position(&self, seconds: f64) {
         self.position.store(seconds.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        self.muted || self.volume <= 0.0
     }
 }
 
@@ -100,6 +112,22 @@ impl State {
     /// Plays a track from the main list the way YouTube Music does: the track, then its radio.
     pub(crate) fn play_from_browse(&mut self, index: usize) {
         let Some(track) = self.browse.tracks.get(index).cloned() else { return };
+        self.play_tracks(vec![track], 0, true);
+    }
+
+    pub(crate) fn play_track(&mut self, track: Track) {
+        self.play_tracks(vec![track], 0, true);
+    }
+
+    /// Plays `tracks` starting at `index`. With `with_radio`, the queue holds that track and its
+    /// radio appends after it; otherwise the queue is exactly `tracks`.
+    pub(crate) fn play_tracks(&mut self, tracks: Vec<Track>, index: usize, with_radio: bool) {
+        let Some(track) = tracks.get(index).cloned() else { return };
+        if !with_radio {
+            self.playback.queue = tracks;
+            self.play_at(index);
+            return;
+        }
         self.playback.queue = vec![track.clone()];
         self.play_at(0);
         let (Some(client), handle) = (self.client(), self.handle.clone()) else { return };

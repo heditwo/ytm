@@ -7,12 +7,17 @@
 mod account;
 mod artwork;
 mod browse;
+mod collections;
+mod home;
 mod keys;
 mod media;
+mod nav;
 mod playback;
 mod prefetch;
 mod scenes;
+pub(crate) mod volume;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::{AppHandle, Tx, Waker};
@@ -21,7 +26,10 @@ use ytm_core::{Client, MediaControls, Player};
 pub(crate) use account::Account;
 pub(crate) use artwork::Artwork;
 pub(crate) use browse::{Browse, LibraryTab, TrackList};
+pub(crate) use collections::Collections;
+pub(crate) use home::Home;
 pub(crate) use keys::on_key;
+pub(crate) use nav::{Nav, Page};
 pub(crate) use playback::Playback;
 pub(crate) use prefetch::{HOVER_DELAY, Prefetch};
 pub(crate) use scenes::SCENES;
@@ -30,7 +38,10 @@ pub(crate) struct State {
     handle: AppHandle<State>,
     /// `None` until the services open after the first frame.
     services: Option<Services>,
+    pub(crate) nav: Nav,
     pub(crate) browse: Browse,
+    pub(crate) home: Home,
+    pub(crate) collections: Collections,
     pub(crate) playback: Playback,
     pub(crate) account: Account,
     pub(crate) artwork: Artwork,
@@ -52,7 +63,10 @@ impl State {
         Self {
             handle,
             services: None,
+            nav: Nav::default(),
             browse: Browse::default(),
+            home: Home::default(),
+            collections: Collections::default(),
             playback: Playback::default(),
             account: Account::default(),
             artwork: Artwork::default(),
@@ -84,17 +98,41 @@ impl State {
         let events = self.player_events();
         let media_commands = self.media_commands();
         spawn("ytm-start", move || {
-            let opened = Client::open().and_then(|client| Ok((client, Player::new(events)?)));
+            let opened = Client::open().and_then(|client| {
+                let discover = client.discover();
+                let cached_home = discover.cached_home();
+                let signed_in = client.is_signed_in();
+                let cached_saved = if signed_in { discover.cached_saved_collections() } else { None };
+                let player = Player::new(events)?;
+                let liked = if signed_in {
+                    client.library().liked().unwrap_or_else(|err| {
+                        eprintln!("ytm: could not load liked songs: {err}");
+                        Vec::new()
+                    })
+                } else {
+                    Vec::new()
+                };
+                Ok((client, player, liked, cached_home, cached_saved))
+            });
             let media = MediaControls::new(media_commands)
                 .inspect_err(|err| eprintln!("ytm: media keys are off: {err}"))
                 .ok()
                 .map(Arc::new);
             handle.update(move |s, _| match opened {
-                Ok((client, player)) => {
+                Ok((client, player, liked, cached_home, cached_saved)) => {
                     s.account.signed_in = client.is_signed_in();
                     s.services = Some(Services { client: Arc::new(client), player, media });
-                    s.show_library(if s.account.signed_in { LibraryTab::Liked } else { LibraryTab::Recent });
+                    s.fetch_waiting_artwork();
+                    s.apply_volume_settings();
+                    s.browse.set_liked_cache(liked);
+                    if let Some(shelves) = cached_home {
+                        s.home.set_cached(shelves);
+                    }
+                    if let Some(saved) = cached_saved {
+                        s.collections.set_cached_saved(saved);
+                    }
                     s.warm_up_streams();
+                    s.enter_current_page();
                 }
                 Err(err) => s.error = Some(format!("Could not start: {err}")),
             });
@@ -121,6 +159,19 @@ fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Stable row keys for a list of tracks: repeats get an occurrence suffix computed once when the
+/// list is set, not on every frame.
+pub(crate) fn unique_keys<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    ids.into_iter()
+        .map(|id| {
+            let count = counts.entry(id).or_insert(0);
+            *count += 1;
+            if *count == 1 { id.to_owned() } else { format!("{id}#{count}") }
+        })
+        .collect()
+}
+
 pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.browse.set_waker(waker.clone());
     s.artwork.set_waker(waker);
@@ -130,5 +181,17 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
 pub(crate) fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let searched = s.take_search_results();
     let art_loaded = s.artwork.take_newly_decoded();
-    searched || art_loaded
+    let played = s.sync_played();
+    searched || art_loaded || played
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_keys_keep_first_occurrence_and_number_repeats() {
+        let keys = unique_keys(["a", "b", "a", "c", "a", "b"]);
+        assert_eq!(keys, ["a", "b", "a#2", "c", "a#3", "b#2"]);
+    }
 }

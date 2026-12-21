@@ -16,6 +16,7 @@
 
 mod engine;
 mod preprocess;
+mod runtimes;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -70,6 +71,12 @@ impl Challenges {
         };
         *current = Some((player.clone(), Instant::now()));
         Ok(player)
+    }
+
+    /// The JavaScript runtimes for yt-dlp's `--js-runtimes`, fastest first, as this machine
+    /// measured them.
+    pub(crate) fn ytdlp_js_runtimes(&self) -> Vec<String> {
+        runtimes::chain(&self.dir).iter().map(runtimes::Runtime::ytdlp_spec).collect()
     }
 
     /// Answers the challenges, in order.

@@ -101,12 +101,37 @@ impl Player {
     }
 
     pub fn set_volume(&self, percent: f64) -> Result<()> {
-        self.mpv.set_property("volume", percent)?;
+        self.mpv.set_property("volume", mpv_volume(percent))?;
+        Ok(())
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        self.mpv.set_property("mute", muted)?;
         Ok(())
     }
 
     pub fn stop(&self) -> Result<()> {
         self.mpv.command("stop", &[])?;
         Ok(())
+    }
+}
+
+/// mpv's soft-volume property already applies a cubic gain curve, so the slider maps linearly to it.
+fn mpv_volume(percent: f64) -> f64 {
+    if percent.is_finite() { percent.clamp(0.0, 100.0) } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_maps_linearly_to_mpv_volume_and_clamps() {
+        assert_eq!(mpv_volume(0.0), 0.0);
+        assert_eq!(mpv_volume(35.0), 35.0);
+        assert_eq!(mpv_volume(100.0), 100.0);
+        assert_eq!(mpv_volume(-10.0), 0.0);
+        assert_eq!(mpv_volume(150.0), 100.0);
+        assert_eq!(mpv_volume(f64::NAN), 0.0);
     }
 }

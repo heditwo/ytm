@@ -49,6 +49,10 @@ impl Controls {
         };
         self.mpris.set_playback(playback).map_err(mpris_error)
     }
+
+    pub(super) fn set_volume(&mut self, volume: f64) -> Result<()> {
+        self.mpris.set_volume(volume.clamp(0.0, 1.0)).map_err(mpris_error)
+    }
 }
 
 fn command(event: MediaControlEvent) -> Option<MediaCommand> {
@@ -66,6 +70,7 @@ fn command(event: MediaControlEvent) -> Option<MediaCommand> {
         MediaControlEvent::Seek(direction) => MediaCommand::SeekBy(signed(direction, SEEK_STEP)),
         MediaControlEvent::SeekBy(direction, by) => MediaCommand::SeekBy(signed(direction, by.as_secs_f64())),
         MediaControlEvent::SetPosition(MediaPosition(at)) => MediaCommand::SeekTo(at.as_secs_f64()),
+        MediaControlEvent::SetVolume(volume) => MediaCommand::SetVolume(volume),
         _ => return None,
     })
 }

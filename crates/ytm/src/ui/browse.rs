@@ -1,63 +1,67 @@
 use rune::tok::{Theme, type_};
-use rune::{Color, El, GrowthSpec, ScrollSpec, col, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 
-use super::{theme, track};
-use crate::app::{LibraryTab, State, TrackList};
+use super::{PAGE_TITLE, collection, home, theme, track};
+use crate::app::{Page, State, TrackList};
 
-/// The main list: search results, or a library tab when the search field is empty.
-pub(super) fn browse(s: &State, t: &Theme) -> El {
-    let heading = if s.browse.has_query() {
-        row()
-            .key("list-title")
-            .px(16.0)
-            .py(8.0)
-            .child(text(s.browse.title.as_str()).font(type_::TITLE).color(t.text).truncate())
+/// The main area: search results while there is a query, otherwise the current page.
+pub(super) fn main(s: &State, t: &Theme) -> El {
+    let content = if s.browse.has_query() {
+        let hint = if s.browse.searching { "Searching…" } else { "No songs found" };
+        track_page(s, t, s.browse.title.as_str(), hint)
     } else {
-        tabs(s, t)
+        match &s.nav.page {
+            Page::Home => home::home(s, t),
+            Page::Recent => {
+                let hint = if s.is_ready() { "Nothing played yet" } else { "" };
+                track_page(s, t, "Recently played", hint)
+            }
+            Page::Liked => {
+                let hint = match (s.is_ready(), s.account.signed_in) {
+                    (false, _) => "",
+                    (true, false) => "Sign in to see your liked songs",
+                    (true, true) => "No liked songs yet",
+                };
+                track_page(s, t, "Liked songs", hint)
+            }
+            Page::Collection(collection) => collection::collection(s, t, collection),
+        }
     };
-    col().key("main").grow(1.0).shrink().h_full().min_h(0.0).child(heading).child(tracks(s, t))
+    col().key("main").grow(1.0).shrink().h_full().min_h(0.0).child(content)
 }
 
-fn tabs(s: &State, t: &Theme) -> El {
-    let tabs = row().key("tabs").px(12.0).py(4.0).gap(4.0).child(tab(s, t, LibraryTab::Recent, "Recently played"));
-    if s.account.signed_in { tabs.child(tab(s, t, LibraryTab::Liked, "Liked songs")) } else { tabs }
+fn track_page(s: &State, t: &Theme, title: &str, hint: &'static str) -> El {
+    let list = if s.browse.tracks.is_empty() {
+        col().key("empty").grow(1.0).center().child(text(hint).font(type_::BODY).color(t.text_secondary))
+    } else {
+        track_list(s)
+    };
+    col()
+        .key("track-page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(
+            row()
+                .key("page-heading")
+                .px(24.0)
+                .pt(14.0)
+                .pb(8.0)
+                .child(text(title).font(PAGE_TITLE).color(t.text).truncate()),
+        )
+        .child(list)
 }
 
-fn tab(s: &State, t: &Theme, library: LibraryTab, label: &'static str) -> El {
-    let selected = s.browse.tab == library;
-    row()
-        .key(label)
-        .role("tab")
-        .label(label)
-        .checked(selected)
-        .h(32.0)
-        .px(14.0)
-        .items_center()
-        .radius(16.0)
-        .fill(if selected { t.text } else { Color::TRANSPARENT })
-        .hover(if selected { t.text } else { t.hover })
-        .on_press(move |s: &mut State| s.show_library(library))
-        .child(text(label).font(type_::LABEL).color(if selected { t.bg } else { t.text }))
-}
-
-fn tracks(s: &State, t: &Theme) -> El {
-    if s.browse.tracks.is_empty() {
-        let hint = match (s.is_ready(), s.account.signed_in) {
-            (false, _) => "",
-            (true, true) => "Search for a song to start",
-            (true, false) => "Search for a song to start, or sign in to see your liked songs",
-        };
-        return col().key("empty").grow(1.0).center().child(text(hint).font(type_::BODY).color(t.text_secondary));
-    }
+fn track_list(s: &State) -> El {
     let rows = col()
         .key("list")
         .w_full()
-        .px(8.0)
+        .px(16.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
             s.browse.tracks.len(),
             track::ROW_HEIGHT,
-            |s: &State, i| format!("list/{i}/{}", s.browse.tracks[i].id).into(),
+            |s: &State, i| format!("list/{}", s.browse.keys[i]).into(),
             |s: &State, i| {
                 let track = &s.browse.tracks[i];
                 let playing = s.playback.now_playing().is_some_and(|p| p.id == track.id);

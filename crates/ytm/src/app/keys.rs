@@ -7,10 +7,21 @@ use super::State;
 /// triggers them.
 pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
+        Key::Escape => {
+            if !s.go_back() {
+                return false;
+            }
+        }
+        Key::Left if ev.mods.alt => {
+            s.go_back();
+        }
         Key::Text(t) if t == " " => s.toggle_pause(),
         Key::Text(t) if t == "/" => tx.focus(crate::ui::SEARCH_KEY, true),
         Key::Text(t) if t == "n" => s.next(),
         Key::Text(t) if t == "p" => s.previous(),
+        Key::Text(t) if t == "=" || t == "+" => s.adjust_volume(super::volume::VOLUME_STEP),
+        Key::Text(t) if t == "-" => s.adjust_volume(-super::volume::VOLUME_STEP),
+        Key::Text(t) if t == "m" => s.toggle_mute(),
         Key::Right => s.seek_forward(),
         Key::Left => s.seek_back(),
         Key::Command('q') => tx.quit(),

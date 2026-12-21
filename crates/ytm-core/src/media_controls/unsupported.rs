@@ -16,4 +16,8 @@ impl Controls {
     pub(super) fn set_playback(&mut self, _: PlaybackState) -> Result<()> {
         Ok(())
     }
+
+    pub(super) fn set_volume(&mut self, _: f64) -> Result<()> {
+        Ok(())
+    }
 }

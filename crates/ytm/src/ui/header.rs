@@ -15,10 +15,32 @@ pub(super) fn header(s: &State, t: &Theme) -> El {
         .px(16.0)
         .gap(12.0)
         .items_center()
+        .child(back_button(s, t))
         .child(search_box(s, t))
         .child(status(s, t))
         .child(el().key("spacer").grow(1.0))
         .child(account_button(s, t))
+}
+
+fn back_button(s: &State, t: &Theme) -> El {
+    let enabled = s.can_go_back();
+    let button = row()
+        .key("back")
+        .role("button")
+        .label("Back")
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .child(icon(&icons::BACK, 18.0).color(if enabled { t.text } else { t.text_secondary }));
+    if enabled {
+        button.hover(t.hover).on_press(|s: &mut State| {
+            s.go_back();
+        })
+    } else {
+        button
+    }
 }
 
 fn search_box(s: &State, t: &Theme) -> El {
@@ -31,7 +53,7 @@ fn search_box(s: &State, t: &Theme) -> El {
         .shrink()
         .on_edit(|s: &mut State| &mut s.browse.query)
         .on_input_change(|s: &mut State, _| s.query_changed());
-    row()
+    let search = row()
         .key("search-box")
         .grow(1.0)
         .max_w(560.0)
@@ -43,7 +65,22 @@ fn search_box(s: &State, t: &Theme) -> El {
         .fill(t.card)
         .border(1.0, t.card_border)
         .child(icon(&icons::SEARCH, 16.0).color(t.text_secondary))
-        .child(field)
+        .child(field);
+    if s.browse.has_query() {
+        search.child(
+            el().key("clear-search")
+                .role("button")
+                .label("Clear search")
+                .size(24.0, 24.0)
+                .radius(12.0)
+                .center()
+                .hover(t.hover)
+                .on_press(|s: &mut State| s.clear_search())
+                .child(icon(&icons::CLOSE, 14.0).color(t.text_secondary)),
+        )
+    } else {
+        search
+    }
 }
 
 fn status(s: &State, t: &Theme) -> El {

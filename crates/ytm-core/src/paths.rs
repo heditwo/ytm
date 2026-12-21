@@ -39,6 +39,11 @@ impl Paths {
         self.data.join("library.db")
     }
 
+    /// Volume, mute and other user preferences.
+    pub(crate) fn settings(&self) -> PathBuf {
+        self.data.join("settings.json")
+    }
+
     /// rustypipe writes its cache, including the session cookie, here.
     pub(crate) fn rustypipe_cache(&self) -> PathBuf {
         self.data.join("rustypipe_cache.json")
@@ -71,6 +76,11 @@ impl Paths {
     /// Downloaded audio files played without the network.
     pub(crate) fn audio_cache(&self) -> PathBuf {
         self.cache.join("audio")
+    }
+
+    /// The last home page and saved collections, for an instant first paint.
+    pub(crate) fn discover_cache(&self) -> PathBuf {
+        self.cache.join("discover")
     }
 
     /// Files from earlier versions: a browser profile to take the session from at each start,

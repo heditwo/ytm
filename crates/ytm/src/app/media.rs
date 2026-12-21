@@ -20,6 +20,7 @@ impl State {
             MediaCommand::Stop => self.stop(),
             MediaCommand::SeekBy(seconds) => self.seek_by(seconds),
             MediaCommand::SeekTo(seconds) => self.seek_to(seconds),
+            MediaCommand::SetVolume(volume) => self.set_media_volume(volume),
         }
     }
 

@@ -1,4 +1,4 @@
-use super::{LibraryTab, State, spawn};
+use super::{LibraryTab, Page, State, spawn};
 
 #[derive(Default)]
 pub(crate) struct Account {
@@ -24,6 +24,7 @@ impl State {
                     Ok(()) => {
                         s.account.signed_in = true;
                         s.show_library(LibraryTab::Liked);
+                        s.refresh_saved_collections();
                         s.handle.focus();
                     }
                     Err(err) => s.error = Some(format!("Sign-in failed: {err}")),
@@ -35,7 +36,11 @@ impl State {
     pub(crate) fn sign_out(&mut self) {
         let Some(client) = self.client() else { return };
         self.account.signed_in = false;
-        self.show_library(LibraryTab::Recent);
+        self.browse.set_liked_cache(Vec::new());
+        self.refresh_saved_collections();
+        if matches!(self.nav.page, Page::Liked | Page::Collection(_)) {
+            self.navigate(Page::Home);
+        }
         let handle = self.handle.clone();
         spawn("ytm-sign-out", move || {
             if let Err(err) = client.sign_out() {

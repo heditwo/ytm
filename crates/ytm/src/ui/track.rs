@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use rune::tok::{Theme, type_};
-use rune::{El, SurfaceFit, col, el, text};
+use rune::{Color, El, SurfaceFit, col, el, oklch, text};
 use ytm_core::{Track, format_duration};
 
 use super::accent;
@@ -45,9 +45,27 @@ pub(super) fn row(s: &State, t: &Theme, track: &Track, playing: bool) -> El {
 
 /// Album art, or a placeholder square until it loads.
 pub(super) fn cover(s: &State, t: &Theme, track: Option<&Track>, size: f32) -> El {
-    let square = el().size(size, size).radius(size / 10.0).fill(t.control_off);
-    match s.artwork.get(track.and_then(|t| t.cover.as_deref())) {
+    let (url, seed) = match track {
+        Some(track) => (track.cover.as_deref(), track.id.as_str()),
+        None => (None, ""),
+    };
+    cover_url(s, t, url, seed, size)
+}
+
+pub(super) fn cover_url(s: &State, t: &Theme, url: Option<&str>, seed: &str, size: f32) -> El {
+    let fill = if url.is_none() && !seed.is_empty() { placeholder_color(seed) } else { t.control_off };
+    let square = el().size(size, size).radius((size * 0.06).clamp(4.0, 12.0)).fill(fill);
+    match s.artwork.get(url) {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => square,
     }
+}
+
+fn placeholder_color(seed: &str) -> Color {
+    let hash = seed
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    let hue = (hash % 360) as f32;
+    let lightness = 0.32 + ((hash >> 16) % 12) as f32 * 0.006;
+    oklch(lightness, 0.075, hue)
 }

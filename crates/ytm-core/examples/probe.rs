@@ -30,8 +30,7 @@ fn main() -> ytm_core::Result<()> {
 
     let started = Instant::now();
     let (stream, source) = client.streams().resolve_with_source(&first.id)?;
-    let itag = stream.url.split(['?', '&']).find_map(|p| p.strip_prefix("itag=")).unwrap_or("?");
-    println!("first resolve {}: {source:?} in {:?} (format {itag})", first.id, started.elapsed());
+    println!("first resolve {}: {source:?} in {:?} -> {}", first.id, started.elapsed(), stream.url);
 
     client.streams().clear_memory_cache();
     let started = Instant::now();

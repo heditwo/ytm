@@ -36,6 +36,8 @@ pub enum MediaCommand {
     SeekBy(f64),
     /// Seconds from the start of the track.
     SeekTo(f64),
+    /// System volume, 0.0 to 1.0.
+    SetVolume(f64),
 }
 
 /// The track to show in system media widgets.
@@ -90,5 +92,10 @@ impl MediaControls {
     /// starts, pauses, stops or seeks, not on every position update.
     pub fn set_playback(&self, state: PlaybackState) -> Result<()> {
         self.inner.lock().unwrap().set_playback(state)
+    }
+
+    /// Publishes the volume to MPRIS. Windows SMTC has no volume API, so it is a no-op there.
+    pub fn set_volume(&self, volume: f64) -> Result<()> {
+        self.inner.lock().unwrap().set_volume(volume)
     }
 }

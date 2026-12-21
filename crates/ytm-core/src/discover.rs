@@ -1,0 +1,916 @@
+//! YouTube Music's home page, saved playlists and albums, and the tracks of collections.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rustypipe::client::{ClientType, RustyPipe, RustyPipeQuery};
+use rustypipe::model::{AlbumItem, MusicPlaylistItem, TrackItem};
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+
+use crate::model::{COVER_PX, pick_cover, resize_googleusercontent};
+use crate::{Error, Result, Track, paths};
+
+const HOME_REQUESTS: usize = 3;
+const TRACK_LIMIT: usize = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionKind {
+    Playlist,
+    Album,
+    Mix,
+    Artist,
+}
+
+impl CollectionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Playlist => "playlist",
+            Self::Album => "album",
+            Self::Mix => "mix",
+            Self::Artist => "artist",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "playlist" => Some(Self::Playlist),
+            "album" => Some(Self::Album),
+            "mix" => Some(Self::Mix),
+            "artist" => Some(Self::Artist),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collection {
+    pub id: String,
+    pub kind: CollectionKind,
+    pub title: String,
+    pub subtitle: String,
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShelfItem {
+    Track(Track),
+    Collection(Collection),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shelf {
+    pub title: String,
+    pub items: Vec<ShelfItem>,
+}
+
+/// Home shelves, saved collections and collection tracks.
+pub struct Discover {
+    rt: Handle,
+    rp: RustyPipe,
+    cache_dir: PathBuf,
+}
+
+impl Discover {
+    pub(crate) fn new(rt: Handle, rp: RustyPipe, cache_dir: PathBuf) -> Self {
+        Self { rt, rp, cache_dir }
+    }
+
+    /// Home shelves. Blocks on the network.
+    pub fn home(&self) -> Result<Vec<Shelf>> {
+        let mut shelves = Vec::new();
+        let mut token = None;
+        for request in 0..HOME_REQUESTS {
+            let body = if request == 0 {
+                json!({ "browseId": "FEmusic_home" })
+            } else {
+                let Some(next) = token.take() else { break };
+                json!({ "continuation": next })
+            };
+            let raw = match self.browse(&body) {
+                Ok(raw) => raw,
+                Err(err) if request == 0 => return Err(err),
+                Err(_) => break,
+            };
+            let response = match parse_json(&raw) {
+                Ok(response) => response,
+                Err(err) if request == 0 => return Err(err),
+                Err(_) => break,
+            };
+            let (page, next) = home_shelves(&response);
+            shelves.extend(page);
+            token = next;
+        }
+        if !shelves.is_empty() {
+            self.write_cache(&self.home_file(), &shelves_to_value(&shelves));
+        }
+        Ok(shelves)
+    }
+
+    /// The last home page from disk, for an instant first paint.
+    pub fn cached_home(&self) -> Option<Vec<Shelf>> {
+        let raw = fs::read_to_string(self.home_file()).ok()?;
+        let value: Value = serde_json::from_str(&raw).ok()?;
+        shelves_from_value(&value)
+    }
+
+    /// The signed-in user's saved playlists and albums.
+    pub fn saved_collections(&self) -> Result<Vec<Collection>> {
+        let query = self.query();
+        let mut playlists = self.rt.block_on(query.clone().authenticated().music_saved_playlists())?;
+        self.rt.block_on(playlists.extend_all(&query))?;
+        let mut albums = self.rt.block_on(query.clone().authenticated().music_saved_albums())?;
+        self.rt.block_on(albums.extend_all(&query))?;
+
+        let mut collections: Vec<Collection> = playlists.items.into_iter().map(saved_playlist).collect();
+        collections.extend(albums.items.into_iter().map(saved_album));
+        self.write_cache(&self.saved_file(), &collections_to_value(&collections));
+        Ok(collections)
+    }
+
+    pub fn cached_saved_collections(&self) -> Option<Vec<Collection>> {
+        let raw = fs::read_to_string(self.saved_file()).ok()?;
+        let value: Value = serde_json::from_str(&raw).ok()?;
+        collections_from_value(&value)
+    }
+
+    /// A collection's tracks, page by page (first page as soon as it arrives), capped at 5,000.
+    pub fn tracks(&self, collection: &Collection, on_page: impl FnMut(&[Track])) -> Result<()> {
+        let mut on_page = on_page;
+        match collection.kind {
+            CollectionKind::Playlist => self.playlist_tracks(&collection.id, &mut on_page),
+            CollectionKind::Album => self.album_tracks(&collection.id, &mut on_page),
+            CollectionKind::Mix => self.mix_tracks(&collection.id, &mut on_page),
+            CollectionKind::Artist => self.artist_tracks(&collection.id, &mut on_page),
+        }
+    }
+
+    fn query(&self) -> RustyPipeQuery {
+        let query = self.rp.query();
+        if query.auth_enabled(ClientType::DesktopMusic) { query.authenticated() } else { query }
+    }
+
+    fn browse(&self, body: &Value) -> Result<String> {
+        let query = self.rp.query();
+        let raw = if query.auth_enabled(ClientType::DesktopMusic) {
+            self.rt.block_on(query.authenticated().raw(ClientType::DesktopMusic, "browse", body))
+        } else {
+            self.rt.block_on(query.raw(ClientType::DesktopMusic, "browse", body))
+        };
+        Ok(raw?)
+    }
+
+    fn playlist_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<()> {
+        if self.playlist_browse_tracks(id, on_page)? {
+            return Ok(());
+        }
+        let query = self.query();
+        let mut seen = 0usize;
+        let mut playlist = self.rt.block_on(query.music_playlist(id))?;
+        emit_track_items(&playlist.tracks.items, &mut seen, on_page);
+        while seen < TRACK_LIMIT && playlist.tracks.ctoken.is_some() {
+            let before = playlist.tracks.items.len();
+            if !self.rt.block_on(playlist.tracks.extend(&query))? {
+                break;
+            }
+            if playlist.tracks.items.len() <= before {
+                break;
+            }
+            emit_track_items(&playlist.tracks.items[before..], &mut seen, on_page);
+        }
+        Ok(())
+    }
+
+    fn mix_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<()> {
+        if self.playlist_browse_tracks(id, on_page)? {
+            return Ok(());
+        }
+        let query = self.query();
+        let mut seen = 0usize;
+        let mut radio = self.rt.block_on(query.music_radio(id))?;
+        emit_track_items(&radio.items, &mut seen, on_page);
+        while seen < TRACK_LIMIT && radio.ctoken.is_some() {
+            let before = radio.items.len();
+            if !self.rt.block_on(radio.extend(&query))? {
+                break;
+            }
+            if radio.items.len() <= before {
+                break;
+            }
+            emit_track_items(&radio.items[before..], &mut seen, on_page);
+        }
+        Ok(())
+    }
+
+    /// Parses the playlist page directly because rustypipe rejects newer editable playlist headers
+    /// and retries the request several times before failing. Returns false if the page has no
+    /// track shelf, so mixes without one can fall back to the radio endpoint.
+    fn playlist_browse_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<bool> {
+        let mut seen = 0usize;
+        let mut response = parse_json(&self.browse(&json!({ "browseId": format!("VL{id}") }))?)?;
+        let mut found = false;
+        loop {
+            let Some(shelf) = find_track_shelf(&response) else {
+                return Ok(found);
+            };
+            found = true;
+            let tracks = shelf_tracks(shelf);
+            emit_tracks(&tracks, &mut seen, on_page);
+            let Some(token) = continuation_token(shelf) else {
+                return Ok(true);
+            };
+            if seen >= TRACK_LIMIT {
+                return Ok(true);
+            }
+            response = parse_json(&self.browse(&json!({ "continuation": token }))?)?;
+        }
+    }
+
+    fn album_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<()> {
+        let album = self.rt.block_on(self.query().music_album(id))?;
+        let mut seen = 0usize;
+        emit_track_items(&album.tracks, &mut seen, on_page);
+        Ok(())
+    }
+
+    fn artist_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<()> {
+        let artist = self.rt.block_on(self.query().music_artist(id, false))?;
+        let mut seen = 0usize;
+        emit_track_items(&artist.tracks, &mut seen, on_page);
+        Ok(())
+    }
+
+    fn home_file(&self) -> PathBuf {
+        self.cache_dir.join("home.json")
+    }
+
+    fn saved_file(&self) -> PathBuf {
+        self.cache_dir.join("saved_collections.json")
+    }
+
+    fn write_cache(&self, path: &Path, value: &Value) {
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(&self.cache_dir)?;
+            let raw = serde_json::to_string(value)
+                .map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))?;
+            paths::write_private(path, &raw)
+        })();
+        if let Err(err) = result {
+            eprintln!("ytm: could not write {}: {err}", path.display());
+        }
+    }
+}
+
+fn parse_json(raw: &str) -> Result<Value> {
+    serde_json::from_str(raw).map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))
+}
+
+fn saved_playlist(item: MusicPlaylistItem) -> Collection {
+    let subtitle = if let Some(count) = item.track_count {
+        format!("{count} songs")
+    } else if let Some(channel) = &item.channel {
+        channel.name.clone()
+    } else if item.from_ytm {
+        "Auto playlist".to_owned()
+    } else {
+        String::new()
+    };
+    Collection {
+        kind: if is_mix_id(&item.id) { CollectionKind::Mix } else { CollectionKind::Playlist },
+        cover: pick_cover(&item.thumbnail),
+        id: item.id,
+        title: item.name,
+        subtitle,
+    }
+}
+
+fn saved_album(item: AlbumItem) -> Collection {
+    let artists = item.artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>().join(", ");
+    let subtitle = match item.year {
+        Some(year) if !artists.is_empty() => format!("{artists} • {year}"),
+        Some(year) => year.to_string(),
+        None => artists,
+    };
+    Collection { cover: pick_cover(&item.cover), id: item.id, kind: CollectionKind::Album, title: item.name, subtitle }
+}
+
+fn emit_track_items(items: &[TrackItem], seen: &mut usize, on_page: &mut dyn FnMut(&[Track])) {
+    if *seen >= TRACK_LIMIT || items.is_empty() {
+        return;
+    }
+    let take = (TRACK_LIMIT - *seen).min(items.len());
+    let tracks: Vec<Track> = items[..take].iter().cloned().map(Track::from).collect();
+    *seen += take;
+    on_page(&tracks);
+}
+
+fn emit_tracks(items: &[Track], seen: &mut usize, on_page: &mut dyn FnMut(&[Track])) {
+    if *seen >= TRACK_LIMIT || items.is_empty() {
+        return;
+    }
+    let take = (TRACK_LIMIT - *seen).min(items.len());
+    *seen += take;
+    on_page(&items[..take]);
+}
+
+fn home_shelves(response: &Value) -> (Vec<Shelf>, Option<String>) {
+    let section_list = response
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer")
+        .or_else(|| response.pointer("/continuationContents/sectionListContinuation"));
+    let Some(section_list) = section_list else {
+        return (Vec::new(), None);
+    };
+    let shelves = section_list
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_section)
+        .collect();
+    (shelves, continuation_token(section_list))
+}
+
+fn parse_section(section: &Value) -> Option<Shelf> {
+    let (renderer, body) = section.as_object()?.iter().next()?;
+    if !matches!(
+        renderer.as_str(),
+        "musicCarouselShelfRenderer" | "musicImmersiveCarouselShelfRenderer" | "musicShelfRenderer"
+    ) {
+        return None;
+    }
+    let title = shelf_title(body);
+    let items = body.get("contents").and_then(Value::as_array)?.iter().filter_map(parse_shelf_item).collect::<Vec<_>>();
+    if title.is_empty() || items.is_empty() {
+        return None;
+    }
+    Some(Shelf { title, items })
+}
+
+fn shelf_title(body: &Value) -> String {
+    if let Some(header) = body.get("header").and_then(Value::as_object).and_then(|header| header.values().next()) {
+        let title = header.get("title").map(text_runs).unwrap_or_default();
+        if !title.is_empty() {
+            return title;
+        }
+    }
+    body.get("title").map(text_runs).unwrap_or_default()
+}
+
+fn continuation_token(container: &Value) -> Option<String> {
+    container.get("continuations")?.as_array()?.iter().find_map(|entry| {
+        entry
+            .pointer("/nextContinuationData/continuation")
+            .or_else(|| entry.pointer("/continuationCommand/token"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+fn parse_shelf_item(item: &Value) -> Option<ShelfItem> {
+    let (renderer, body) = item.as_object()?.iter().next()?;
+    match renderer.as_str() {
+        "musicTwoRowItemRenderer" => parse_two_row(body),
+        "musicResponsiveListItemRenderer" => parse_responsive_track(body).map(ShelfItem::Track),
+        _ => None,
+    }
+}
+
+fn parse_two_row(item: &Value) -> Option<ShelfItem> {
+    let endpoint = item.get("navigationEndpoint").filter(|value| value.is_object()).or_else(|| {
+        item.pointer("/title/runs")
+            .and_then(Value::as_array)
+            .and_then(|runs| runs.iter().find_map(|run| run.get("navigationEndpoint")))
+    })?;
+    if let Some(video_id) = endpoint.pointer("/watchEndpoint/videoId").and_then(Value::as_str) {
+        return parse_two_row_track(item, video_id).map(ShelfItem::Track);
+    }
+    if let Some(playlist_id) = endpoint.pointer("/watchPlaylistEndpoint/playlistId").and_then(Value::as_str) {
+        return Some(ShelfItem::Collection(two_row_collection(item, playlist_id, CollectionKind::Mix)));
+    }
+    let browse = endpoint.get("browseEndpoint")?;
+    let browse_id = browse.get("browseId")?.as_str()?;
+    let page_type = browse
+        .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+        .and_then(Value::as_str);
+    let id = strip_playlist_prefix(browse_id);
+    let kind = collection_kind(page_type, id)?;
+    Some(ShelfItem::Collection(two_row_collection(item, id, kind)))
+}
+
+fn two_row_collection(item: &Value, id: &str, kind: CollectionKind) -> Collection {
+    Collection {
+        subtitle: item.get("subtitle").map(text_runs).unwrap_or_default().trim().to_owned(),
+        cover: cover_from_item(item),
+        id: id.to_owned(),
+        kind,
+        title: item.get("title").map(text_runs).unwrap_or_default(),
+    }
+}
+
+fn parse_two_row_track(item: &Value, video_id: &str) -> Option<Track> {
+    let title = item.get("title").map(text_runs)?;
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = item.get("subtitle").map(text_runs).unwrap_or_default();
+    let segments = subtitle.split('•').collect::<Vec<_>>();
+    let (artists, album, duration) = parse_meta_segments(&segments);
+    Some(Track { id: video_id.to_owned(), title, artists, album, duration, cover: cover_from_item(item) })
+}
+
+fn parse_responsive_track(item: &Value) -> Option<Track> {
+    let id = responsive_video_id(item)?;
+    let mut columns = flex_texts(item);
+    let title = columns.first()?.trim().to_owned();
+    if title.is_empty() {
+        return None;
+    }
+    columns.extend(fixed_texts(item));
+    let segments = columns.iter().skip(1).flat_map(|column| column.split('•')).collect::<Vec<_>>();
+    let (artists, album, duration) = parse_meta_segments(&segments);
+    Some(Track { id: id.to_owned(), title, artists, album, duration, cover: cover_from_item(item) })
+}
+
+fn responsive_video_id(item: &Value) -> Option<&str> {
+    item.pointer("/playlistItemData/videoId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            item.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            item.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs")
+                .and_then(Value::as_array)
+                .and_then(|runs| {
+                    runs.iter().find_map(|run| {
+                        run.pointer("/navigationEndpoint/watchEndpoint/videoId").and_then(Value::as_str)
+                    })
+                })
+        })
+}
+
+fn text_runs(value: &Value) -> String {
+    if let Some(runs) = value.get("runs").and_then(Value::as_array) {
+        return runs.iter().filter_map(|run| run.get("text").and_then(Value::as_str)).collect::<String>();
+    }
+    value.get("simpleText").and_then(Value::as_str).or_else(|| value.as_str()).unwrap_or_default().to_owned()
+}
+
+fn flex_texts(item: &Value) -> Vec<String> {
+    item.get("flexColumns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|column| {
+            column
+                .get("musicResponsiveListItemFlexColumnRenderer")
+                .and_then(|renderer| renderer.get("text"))
+                .map(text_runs)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn fixed_texts(item: &Value) -> Vec<String> {
+    item.get("fixedColumns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|column| {
+            column
+                .get("musicResponsiveListItemFixedColumnRenderer")
+                .and_then(|renderer| renderer.get("text"))
+                .map(text_runs)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn parse_meta_segments(segments: &[&str]) -> (String, Option<String>, Option<u32>) {
+    let mut artists = None;
+    let mut album = None;
+    let mut duration = None;
+    for segment in segments {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        if artists.is_none() && is_type_label(segment) {
+            continue;
+        }
+        if let Some(seconds) = parse_duration(segment) {
+            if duration.is_none() {
+                duration = Some(seconds);
+            }
+            continue;
+        }
+        if is_metadata(segment) {
+            continue;
+        }
+        if artists.is_none() {
+            artists = Some(segment.to_owned());
+        } else if album.is_none() {
+            album = Some(segment.to_owned());
+        }
+    }
+    (artists.unwrap_or_default(), album, duration)
+}
+
+fn is_type_label(segment: &str) -> bool {
+    matches!(segment, "Song" | "Video" | "Episode" | "Explicit" | "Clean")
+}
+
+fn is_metadata(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    lower.ends_with(" views")
+        || lower.ends_with(" view")
+        || lower.ends_with(" plays")
+        || lower.ends_with(" likes")
+        || lower.ends_with(" subscribers")
+        || lower.ends_with(" subscriber")
+}
+
+fn parse_duration(text: &str) -> Option<u32> {
+    let parts = text.split(':').collect::<Vec<_>>();
+    let number = |part: &str| part.parse::<u32>().ok();
+    match parts.as_slice() {
+        [minutes, seconds] => Some(number(minutes)? * 60 + number(seconds)?),
+        [hours, minutes, seconds] => Some(number(hours)? * 3600 + number(minutes)? * 60 + number(seconds)?),
+        _ => None,
+    }
+}
+
+fn cover_from_item(item: &Value) -> Option<String> {
+    let thumbs = item
+        .pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails")
+        .or_else(|| item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"))
+        .or_else(|| item.pointer("/thumbnail/thumbnails"))
+        .and_then(Value::as_array)?;
+    pick_cover_value(thumbs)
+}
+
+fn pick_cover_value(thumbs: &[Value]) -> Option<String> {
+    let mut best: Option<(&str, u32)> = None;
+    let mut largest: Option<(&str, u32)> = None;
+    for thumb in thumbs {
+        let Some(url) = thumb.get("url").and_then(Value::as_str) else { continue };
+        let width = thumb.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if width >= COVER_PX && best.is_none_or(|(_, best_width)| width < best_width) {
+            best = Some((url, width));
+        }
+        if largest.is_none_or(|(_, largest_width)| width > largest_width) {
+            largest = Some((url, width));
+        }
+    }
+    let (url, _) = best.or(largest)?;
+    Some(resize_googleusercontent(url))
+}
+
+fn strip_playlist_prefix(browse_id: &str) -> &str {
+    browse_id.strip_prefix("VL").unwrap_or(browse_id)
+}
+
+fn is_mix_id(id: &str) -> bool {
+    id.starts_with("RD")
+}
+
+fn collection_kind(page_type: Option<&str>, id: &str) -> Option<CollectionKind> {
+    match page_type {
+        Some("MUSIC_PAGE_TYPE_ALBUM") => Some(CollectionKind::Album),
+        Some("MUSIC_PAGE_TYPE_PLAYLIST") => Some(mix_or_playlist(id)),
+        Some("MUSIC_PAGE_TYPE_ARTIST") => Some(CollectionKind::Artist),
+        Some(_) => None,
+        None if id.starts_with("MPREb") => Some(CollectionKind::Album),
+        None if id.starts_with("UC") => Some(CollectionKind::Artist),
+        None if !id.is_empty() => Some(mix_or_playlist(id)),
+        None => None,
+    }
+}
+
+fn mix_or_playlist(id: &str) -> CollectionKind {
+    if is_mix_id(id) { CollectionKind::Mix } else { CollectionKind::Playlist }
+}
+
+fn find_track_shelf(response: &Value) -> Option<&Value> {
+    if let Some(continuation) = response.get("continuationContents") {
+        if let Some(shelf) =
+            continuation.get("musicPlaylistShelfContinuation").or_else(|| continuation.get("musicShelfContinuation"))
+        {
+            return Some(shelf);
+        }
+        if let Some(sections) = continuation.pointer("/sectionListContinuation/contents").and_then(Value::as_array)
+            && let Some(shelf) = sections.iter().find_map(section_shelf)
+        {
+            return Some(shelf);
+        }
+    }
+    let section_lists = [
+        response.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"),
+        response.pointer("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer"),
+        response.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"),
+    ];
+    for section_list in section_lists.into_iter().flatten() {
+        let shelf = section_list
+            .get("contents")
+            .and_then(Value::as_array)
+            .and_then(|sections| sections.iter().find_map(section_shelf));
+        if shelf.is_some() {
+            return shelf;
+        }
+    }
+    None
+}
+
+fn section_shelf(section: &Value) -> Option<&Value> {
+    section.get("musicPlaylistShelfRenderer").or_else(|| section.get("musicShelfRenderer"))
+}
+
+fn shelf_tracks(shelf: &Value) -> Vec<Track> {
+    shelf
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match parse_shelf_item(item)? {
+            ShelfItem::Track(track) => Some(track),
+            ShelfItem::Collection(_) => None,
+        })
+        .collect()
+}
+
+fn shelves_to_value(shelves: &[Shelf]) -> Value {
+    Value::Array(
+        shelves
+            .iter()
+            .map(|shelf| {
+                json!({
+                    "title": &shelf.title,
+                    "items": shelf.items.iter().map(shelf_item_to_value).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn shelf_item_to_value(item: &ShelfItem) -> Value {
+    match item {
+        ShelfItem::Track(track) => json!({
+            "type": "track",
+            "id": &track.id,
+            "title": &track.title,
+            "artists": &track.artists,
+            "album": &track.album,
+            "duration": track.duration,
+            "cover": &track.cover,
+        }),
+        ShelfItem::Collection(collection) => {
+            let mut value = collection_to_value(collection);
+            if let Some(object) = value.as_object_mut() {
+                object.insert("type".to_owned(), Value::String("collection".to_owned()));
+            }
+            value
+        }
+    }
+}
+
+fn shelves_from_value(value: &Value) -> Option<Vec<Shelf>> {
+    let entries = value.as_array()?;
+    let mut shelves = Vec::new();
+    for entry in entries {
+        let title = entry.get("title")?.as_str()?.to_owned();
+        let items = entry.get("items")?.as_array()?.iter().filter_map(shelf_item_from_value).collect::<Vec<_>>();
+        if !items.is_empty() {
+            shelves.push(Shelf { title, items });
+        }
+    }
+    Some(shelves)
+}
+
+fn shelf_item_from_value(value: &Value) -> Option<ShelfItem> {
+    match value.get("type")?.as_str()? {
+        "track" => Some(ShelfItem::Track(Track {
+            id: value.get("id")?.as_str()?.to_owned(),
+            title: value.get("title")?.as_str()?.to_owned(),
+            artists: value.get("artists").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            album: value.get("album").and_then(Value::as_str).map(str::to_owned),
+            duration: value.get("duration").and_then(Value::as_u64).map(|duration| duration as u32),
+            cover: value.get("cover").and_then(Value::as_str).map(str::to_owned),
+        })),
+        "collection" => Some(ShelfItem::Collection(collection_from_value(value)?)),
+        _ => None,
+    }
+}
+
+fn collections_to_value(collections: &[Collection]) -> Value {
+    Value::Array(collections.iter().map(collection_to_value).collect())
+}
+
+fn collection_to_value(collection: &Collection) -> Value {
+    json!({
+        "id": &collection.id,
+        "kind": collection.kind.as_str(),
+        "title": &collection.title,
+        "subtitle": &collection.subtitle,
+        "cover": &collection.cover,
+    })
+}
+
+fn collections_from_value(value: &Value) -> Option<Vec<Collection>> {
+    value.as_array()?.iter().map(collection_from_value).collect::<Option<Vec<_>>>()
+}
+
+fn collection_from_value(value: &Value) -> Option<Collection> {
+    Some(Collection {
+        id: value.get("id")?.as_str()?.to_owned(),
+        kind: CollectionKind::parse(value.get("kind")?.as_str()?)?,
+        title: value.get("title")?.as_str()?.to_owned(),
+        subtitle: value.get("subtitle").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        cover: value.get("cover").and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/home.json")).unwrap()
+    }
+
+    #[test]
+    fn parses_home_fixture() {
+        let (shelves, next) = home_shelves(&fixture());
+        assert_eq!(shelves.len(), 3);
+        assert_eq!(shelves[0].title, "Listen again");
+        assert_eq!(shelves[1].title, "Mixed for you");
+        assert_eq!(shelves[2].title, "Recaps");
+        assert!(next.is_some());
+
+        match &shelves[0].items[0] {
+            ShelfItem::Collection(collection) => {
+                assert_eq!(collection.kind, CollectionKind::Mix);
+                assert_eq!(collection.id, "RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY");
+                assert_eq!(collection.title, "My Supermix");
+                assert_eq!(collection.subtitle, "Bow Wow, Wild Cherry, Lotus Juice, Future");
+                assert!(collection.cover.is_some());
+            }
+            other => panic!("expected a mix collection, got {other:?}"),
+        }
+
+        let liked = shelves[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ShelfItem::Collection(collection) if collection.title == "Liked Music" => Some(collection),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(liked.id, "LM");
+        assert_eq!(liked.kind, CollectionKind::Playlist);
+
+        let track = shelves[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ShelfItem::Track(track) if track.id == "zzU1kQs3VbM" => Some(track),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(track.title, "It Aint Over Til The Fat Lady Turns Into Pixels");
+        assert_eq!(track.artists, "Spongebob Squarewave");
+        assert_eq!(track.album, None);
+        assert_eq!(
+            track.cover.as_deref(),
+            Some(
+                "https://yt3.googleusercontent.com/Rb8poyPAvKNB2oKUqcHoeCUutlJSKESgfRJq8teZRZIhtVX9MF40SRrnqT-4gXfJyqEzp1IIRupn1KmjUg=w160-h160-l90-rj"
+            )
+        );
+
+        let album = shelves[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ShelfItem::Collection(collection) if collection.kind == CollectionKind::Album => Some(collection),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(album.id, "MPREb_wMsnfDUfgrY");
+        assert_eq!(album.title, "Grand Theft Auto VI: The Album (Deluxe Edition)");
+    }
+
+    #[test]
+    fn parses_home_continuation() {
+        let response = json!({
+            "continuationContents": {
+                "sectionListContinuation": {
+                    "contents": [{
+                        "musicCarouselShelfRenderer": {
+                            "header": {
+                                "musicCarouselShelfBasicHeaderRenderer": {
+                                    "title": { "runs": [{ "text": "Quick picks" }] }
+                                }
+                            },
+                            "contents": [
+                                {
+                                    "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "vid1" },
+                                        "thumbnail": {
+                                            "musicThumbnailRenderer": {
+                                                "thumbnail": {
+                                                    "thumbnails": [{
+                                                        "url": "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj",
+                                                        "width": 60,
+                                                        "height": 60
+                                                    }]
+                                                }
+                                            }
+                                        },
+                                        "flexColumns": [
+                                            {
+                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                    "text": { "runs": [{ "text": "Song A" }] }
+                                                }
+                                            },
+                                            {
+                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                    "text": {
+                                                        "runs": [
+                                                            { "text": "Artist A" },
+                                                            { "text": " • " },
+                                                            { "text": "Album A" },
+                                                            { "text": " • " },
+                                                            { "text": "3:35" }
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                { "musicUnknownRenderer": {} }
+                            ]
+                        }
+                    }],
+                    "continuations": [{
+                        "nextContinuationData": { "continuation": "next-token" }
+                    }]
+                }
+            }
+        });
+        let (shelves, next) = home_shelves(&response);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].title, "Quick picks");
+        assert_eq!(shelves[0].items.len(), 1);
+        match &shelves[0].items[0] {
+            ShelfItem::Track(track) => {
+                assert_eq!(track.id, "vid1");
+                assert_eq!(track.title, "Song A");
+                assert_eq!(track.artists, "Artist A");
+                assert_eq!(track.album.as_deref(), Some("Album A"));
+                assert_eq!(track.duration, Some(215));
+                assert_eq!(track.cover.as_deref(), Some("https://lh3.googleusercontent.com/abc=w160-h160-l90-rj"));
+            }
+            other => panic!("expected a track, got {other:?}"),
+        }
+        assert_eq!(next.as_deref(), Some("next-token"));
+    }
+
+    #[test]
+    fn strips_playlist_prefix_and_classifies_collections() {
+        assert_eq!(strip_playlist_prefix("VLPL123"), "PL123");
+        assert_eq!(strip_playlist_prefix("VLLM"), "LM");
+        assert_eq!(strip_playlist_prefix("VLRDTMAKabc"), "RDTMAKabc");
+        assert_eq!(strip_playlist_prefix("MPREb_x"), "MPREb_x");
+        assert_eq!(collection_kind(Some("MUSIC_PAGE_TYPE_ALBUM"), "MPREb_x"), Some(CollectionKind::Album));
+        assert_eq!(collection_kind(Some("MUSIC_PAGE_TYPE_PLAYLIST"), "PLx"), Some(CollectionKind::Playlist));
+        assert_eq!(collection_kind(Some("MUSIC_PAGE_TYPE_PLAYLIST"), "RDTMAKx"), Some(CollectionKind::Mix));
+        assert_eq!(collection_kind(Some("MUSIC_PAGE_TYPE_ARTIST"), "UCx"), Some(CollectionKind::Artist));
+        assert_eq!(collection_kind(Some("MUSIC_PAGE_TYPE_USER_CHANNEL"), "UCx"), None);
+    }
+
+    #[test]
+    fn caches_shelves_and_collections_as_json() {
+        let (shelves, _) = home_shelves(&fixture());
+        let encoded = shelves_to_value(&shelves);
+        assert_eq!(shelves_from_value(&encoded).unwrap(), shelves);
+
+        let collections = vec![
+            Collection {
+                id: "PL1".into(),
+                kind: CollectionKind::Playlist,
+                title: "One".into(),
+                subtitle: "2 songs".into(),
+                cover: Some("https://example.com/a".into()),
+            },
+            Collection {
+                id: "MPREb_1".into(),
+                kind: CollectionKind::Album,
+                title: "Two".into(),
+                subtitle: "Artist".into(),
+                cover: None,
+            },
+        ];
+        let encoded = collections_to_value(&collections);
+        assert_eq!(collections_from_value(&encoded).unwrap(), collections);
+    }
+}

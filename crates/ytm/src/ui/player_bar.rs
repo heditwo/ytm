@@ -1,9 +1,10 @@
 use rune::tok::{Theme, type_};
-use rune::{Align, Color, El, Icon, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Tx, WheelEvent, col, el, icon, row, text};
+use rune_kit::{ControlSize, Kit, PaletteSeed, Slider};
 use ytm_core::format_duration;
 
 use super::{accent, icons, track};
-use crate::app::State;
+use crate::app::{State, volume::VOLUME_STEP};
 
 const SIDE_WIDTH: f32 = 300.0;
 const COVER: f32 = 52.0;
@@ -22,8 +23,51 @@ pub(super) fn player_bar(s: &State, t: &Theme) -> El {
         .child(
             col().key("center").grow(1.0).shrink().gap(6.0).items_center().child(controls(s, t)).child(progress(s, t)),
         )
-        // Balances `now_playing` so the controls sit in the middle of the window.
-        .child(el().key("balance").w(SIDE_WIDTH))
+        // Same width as `now_playing` so the controls sit in the middle of the window.
+        .child(volume(s, t))
+}
+
+fn volume(s: &State, t: &Theme) -> El {
+    let muted = s.playback.is_muted();
+    let (glyph, label) = match (muted, s.playback.volume < 50.0) {
+        (true, _) => (&icons::VOLUME_MUTED, "Unmute"),
+        (false, true) => (&icons::VOLUME_LOW, "Mute"),
+        (false, false) => (&icons::VOLUME_HIGH, "Mute"),
+    };
+    row()
+        .key("volume")
+        .w(SIDE_WIDTH)
+        .gap(8.0)
+        .items_center()
+        .justify_end()
+        .child(
+            button("mute", label, glyph, 32.0, Color::TRANSPARENT, t.text)
+                .hover(t.hover)
+                .on_press(|s: &mut State| s.toggle_mute()),
+        )
+        .child(
+            Slider::new("volume-slider", s.playback.volume)
+                .range(0.0..=100.0)
+                .keyboard_step(VOLUME_STEP)
+                .label("Volume")
+                .hide_label()
+                .value_text(format!("{:.0}%", s.playback.volume))
+                .control_size(ControlSize::Small)
+                .width(160.0)
+                .on_change(|s: &mut State, v: f32, done: bool| s.slider_volume(v, done))
+                .build(&kit(t)),
+        )
+        .on_wheel(|s: &mut State, ev: WheelEvent, _: &mut Tx| s.scroll_volume(ev.dy, ev.ticks))
+}
+
+fn kit(t: &Theme) -> Kit {
+    let mut kit = Kit::from_palette(PaletteSeed { bg: t.bg, fg: t.text, accent: accent() });
+    kit.c.layer_03 = t.control_track;
+    kit.c.knob = t.knob;
+    kit.c.knob_on = t.knob;
+    kit.c.hover = t.hover;
+    kit.c.pressed = t.press;
+    kit
 }
 
 fn now_playing(s: &State, t: &Theme) -> El {

@@ -51,6 +51,22 @@ impl DiskCache {
         self.audio.cached(track_id)
     }
 
+    pub(crate) fn audio_file(&self, track_id: &str) -> Option<PathBuf> {
+        self.audio.path(track_id)
+    }
+
+    pub(crate) fn is_cached(&self, track_id: &str) -> bool {
+        self.audio.path(track_id).is_some()
+    }
+
+    pub(crate) fn is_download_active(&self, track_id: &str) -> bool {
+        self.audio.is_download_active(track_id)
+    }
+
+    pub(crate) fn begin_write(&self, track_id: &str, ext: &str, gain_db: f64, total: u64) -> Option<AudioWriter> {
+        self.audio.begin_write(track_id, ext, gain_db, total)
+    }
+
     pub(crate) fn start_download(&self, track_id: &str, stream: &Stream) {
         self.audio.start_download(track_id, stream);
     }
@@ -200,36 +216,77 @@ impl AudioCache {
         Self { rt, http, dir, downloads: Arc::default() }
     }
 
+    fn path(&self, track_id: &str) -> Option<PathBuf> {
+        let name = safe_name(track_id);
+        AUDIO_EXTENSIONS.iter().map(|ext| self.dir.join(format!("{name}.{ext}"))).find(|path| path.is_file())
+    }
+
     fn cached(&self, track_id: &str) -> Option<Stream> {
         let name = safe_name(track_id);
-        for ext in AUDIO_EXTENSIONS {
-            let path = self.dir.join(format!("{name}.{ext}"));
-            if path.is_file() {
-                touch(&path);
-                let gain_db = read_gain(&self.dir.join(format!("{name}.json"))).unwrap_or(0.0);
-                return Some(Stream {
-                    url: path.to_string_lossy().into_owned(),
-                    user_agent: None,
-                    gain_db,
-                    expires: Instant::now() + LOCAL_LIFETIME,
-                });
-            }
+        let path = self.path(track_id)?;
+        touch(&path);
+        let gain_db = read_gain(&self.dir.join(format!("{name}.json"))).unwrap_or(0.0);
+        Some(Stream {
+            url: path.to_string_lossy().into_owned(),
+            user_agent: None,
+            gain_db,
+            expires: Instant::now() + LOCAL_LIFETIME,
+        })
+    }
+
+    fn is_download_active(&self, track_id: &str) -> bool {
+        self.downloads.lock().unwrap().contains(track_id)
+    }
+
+    fn claim(&self, track_id: &str) -> Option<InFlightGuard> {
+        let mut downloads = self.downloads.lock().unwrap();
+        if !downloads.insert(track_id.to_owned()) {
+            return None;
         }
-        None
+        Some(InFlightGuard { downloads: Arc::clone(&self.downloads), track_id: track_id.to_owned() })
+    }
+
+    fn begin_write(&self, track_id: &str, ext: &str, gain_db: f64, total: u64) -> Option<AudioWriter> {
+        if total == 0 || self.path(track_id).is_some() {
+            return None;
+        }
+        let ext = if ext == "m4a" { "m4a" } else { "webm" };
+        let in_flight = self.claim(track_id)?;
+        let name = safe_name(track_id);
+        let part = self.dir.join(format!("{name}.{ext}.part"));
+        let final_path = self.dir.join(format!("{name}.{ext}"));
+        let sidecar = self.dir.join(format!("{name}.json"));
+        if let Err(err) = fs::create_dir_all(&self.dir) {
+            eprintln!("ytm: could not create audio cache directory: {err}");
+            return None;
+        }
+        let file = match File::create(&part) {
+            Ok(file) => file,
+            Err(err) => {
+                eprintln!("ytm: could not create audio cache file for {track_id}: {err}");
+                return None;
+            }
+        };
+        Some(AudioWriter {
+            dir: self.dir.clone(),
+            total,
+            gain_db,
+            part,
+            final_path,
+            sidecar,
+            file: Some(file),
+            written: 0,
+            finished: false,
+            _in_flight: in_flight,
+        })
     }
 
     fn start_download(&self, track_id: &str, stream: &Stream) {
-        let name = safe_name(track_id);
-        if AUDIO_EXTENSIONS.iter().any(|ext| self.dir.join(format!("{name}.{ext}")).is_file()) {
+        if self.path(track_id).is_some() {
             return;
         }
-        let in_flight = {
-            let mut downloads = self.downloads.lock().unwrap();
-            if !downloads.insert(track_id.to_owned()) {
-                return;
-            }
-            InFlightGuard { downloads: Arc::clone(&self.downloads), track_id: track_id.to_owned() }
-        };
+        let Some(in_flight) = self.claim(track_id) else { return };
+        let name = safe_name(track_id);
         let http = self.http.clone();
         let dir = self.dir.clone();
         let url = stream.url.clone();
@@ -244,6 +301,67 @@ impl AudioCache {
                 eprintln!("ytm: could not cache audio for {track}: {err}");
             }
         });
+    }
+}
+
+pub(crate) struct AudioWriter {
+    dir: PathBuf,
+    total: u64,
+    gain_db: f64,
+    part: PathBuf,
+    final_path: PathBuf,
+    sidecar: PathBuf,
+    file: Option<File>,
+    written: u64,
+    finished: bool,
+    _in_flight: InFlightGuard,
+}
+
+impl AudioWriter {
+    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if offset != self.written {
+            return Err(invalid_data("non-sequential audio cache write"));
+        }
+        let end = offset.checked_add(data.len() as u64).ok_or_else(|| invalid_data("audio cache offset overflow"))?;
+        if end > self.total {
+            return Err(invalid_data("audio cache write past the end"));
+        }
+        let file = self.file.as_mut().ok_or_else(|| invalid_data("audio cache writer already finished"))?;
+        file.write_all(data)?;
+        self.written = end;
+        if self.written == self.total {
+            self.finish()?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
+        let gain = serde_json::to_string(&json!({ "gain_db": self.gain_db }))
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        fs::write(&self.sidecar, gain)?;
+        if let Err(err) = fs::rename(&self.part, &self.final_path) {
+            fs::remove_file(&self.sidecar).ok();
+            return Err(err.into());
+        }
+        self.finished = true;
+        evict_lru(&self.dir, AUDIO_CACHE_LIMIT);
+        Ok(())
+    }
+}
+
+impl Drop for AudioWriter {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.file.take();
+            fs::remove_file(&self.part).ok();
+            fs::remove_file(&self.sidecar).ok();
+        }
     }
 }
 

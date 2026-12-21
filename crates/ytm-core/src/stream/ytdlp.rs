@@ -10,13 +10,17 @@ const ASSUMED_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// `session_cookies` makes yt-dlp use the user's account, so Premium gets format 774 (Opus,
 /// about 256 kbps). yt-dlp also writes the session back as YouTube rotates it.
-pub(super) fn resolve(track_id: &str, session_cookies: Option<&Path>) -> Result<Stream> {
+/// `js_runtimes` are yt-dlp `--js-runtimes` values, fastest first.
+pub(super) fn resolve(track_id: &str, session_cookies: Option<&Path>, js_runtimes: &[String]) -> Result<Stream> {
     let mut command = process::helper("yt-dlp");
     command.args(["--format", "bestaudio", "--get-url", "--no-warnings", "--no-playlist"]);
-    // yt-dlp needs a JavaScript runtime for YouTube's challenges. It finds Deno on its own; point
-    // it at QuickJS when that is what ships next to ytm.
-    if let Some(qjs) = process::bundled("qjs") {
-        command.arg("--js-runtimes").arg(format!("quickjs:{}", qjs.display()));
+    // yt-dlp needs a JavaScript runtime for YouTube's challenges. Give it the same validated
+    // runtimes ytm uses, instead of relying on its default of Deno alone.
+    if !js_runtimes.is_empty() {
+        command.arg("--no-js-runtimes");
+        for runtime in js_runtimes {
+            command.arg("--js-runtimes").arg(runtime);
+        }
     }
     if let Some(cookies) = session_cookies {
         command.arg("--cookies").arg(cookies);

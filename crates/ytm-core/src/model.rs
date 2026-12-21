@@ -28,9 +28,9 @@ impl From<TrackItem> for Track {
 }
 
 /// Covers draw at up to 56 points, so this is sharp at 2x and some to spare.
-const COVER_PX: u32 = 160;
+pub(crate) const COVER_PX: u32 = 160;
 
-fn pick_cover(thumbs: &[Thumbnail]) -> Option<String> {
+pub(crate) fn pick_cover(thumbs: &[Thumbnail]) -> Option<String> {
     let best = thumbs
         .iter()
         .filter(|t| t.width >= COVER_PX)
@@ -41,7 +41,7 @@ fn pick_cover(thumbs: &[Thumbnail]) -> Option<String> {
 
 /// Album art on lh3.googleusercontent.com takes its size from the URL suffix, so ask for exactly
 /// what the UI draws instead of whatever size the API listed.
-fn resize_googleusercontent(url: &str) -> String {
+pub(crate) fn resize_googleusercontent(url: &str) -> String {
     match url.rsplit_once('=') {
         Some((base, suffix)) if url.contains("googleusercontent.com") && suffix.starts_with('w') => {
             format!("{base}=w{COVER_PX}-h{COVER_PX}-l90-rj")

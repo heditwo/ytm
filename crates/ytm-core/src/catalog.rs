@@ -28,10 +28,32 @@ impl Catalog {
         Ok(radio.items.into_iter().map(Track::from).collect())
     }
 
+    /// The signed-in user's liked songs, newest first, calling `on_page` as each page arrives.
+    pub fn liked_pages(&self, mut on_page: impl FnMut(&[Track])) -> Result<()> {
+        let mut paginator = self.rt.block_on(self.rp.query().music_liked_tracks())?.tracks;
+        let mut loaded = 0;
+        loop {
+            let remaining = LIKED_LIMIT.saturating_sub(loaded);
+            let mut items = std::mem::take(&mut paginator.items);
+            items.truncate(remaining);
+            loaded += items.len();
+            if !items.is_empty() {
+                let page: Vec<Track> = items.into_iter().map(Track::from).collect();
+                on_page(&page);
+            }
+            if loaded >= LIKED_LIMIT {
+                break;
+            }
+            let Some(next) = self.rt.block_on(paginator.next(self.rp.query()))? else { break };
+            paginator = next;
+        }
+        Ok(())
+    }
+
     /// The signed-in user's liked songs, newest first.
     pub fn liked(&self) -> Result<Vec<Track>> {
-        let mut playlist = self.rt.block_on(self.rp.query().music_liked_tracks())?;
-        self.rt.block_on(playlist.tracks.extend_limit(self.rp.query(), LIKED_LIMIT))?;
-        Ok(playlist.tracks.items.into_iter().map(Track::from).collect())
+        let mut tracks = Vec::new();
+        self.liked_pages(|page| tracks.extend_from_slice(page))?;
+        Ok(tracks)
     }
 }

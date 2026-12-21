@@ -2,7 +2,7 @@
 
 A native YouTube Music client for Linux and Windows, written in Rust. It does not use Electron or a web view: [Rune](https://github.com/anomalyco/rune) draws the UI on the GPU and [mpv](https://mpv.io) plays the audio.
 
-- Search, play a track, and get its radio in the queue, as in YouTube Music.
+- YouTube Music's home page, your playlists and albums, Recently played and Liked songs, in a sidebar. Search, play a track, and get its radio in the queue, as in YouTube Music.
 - Sign in to see your liked songs. With YouTube Music Premium, you get the 256 kbps Opus stream.
 - Media keys work while another app has focus, through MPRIS on Linux and the System Media Transport Controls on Windows. ytm also shows in the desktop's now-playing widget.
 - A track starts in about 0.15 s. ytm asks YouTube's player API itself and solves its JavaScript challenges in-process. Tracks you played before start from a disk cache. Hovering a track prepares it before you click.
@@ -36,6 +36,9 @@ YouTube changes often. ytm resolves streams itself with YouTube's player API and
 | `Space` | Play or pause |
 | `n` / `p` | Next or previous track |
 | `→` / `←` | Seek 10 seconds forward or back |
+| `+` / `-` | Volume up or down 5 % |
+| `m` | Mute or unmute |
+| `Esc` / `Alt+←` | Go back (Esc clears the search first) |
 | `Ctrl+Q` | Quit |
 | Media keys | Play/pause, next, previous and stop, also while another app has focus |
 
