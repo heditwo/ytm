@@ -50,7 +50,9 @@ fn status(s: &State, t: &Theme) -> El {
     let (label, color) = match (&s.error, s.is_ready(), s.browse.searching, s.account.signing_in) {
         (Some(err), ..) => (err.as_str(), danger()),
         (None, false, ..) => ("Starting…", t.text_secondary),
-        (None, true, _, true) => ("Finish signing in in the Google window", t.text_secondary),
+        (None, true, _, true) => {
+            ("Sign in in the Google window. It closes when YouTube Music opens.", t.text_secondary)
+        }
         (None, true, true, false) => ("Searching…", t.text_secondary),
         (None, true, false, false) => ("", t.text_secondary),
     };
