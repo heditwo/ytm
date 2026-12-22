@@ -115,7 +115,14 @@ impl Window {
             .ok_or_else(|| Error::SignIn(format!("needs a Chromium-based browser such as {}", browser::KNOWN)))?;
         std::fs::create_dir_all(profile)?;
         std::fs::remove_file(profile.join("DevToolsActivePort")).ok();
-        let child = Command::new(browser)
+        let mut command = Command::new(&browser);
+        // Edge can relaunch itself and exit the process we monitor. Keep the
+        // original child for both the sign-in window and the headless step.
+        #[cfg(windows)]
+        if browser.file_name().is_some_and(|name| name.eq_ignore_ascii_case("msedge.exe")) {
+            command.arg("--edge-skip-compat-layer-relaunch");
+        }
+        let child = command
             .arg(format!("--user-data-dir={}", profile.display()))
             .args(["--no-first-run", "--no-default-browser-check"])
             .args(args)
