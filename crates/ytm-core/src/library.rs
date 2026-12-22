@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Row, params};
 
-use crate::{ArtistLink, Result, Track};
+use crate::{ArtistLink, Result, Track, paths};
 
 const SCHEMA: &str = "
     PRAGMA journal_mode = WAL;
@@ -44,9 +44,16 @@ pub struct Library {
 
 impl Library {
     pub(crate) fn open(path: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        if path != Path::new(":memory:") && !path.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+        }
         let db = Connection::open(path)?;
+        restrict_db_files(path)?;
         db.execute_batch(SCHEMA)?;
         add_missing_columns(&db)?;
+        restrict_db_files(path)?;
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -129,6 +136,14 @@ impl Library {
         let rows = stmt.query_map([], track_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+fn restrict_db_files(path: &Path) -> Result<()> {
+    paths::restrict_to_owner(path)?;
+    for suffix in ["-wal", "-shm"] {
+        paths::restrict_to_owner(&paths::with_suffix(path, suffix))?;
+    }
+    Ok(())
 }
 
 fn add_missing_columns(db: &Connection) -> rusqlite::Result<()> {
@@ -268,5 +283,27 @@ mod tests {
         assert_eq!(ids(library.liked().unwrap()), ["c"]);
         library.save_liked(&[]).unwrap();
         assert!(library.liked().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn creates_the_database_and_wal_files_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ytm-library-perms-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.db");
+        let library = Library::open(&path).unwrap();
+        library.record_play(&track("a")).unwrap();
+        drop(library);
+        let wal = paths::with_suffix(&path, "-wal");
+        let shm = paths::with_suffix(&path, "-shm");
+        for file in [path, wal, shm] {
+            if file.exists() {
+                assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

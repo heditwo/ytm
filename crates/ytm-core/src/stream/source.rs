@@ -1,6 +1,7 @@
 //! Per-track upstream sources, their in-memory head buffers, and the hedged range fetches.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -173,6 +174,11 @@ impl TrackSource {
     }
 }
 
+/// A one-off source for a download, without touching the playback head cache.
+pub(crate) fn adhoc_source(track_id: &str, stream: &Stream) -> Arc<TrackSource> {
+    Arc::new(TrackSource::new(track_id, stream))
+}
+
 pub(crate) struct OpenedChunk {
     pub(crate) response: reqwest::Response,
     /// Inclusive range the response actually contains.
@@ -231,28 +237,112 @@ pub(crate) async fn open_chunk(
     Ok(OpenedChunk { response, start: actual_start, end: actual_end })
 }
 
+/// How many resolved track sources stay in memory at once.
+const SOURCE_TRACKS: usize = 128;
+
+/// A hash map with least-recently-used eviction by entry count.
+pub(crate) struct LruMap<K: Eq + Hash + Clone, V> {
+    entries: HashMap<K, V>,
+    order: VecDeque<K>,
+    cap: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> LruMap<K, V> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self { entries: HashMap::new(), order: VecDeque::new(), cap: cap.max(1) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.touch(key);
+        self.entries.get(key)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.touch(key);
+        self.entries.get_mut(key)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let previous = self.entries.insert(key.clone(), value);
+        self.touch(&key);
+        if previous.is_none() {
+            while self.entries.len() > self.cap {
+                let Some(oldest) = self.order.pop_front() else { break };
+                self.entries.remove(&oldest);
+            }
+        }
+        previous
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let removed = self.entries.remove(key);
+        if removed.is_some() {
+            self.order.retain(|existing| existing != key);
+        }
+        removed
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        let entries = &mut self.entries;
+        entries.retain(|key, value| keep(key, value));
+        self.order.retain(|key| entries.contains_key(key));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    fn touch(&mut self, key: &K) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.clone());
+    }
+}
+
 pub(crate) struct SourceRegistry {
     rt: Handle,
     http: reqwest::Client,
     inner: Mutex<RegistryState>,
 }
 
-#[derive(Default)]
 struct RegistryState {
-    sources: HashMap<String, Arc<TrackSource>>,
+    sources: LruMap<String, Arc<TrackSource>>,
     heads: HeadCache,
+}
+
+impl RegistryState {
+    fn new() -> Self {
+        Self { sources: LruMap::new(SOURCE_TRACKS), heads: HeadCache::new() }
+    }
 }
 
 impl SourceRegistry {
     pub(crate) fn new(rt: Handle, http: reqwest::Client) -> Self {
-        Self { rt, http, inner: Mutex::default() }
+        Self { rt, http, inner: Mutex::new(RegistryState::new()) }
     }
 
     /// Gets or creates the source for a resolved stream and starts its head preload.
     pub(crate) fn ensure(&self, track_id: &str, stream: &Stream) -> Arc<TrackSource> {
         let (source, start_preload) = {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(source) = inner.sources.get(track_id).cloned()
+            let key = track_id.to_owned();
+            if let Some(source) = inner.sources.get(&key).cloned()
                 && source.matches(stream)
             {
                 if let Some(head) = source.head() {
@@ -267,7 +357,7 @@ impl SourceRegistry {
                 let source = Arc::new(TrackSource::new(track_id, stream));
                 let head = Arc::new(Head::new());
                 source.set_head(&head);
-                inner.sources.insert(track_id.to_owned(), Arc::clone(&source));
+                inner.sources.insert(key, Arc::clone(&source));
                 inner.heads.put(track_id.to_owned(), head);
                 (source, true)
             }
@@ -279,7 +369,8 @@ impl SourceRegistry {
     }
 
     pub(crate) fn get(&self, track_id: &str) -> Option<Arc<TrackSource>> {
-        self.inner.lock().unwrap().sources.get(track_id).cloned()
+        let mut inner = self.inner.lock().unwrap();
+        inner.sources.get(&track_id.to_owned()).cloned()
     }
 
     pub(crate) fn clear(&self) {
@@ -457,5 +548,37 @@ mod tests {
         assert_eq!(parse_content_range("bytes 5-9/*"), Some((5, 9, None)));
         assert_eq!(parse_content_range("items 0-1/2"), None);
         assert_eq!(parse_content_range("bytes 0-1"), None);
+    }
+
+    #[test]
+    fn lru_map_evicts_least_recently_used_and_bounds_entries() {
+        let mut map = LruMap::new(3);
+        map.insert("a".to_owned(), 1);
+        map.insert("b".to_owned(), 2);
+        map.insert("c".to_owned(), 3);
+        assert_eq!(map.get(&"a".to_owned()), Some(&1));
+        map.insert("d".to_owned(), 4);
+        assert_eq!(map.len(), 3);
+        assert!(!map.contains_key(&"b".to_owned()));
+        assert!(map.contains_key(&"a".to_owned()));
+        for i in 0..1000 {
+            map.insert(format!("k{i}"), i);
+        }
+        assert_eq!(map.len(), 3);
+        assert!(map.contains_key(&"k999".to_owned()));
+    }
+
+    #[test]
+    fn source_registry_keeps_only_the_latest_sources() {
+        let mut state = RegistryState::new();
+        let template = stream();
+        for i in 0..(SOURCE_TRACKS + 50) {
+            let id = format!("track-{i}");
+            let source = Arc::new(TrackSource::new(&id, &template));
+            state.sources.insert(id, source);
+        }
+        assert_eq!(state.sources.len(), SOURCE_TRACKS);
+        assert!(!state.sources.contains_key(&"track-0".to_owned()));
+        assert!(state.sources.contains_key(&format!("track-{}", SOURCE_TRACKS + 49)));
     }
 }

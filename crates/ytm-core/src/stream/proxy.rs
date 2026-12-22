@@ -4,11 +4,15 @@
 //! file, its in-memory head, or hedged upstream fetches streamed to the client as they arrive.
 //! A sequential read from byte 0 is written through to the audio cache.
 
+use std::collections::hash_map::RandomState;
 use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -20,6 +24,16 @@ use crate::{Error, Result};
 const FIRST_CHUNK: u64 = 1024 * 1024;
 const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 const BODY_SLICE: usize = 64 * 1024;
+const MAX_CONNECTIONS: usize = 32;
+const MAX_REQUEST_LINE: usize = 4096;
+const MAX_HEADER_LINE: usize = 8192;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const TOKEN_LENGTH: usize = 32;
+const TOKEN_ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct Proxy {
     state: Arc<ProxyState>,
@@ -32,6 +46,8 @@ pub(crate) struct ProxyState {
     http: reqwest::Client,
     sources: Arc<SourceRegistry>,
     disk: Arc<DiskCache>,
+    token: String,
+    connections: Arc<AtomicUsize>,
 }
 
 impl ProxyState {
@@ -43,7 +59,15 @@ impl ProxyState {
 impl Proxy {
     pub(crate) fn new(http: reqwest::Client, sources: Arc<SourceRegistry>, disk: Arc<DiskCache>) -> Self {
         Self {
-            state: Arc::new(ProxyState { runtime: OnceLock::new(), handle: OnceLock::new(), http, sources, disk }),
+            state: Arc::new(ProxyState {
+                runtime: OnceLock::new(),
+                handle: OnceLock::new(),
+                http,
+                sources,
+                disk,
+                token: new_token(),
+                connections: Arc::default(),
+            }),
             addr: OnceLock::new(),
         }
     }
@@ -55,7 +79,7 @@ impl Proxy {
                 return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, err.clone())));
             }
         };
-        Ok(format!("http://{addr}/{track_id}"))
+        Ok(format!("http://{addr}/{}/{}", self.state.token, track_id))
     }
 
     fn bind(&self) -> std::io::Result<SocketAddr> {
@@ -70,12 +94,18 @@ impl Proxy {
         let state = Arc::clone(&self.state);
         thread::Builder::new().name("ytm-proxy".into()).spawn(move || {
             for socket in listener.incoming() {
-                let Ok(socket) = socket else {
-                    thread::sleep(std::time::Duration::from_millis(10));
+                let Ok(mut socket) = socket else {
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let Some(slot) = ConnectionSlot::try_acquire(Arc::clone(&state.connections)) else {
+                    socket.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
+                    let _ = reject_request(&mut socket, "503 Service Unavailable");
                     continue;
                 };
                 let state = Arc::clone(&state);
                 let _ = thread::Builder::new().name("ytm-proxy-conn".into()).spawn(move || {
+                    let _slot = slot;
                     if let Err(err) = handle_connection(socket, state)
                         && !is_client_gone(&err)
                     {
@@ -88,38 +118,146 @@ impl Proxy {
     }
 }
 
-fn handle_connection(socket: TcpStream, state: Arc<ProxyState>) -> Result<()> {
-    socket.set_nodelay(true).ok();
-    let mut reader = BufReader::new(socket);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
+struct RequestHead {
+    method: String,
+    target: String,
+    range_header: Option<String>,
+}
+
+enum RequestReadError {
+    Io(std::io::Error),
+    TooLarge,
+}
+
+impl From<std::io::Error> for RequestReadError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
     }
-    let mut parts = request_line.split_whitespace();
+}
+
+struct ConnectionSlot {
+    count: Arc<AtomicUsize>,
+}
+
+impl ConnectionSlot {
+    fn try_acquire(count: Arc<AtomicUsize>) -> Option<Self> {
+        let mut current = count.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_CONNECTIONS {
+                return None;
+            }
+            match count.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self { count }),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn new_token() -> String {
+    let mut token = String::with_capacity(TOKEN_LENGTH);
+    while token.len() < TOKEN_LENGTH {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed));
+        hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        hasher.write_u32(std::process::id());
+        let mut bits = hasher.finish();
+        for _ in 0..8 {
+            if token.len() == TOKEN_LENGTH {
+                break;
+            }
+            token.push(TOKEN_ALPHABET[(bits & 63) as usize] as char);
+            bits >>= 8;
+        }
+    }
+    token
+}
+
+fn read_line_limited(reader: &mut impl BufRead, max: usize) -> std::result::Result<Option<Vec<u8>>, RequestReadError> {
+    let mut line = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return if line.is_empty() { Ok(None) } else { Ok(Some(line)) };
+        }
+        let (chunk_len, done) = match buf.iter().position(|&byte| byte == b'\n') {
+            Some(index) => (index + 1, true),
+            None => (buf.len(), false),
+        };
+        if line.len() + chunk_len > max {
+            return Err(RequestReadError::TooLarge);
+        }
+        line.extend_from_slice(&buf[..chunk_len]);
+        reader.consume(chunk_len);
+        if done {
+            return Ok(Some(line));
+        }
+    }
+}
+
+fn read_request_head(socket: &mut TcpStream) -> std::result::Result<Option<RequestHead>, RequestReadError> {
+    let mut reader = BufReader::with_capacity(1024, socket);
+    let Some(line) = read_line_limited(&mut reader, MAX_REQUEST_LINE)? else {
+        return Ok(None);
+    };
+    let line = String::from_utf8_lossy(&line);
+    let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_owned();
     let target = parts.next().unwrap_or("").to_owned();
     let mut range_header = None;
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
-        if read == 0 || line == "\r\n" || line == "\n" {
+    let mut header_bytes = 0usize;
+    let mut header_count = 0usize;
+    while let Some(line) = read_line_limited(&mut reader, MAX_HEADER_LINE)? {
+        if line == b"\r\n" || line == b"\n" {
             break;
         }
-        if line.len() > 8192 {
-            break;
+        header_count += 1;
+        header_bytes += line.len();
+        if header_count > MAX_HEADERS || header_bytes > MAX_HEADER_BYTES {
+            return Err(RequestReadError::TooLarge);
         }
+        let line = String::from_utf8_lossy(&line);
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("range")
         {
             range_header = Some(value.trim().to_owned());
         }
     }
-    let mut socket = reader.into_inner();
+    Ok(Some(RequestHead { method, target, range_header }))
+}
+
+fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Result<()> {
+    socket.set_nodelay(true).ok();
+    socket.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let request = match read_request_head(&mut socket) {
+        Ok(Some(request)) => request,
+        Ok(None) => return Ok(()),
+        Err(RequestReadError::TooLarge) => {
+            return reject_request(&mut socket, "431 Request Header Fields Too Large");
+        }
+        Err(RequestReadError::Io(err))
+            if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+        {
+            return send_error(&mut socket, "408 Request Timeout", None);
+        }
+        Err(RequestReadError::Io(err)) => return Err(err.into()),
+    };
+    let RequestHead { method, target, range_header } = request;
     if method != "GET" && method != "HEAD" {
         return send_error(&mut socket, "405 Method Not Allowed", None);
     }
-    let track_id = target.split(['/', '?']).find(|part| !part.is_empty()).unwrap_or("");
-    if track_id.is_empty() {
+    let path = target.split(['?', '#']).next().unwrap_or("");
+    let mut segments = path.split('/').filter(|part| !part.is_empty());
+    let token = segments.next().unwrap_or("");
+    let track_id = segments.next().unwrap_or("");
+    if segments.next().is_some() || token != state.token || track_id.is_empty() {
         return send_error(&mut socket, "404 Not Found", None);
     }
     state.handle().block_on(serve_connection(&state, &method, track_id, range_header.as_deref(), &mut socket));
@@ -294,7 +432,10 @@ async fn stream_upstream(
             if bytes.is_empty() {
                 continue;
             }
-            let allowed = expected.saturating_sub(received).min(end - pos + 1) as usize;
+            let allowed = expected.saturating_sub(received).min(end.saturating_sub(pos).saturating_add(1)) as usize;
+            if allowed == 0 {
+                break;
+            }
             let take = bytes.len().min(allowed);
             sink.deliver(pos, &bytes[..take])?;
             pos += take as u64;
@@ -516,6 +657,23 @@ fn send_error(socket: &mut TcpStream, status: &str, extra: Option<&str>) -> Resu
     response.push_str("\r\n");
     socket.write_all(response.as_bytes())?;
     Ok(())
+}
+
+/// Sends an error and drains a bounded amount of the request before closing, so the client can
+/// read the response instead of getting a connection reset.
+fn reject_request(socket: &mut TcpStream, status: &str) -> Result<()> {
+    let result = send_error(socket, status, None);
+    let _ = socket.shutdown(std::net::Shutdown::Write);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut buf = [0u8; 1024];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 {
+        match socket.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => drained += read,
+        }
+    }
+    result
 }
 
 fn send_range_error(socket: &mut TcpStream, total: u64) -> Result<()> {
@@ -788,5 +946,97 @@ mod tests {
         assert!(server.disk.is_download_active("same-track"));
         drop(second);
         assert!(!server.disk.is_download_active("same-track"));
+    }
+
+    fn addr_of(url: &str) -> String {
+        url.strip_prefix("http://").unwrap().split_once('/').unwrap().0.to_owned()
+    }
+
+    fn raw_status(addr: &str, request: &[u8]) -> u16 {
+        let mut socket = TcpStream::connect(addr).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket.write_all(request).unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).unwrap();
+        let head = String::from_utf8_lossy(&response);
+        head.lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn proxy_requires_the_random_path_token() {
+        let data = pattern(1000);
+        let upstream = fake_upstream(Arc::clone(&data));
+        let server = TestServer::new("token");
+        let url = server.register(&upstream, "track-token", Some(data.len() as u64));
+        let addr = addr_of(&url);
+        let rest = url.strip_prefix(&format!("http://{addr}/")).unwrap();
+        let (token, track) = rest.split_once('/').unwrap();
+        assert_eq!(track, "track-token");
+        assert_eq!(token.len(), TOKEN_LENGTH);
+        assert!(token.bytes().all(|byte| TOKEN_ALPHABET.contains(&byte)));
+
+        let (status, _, _) = raw_get(&format!("http://{addr}/track-token"), Some("bytes=0-99"));
+        assert_eq!(status, 404);
+        let (status, _, _) = raw_get(&format!("http://{addr}/wrong-token/track-token"), Some("bytes=0-99"));
+        assert_eq!(status, 404);
+        let (status, _, _) = raw_get(&format!("http://{addr}/{token}/track-token/extra"), Some("bytes=0-99"));
+        assert_eq!(status, 404);
+        let (status, _, body) = raw_get(&url, Some("bytes=0-99"));
+        assert_eq!(status, 206);
+        assert_eq!(body, data[0..100]);
+    }
+
+    #[test]
+    fn proxy_rejects_oversized_request_lines_and_headers() {
+        let server = TestServer::new("oversized");
+        let url = server.proxy.url_for("track").unwrap();
+        let addr = addr_of(&url);
+
+        let mut long_line = b"GET /".to_vec();
+        long_line.extend(std::iter::repeat_n(b'a', MAX_REQUEST_LINE + 100));
+        long_line.extend_from_slice(b" HTTP/1.1\r\n\r\n");
+        assert_eq!(raw_status(&addr, &long_line), 431);
+
+        let mut long_header = b"GET / HTTP/1.1\r\nX-Big: ".to_vec();
+        long_header.extend(std::iter::repeat_n(b'b', MAX_HEADER_LINE + 100));
+        long_header.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(raw_status(&addr, &long_header), 431);
+
+        let mut many_headers = b"GET / HTTP/1.1\r\n".to_vec();
+        for index in 0..MAX_HEADERS + 10 {
+            many_headers.extend_from_slice(format!("X-{index}: value\r\n").as_bytes());
+        }
+        many_headers.extend_from_slice(b"\r\n");
+        assert_eq!(raw_status(&addr, &many_headers), 431);
+
+        let mut many_bytes = b"GET / HTTP/1.1\r\n".to_vec();
+        let value = "c".repeat(1024);
+        for index in 0..20 {
+            many_bytes.extend_from_slice(format!("X-{index}: {value}\r\n").as_bytes());
+        }
+        many_bytes.extend_from_slice(b"\r\n");
+        assert_eq!(raw_status(&addr, &many_bytes), 431);
+    }
+
+    #[test]
+    fn proxy_rejects_connections_beyond_the_cap() {
+        let server = TestServer::new("conn-cap");
+        let url = server.proxy.url_for("track-cap").unwrap();
+        let addr = addr_of(&url);
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut socket = TcpStream::connect(&addr).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            socket.write_all(b"GET /").unwrap();
+            idle.push(socket);
+        }
+        thread::sleep(Duration::from_millis(100));
+        let (status, _, _) = raw_get(&url, None);
+        assert_eq!(status, 503);
+        drop(idle);
     }
 }

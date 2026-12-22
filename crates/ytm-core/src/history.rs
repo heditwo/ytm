@@ -9,12 +9,15 @@ use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header;
 use serde_json::Value;
 use url::Url;
+
+use crate::{Error, Result};
 
 /// The alphabet of the 16 character client play token (`cpn`).
 const CPN_ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
@@ -33,10 +36,25 @@ pub(crate) struct Tracking {
     watchtime_url: Url,
 }
 
+/// Whether a stats URL may receive the session cookie: HTTPS on YouTube's own hosts only.
+fn allowed_stats_url(url: &Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.port().is_some_and(|port| port != 443) {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let host = host.to_ascii_lowercase();
+    host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
 impl Tracking {
     pub(crate) fn from_player_response(response: &Value) -> Option<Self> {
         let tracking = &response["playbackTracking"];
-        let base = |key: &str| tracking[key]["baseUrl"].as_str().and_then(|url| Url::parse(url).ok());
+        let base = |key: &str| {
+            tracking[key]["baseUrl"].as_str().and_then(|url| Url::parse(url).ok()).filter(allowed_stats_url)
+        };
         Some(Self { playback_url: base("videostatsPlaybackUrl")?, watchtime_url: base("videostatsWatchtimeUrl")? })
     }
 
@@ -222,14 +240,32 @@ fn netscape_cookie_header(raw: &str) -> Option<String> {
     (!pairs.is_empty()).then(|| pairs.join("; "))
 }
 
-/// Sends one stats request with the session cookies.
+static PING_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn ping_client() -> Result<&'static reqwest::Client> {
+    if let Some(client) = PING_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::ClientBuilder::new()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    Ok(PING_CLIENT.get_or_init(|| client))
+}
+
+/// Sends one stats request with the session cookies, only to an allowed HTTPS YouTube URL.
+/// Redirects are never followed so the cookie cannot leave that host.
 pub(crate) async fn send_ping(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     url: &Url,
     cookie: &str,
     user_agent: &str,
-) -> reqwest::Result<reqwest::StatusCode> {
-    let response = http
+) -> Result<reqwest::StatusCode> {
+    if !allowed_stats_url(url) {
+        return Err(Error::Action(format!("refusing to send session cookies to untrusted URL: {url}")));
+    }
+    let response = ping_client()?
         .get(url.as_str())
         .header(header::USER_AGENT, if user_agent.is_empty() { REPORT_UA } else { user_agent })
         .header(header::COOKIE, cookie)
@@ -343,5 +379,67 @@ mod tests {
                    music.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\td\n";
         assert_eq!(netscape_cookie_header(raw).as_deref(), Some("SID=a; HSID=b"));
         assert_eq!(netscape_cookie_header("# Netscape HTTP Cookie File\n"), None);
+    }
+
+    #[test]
+    fn stats_urls_must_be_https_youtube_hosts() {
+        for good in [
+            "https://www.youtube.com/api/stats/playback?x=1",
+            "https://youtube.com/api/stats/watchtime",
+            "https://music.youtube.com/api/stats/playback",
+            "https://m.youtube.com/api/stats/playback",
+        ] {
+            assert!(allowed_stats_url(&Url::parse(good).unwrap()), "{good}");
+        }
+        for bad in [
+            "http://www.youtube.com/api/stats/playback",
+            "https://www.youtube.com.evil.com/api/stats/playback",
+            "https://youtube.com.evil.com/api/stats/playback",
+            "https://evil-youtube.com/api/stats/playback",
+            "https://notyoutube.com/api/stats/playback",
+            "https://youtube.com@evil.com/api/stats/playback",
+            "https://www.youtube.com:8443/api/stats/playback",
+            "https://www.googleapis.com/api/stats/playback",
+            "https://127.0.0.1/api/stats/playback",
+        ] {
+            assert!(!allowed_stats_url(&Url::parse(bad).unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn player_tracking_rejects_untrusted_stats_urls() {
+        let trusted = "https://www.youtube.com/api/stats/playback?len=10";
+        for bad in [
+            "http://www.youtube.com/api/stats/playback?len=10",
+            "https://www.youtube.com.evil.com/api/stats/playback?len=10",
+            "https://youtube.com.evil.com/api/stats/watchtime?len=10",
+        ] {
+            let response = json!({
+                "playbackTracking": {
+                    "videostatsPlaybackUrl": { "baseUrl": trusted },
+                    "videostatsWatchtimeUrl": { "baseUrl": bad }
+                }
+            });
+            assert!(Tracking::from_player_response(&response).is_none(), "{bad}");
+            let response = json!({
+                "playbackTracking": {
+                    "videostatsPlaybackUrl": { "baseUrl": bad },
+                    "videostatsWatchtimeUrl": { "baseUrl": trusted }
+                }
+            });
+            assert!(Tracking::from_player_response(&response).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn send_ping_refuses_untrusted_urls_before_any_request() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let http = reqwest::Client::new();
+        for bad in ["https://www.youtube.com.evil.com/api/stats/playback", "http://www.youtube.com/api/stats/playback"]
+        {
+            let url = Url::parse(bad).unwrap();
+            let result = runtime.block_on(send_ping(&http, &url, "SID=secret", "agent"));
+            assert!(result.is_err(), "{bad}");
+        }
     }
 }

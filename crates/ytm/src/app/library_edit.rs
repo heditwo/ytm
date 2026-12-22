@@ -1,7 +1,7 @@
 //! Likes, playlist dialogs and playlist edits, with toasts for each outcome.
 
-use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use rune::TextEdit;
 use ytm_core::{Collection, CollectionKind, Rating, Track};
@@ -30,6 +30,85 @@ pub(crate) struct ToastState {
     pub(crate) generation: u64,
 }
 
+const LIKED_REFRESH_DELAY: Duration = Duration::from_secs(4);
+const MAX_LIKED_EXPECTATIONS: usize = 64;
+
+#[derive(Default)]
+struct LikedSync {
+    scheduled: bool,
+    schedule_generation: u64,
+    refresh_generation: u64,
+    expectations: HashMap<String, bool>,
+}
+
+impl LikedSync {
+    fn expect(&mut self, id: String, liked: bool) {
+        if self.expectations.len() >= MAX_LIKED_EXPECTATIONS && !self.expectations.contains_key(&id) {
+            self.expectations.clear();
+        }
+        self.expectations.insert(id, liked);
+    }
+
+    fn forget(&mut self, id: &str, expected: bool) {
+        if self.expectations.get(id) == Some(&expected) {
+            self.expectations.remove(id);
+        }
+    }
+
+    fn schedule(&mut self) -> Option<u64> {
+        if self.scheduled {
+            return None;
+        }
+        self.scheduled = true;
+        self.schedule_generation = self.schedule_generation.wrapping_add(1);
+        Some(self.schedule_generation)
+    }
+
+    fn launch_scheduled(&mut self, token: u64) -> bool {
+        if !self.scheduled || self.schedule_generation != token {
+            return false;
+        }
+        self.scheduled = false;
+        true
+    }
+
+    fn begin_refresh(&mut self, first_page_only: bool) -> u64 {
+        self.scheduled = false;
+        self.schedule_generation = self.schedule_generation.wrapping_add(1);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        if !first_page_only {
+            self.expectations.clear();
+        }
+        self.refresh_generation
+    }
+
+    fn take_expectations(&mut self) -> Vec<(String, bool)> {
+        self.expectations.drain().collect()
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.refresh_generation == generation
+    }
+
+    fn clear(&mut self) {
+        self.scheduled = false;
+        self.schedule_generation = self.schedule_generation.wrapping_add(1);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.expectations.clear();
+    }
+}
+
+struct RatingSnapshot {
+    was_liked: bool,
+    was_disliked: bool,
+    previous_index: Option<usize>,
+}
+
+enum LikedRefresh {
+    Page(Vec<Track>),
+    Full(Vec<Track>),
+}
+
 #[derive(Default)]
 pub(crate) struct LibraryUi {
     pub(crate) liked: HashSet<String>,
@@ -38,6 +117,7 @@ pub(crate) struct LibraryUi {
     pub(crate) dialog: Option<PlaylistDialog>,
     pub(crate) toast: Option<ToastState>,
     generation: u64,
+    liked_sync: LikedSync,
 }
 
 impl State {
@@ -88,6 +168,58 @@ impl State {
         self.rate_track(track, Rating::None);
     }
 
+    fn apply_rating_locally(&mut self, track: &Track, rating: Rating) -> RatingSnapshot {
+        let id = &track.id;
+        let was_liked = self.library.liked.contains(id);
+        let was_disliked = self.library.disliked.contains(id);
+        let previous_index = self.library.liked_tracks.iter().position(|existing| &existing.id == id);
+        match rating {
+            Rating::Like => {
+                self.library.liked.insert(id.clone());
+                self.library.disliked.remove(id);
+                if previous_index.is_none() {
+                    self.library.liked_tracks.insert(0, track.clone());
+                }
+            }
+            Rating::Dislike => {
+                self.library.liked.remove(id);
+                self.library.liked_tracks.retain(|existing| &existing.id != id);
+                self.library.disliked.insert(id.clone());
+            }
+            Rating::None => {
+                self.library.liked.remove(id);
+                self.library.liked_tracks.retain(|existing| &existing.id != id);
+                self.library.disliked.remove(id);
+            }
+        }
+        let local = self.library.liked_tracks.clone();
+        self.browse.set_liked_cache(local);
+        RatingSnapshot { was_liked, was_disliked, previous_index }
+    }
+
+    fn rollback_rating(&mut self, track: &Track, snapshot: RatingSnapshot) {
+        let id = &track.id;
+        if snapshot.was_liked {
+            self.library.liked.insert(id.clone());
+        } else {
+            self.library.liked.remove(id);
+        }
+        if snapshot.was_disliked {
+            self.library.disliked.insert(id.clone());
+        } else {
+            self.library.disliked.remove(id);
+        }
+        let present = self.library.liked_tracks.iter().any(|existing| &existing.id == id);
+        if snapshot.was_liked && !present {
+            let index = snapshot.previous_index.unwrap_or(0).min(self.library.liked_tracks.len());
+            self.library.liked_tracks.insert(index, track.clone());
+        } else if !snapshot.was_liked && present {
+            self.library.liked_tracks.retain(|existing| &existing.id != id);
+        }
+        let local = self.library.liked_tracks.clone();
+        self.browse.set_liked_cache(local);
+    }
+
     fn rate_track(&mut self, track: &Track, rating: Rating) {
         if !self.account.signed_in {
             self.show_error_toast("Sign in to like songs", None);
@@ -98,6 +230,8 @@ impl State {
         let title = track.title.clone();
         let rated_track = track.clone();
         let expected_liked = rating == Rating::Like;
+        let snapshot = self.apply_rating_locally(track, rating);
+        self.library.liked_sync.expect(id.clone(), expected_liked);
         let handle = self.handle.clone();
         spawn("ytm-rate", move || {
             let result = match rating {
@@ -109,74 +243,90 @@ impl State {
             handle.update(move |s, _| match result {
                 Ok(()) => {
                     match rating {
-                        Rating::Like => {
-                            s.library.liked.insert(id.clone());
-                            s.library.disliked.remove(&id);
-                            if !s.library.liked_tracks.iter().any(|track| track.id == id) {
-                                s.library.liked_tracks.insert(0, rated_track);
-                            }
-                            s.show_toast("Added to liked songs");
-                        }
-                        Rating::Dislike => {
-                            s.library.liked.remove(&id);
-                            s.library.liked_tracks.retain(|track| track.id != id);
-                            s.library.disliked.insert(id.clone());
-                            s.show_toast(format!("Disliked “{title}”"));
-                        }
-                        Rating::None => {
-                            s.library.liked.remove(&id);
-                            s.library.liked_tracks.retain(|track| track.id != id);
-                            s.library.disliked.remove(&id);
-                            s.show_toast("Removed from liked songs");
-                        }
+                        Rating::Like => s.show_toast("Added to liked songs"),
+                        Rating::Dislike => s.show_toast(format!("Disliked “{title}”")),
+                        Rating::None => s.show_toast("Removed from liked songs"),
                     }
-                    let local = s.library.liked_tracks.clone();
-                    s.browse.set_liked_cache(local);
-                    s.refresh_liked_until(id, expected_liked);
+                    s.schedule_liked_refresh();
                 }
-                Err(err) => s.show_error_toast("Could not update your liked songs", Some(err)),
+                Err(err) => {
+                    s.rollback_rating(&rated_track, snapshot);
+                    s.library.liked_sync.forget(&id, expected_liked);
+                    s.show_error_toast("Could not update your liked songs", Some(err));
+                }
             });
         });
     }
 
-    /// Refreshes the liked list and cache. YouTube's liked list can take a few seconds to
-    /// reflect a new rating, so wait for `video_id` to reach `expected_liked` before replacing the
-    /// local list.
-    fn refresh_liked_until(&mut self, video_id: String, expected_liked: bool) {
+    /// Schedules one delayed liked-list reconciliation after the edits settle. Further ratings
+    /// before it runs join the same refresh.
+    fn schedule_liked_refresh(&mut self) {
+        if !self.account.signed_in {
+            return;
+        }
+        let Some(token) = self.library.liked_sync.schedule() else { return };
+        let handle = self.handle.clone();
+        let _ = rune::task::spawn_after("ytm-liked-refresh", LIKED_REFRESH_DELAY, move || {
+            handle.update(move |s, _| {
+                if s.library.liked_sync.launch_scheduled(token) {
+                    s.start_liked_refresh(true);
+                }
+            });
+        });
+    }
+
+    /// Fetches the liked list. The scheduled refresh asks only for the first page (the newest
+    /// 100 tracks) and falls back to the full list only when an edit is not reflected there.
+    fn start_liked_refresh(&mut self, first_page_only: bool) {
         if !self.account.signed_in {
             return;
         }
         let Some(client) = self.client() else { return };
+        let generation = self.library.liked_sync.begin_refresh(first_page_only);
+        let expectations = if first_page_only { self.library.liked_sync.take_expectations() } else { Vec::new() };
+        let base = self.library.liked_tracks.clone();
         let handle = self.handle.clone();
         spawn("ytm-liked-refresh", move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let result = loop {
-                match client.catalog().liked() {
-                    Ok(tracks) => {
-                        let matched = tracks.iter().any(|track| track.id == video_id) == expected_liked;
-                        if matched || Instant::now() >= deadline {
-                            break Ok(tracks);
-                        }
+            let outcome = (|| -> Result<LikedRefresh, String> {
+                if first_page_only {
+                    let page = client.catalog().liked_first_page().map_err(|err| err.to_string())?;
+                    if expectations_match(&page, &expectations) {
+                        return Ok(LikedRefresh::Page(page));
                     }
-                    Err(err) => break Err(err.to_string()),
                 }
-                std::thread::sleep(Duration::from_millis(400));
-            };
-            let result = match result {
-                Ok(tracks) => {
-                    if let Err(err) = client.library().save_liked(&tracks) {
+                let tracks = client.catalog().liked().map_err(|err| err.to_string())?;
+                Ok(LikedRefresh::Full(tracks))
+            })();
+            match &outcome {
+                Ok(LikedRefresh::Page(page)) => {
+                    let merged = merge_liked_first_page(&base, page);
+                    if let Err(err) = client.library().save_liked(&merged) {
                         eprintln!("ytm: could not save liked songs: {err}");
                     }
-                    Ok(tracks)
                 }
-                Err(err) => Err(err),
-            };
-            handle.update(move |s, _| match result {
-                Ok(tracks) => {
-                    s.set_liked_tracks(&tracks);
-                    s.browse.set_liked_cache(tracks);
+                Ok(LikedRefresh::Full(tracks)) => {
+                    if let Err(err) = client.library().save_liked(tracks) {
+                        eprintln!("ytm: could not save liked songs: {err}");
+                    }
                 }
-                Err(err) => s.show_error_toast("Could not refresh liked songs", Some(err)),
+                Err(_) => {}
+            }
+            handle.update(move |s, _| {
+                if !s.library.liked_sync.is_current(generation) {
+                    return;
+                }
+                match outcome {
+                    Ok(LikedRefresh::Page(page)) => {
+                        let tracks = merge_liked_first_page(&s.library.liked_tracks, &page);
+                        s.set_liked_tracks(&tracks);
+                        s.browse.set_liked_cache(tracks);
+                    }
+                    Ok(LikedRefresh::Full(tracks)) => {
+                        s.set_liked_tracks(&tracks);
+                        s.browse.set_liked_cache(tracks);
+                    }
+                    Err(err) => s.show_error_toast("Could not refresh liked songs", Some(err)),
+                }
             });
         });
     }
@@ -185,33 +335,14 @@ impl State {
         if !self.account.signed_in {
             return;
         }
-        let Some(client) = self.client() else { return };
-        let handle = self.handle.clone();
-        spawn("ytm-liked-refresh", move || {
-            let result = client.catalog().liked();
-            let result = match result {
-                Ok(tracks) => {
-                    if let Err(err) = client.library().save_liked(&tracks) {
-                        eprintln!("ytm: could not save liked songs: {err}");
-                    }
-                    Ok(tracks)
-                }
-                Err(err) => Err(err.to_string()),
-            };
-            handle.update(move |s, _| match result {
-                Ok(tracks) => {
-                    s.set_liked_tracks(&tracks);
-                    s.browse.set_liked_cache(tracks);
-                }
-                Err(err) => s.show_error_toast("Could not refresh liked songs", Some(err)),
-            });
-        });
+        self.start_liked_refresh(false);
     }
 
     pub(crate) fn clear_liked_state(&mut self) {
         self.library.liked.clear();
         self.library.liked_tracks.clear();
         self.library.disliked.clear();
+        self.library.liked_sync.clear();
     }
 
     /// Re-reads playlists and the open collection after YouTube has had a moment to apply an edit.
@@ -509,6 +640,84 @@ impl State {
     }
 }
 
+fn expectations_match(page: &[Track], expectations: &[(String, bool)]) -> bool {
+    expectations.iter().all(|(id, expected)| page.iter().any(|track| &track.id == id) == *expected)
+}
+
+fn merge_liked_first_page(local: &[Track], page: &[Track]) -> Vec<Track> {
+    let page_ids: HashSet<&str> = page.iter().map(|track| track.id.as_str()).collect();
+    let mut merged = page.to_vec();
+    for track in local {
+        if !page_ids.contains(track.id.as_str()) {
+            merged.push(track.clone());
+        }
+    }
+    merged
+}
+
 fn valid_playlist_title(title: &str) -> bool {
     !title.contains('<') && !title.contains('>')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: format!("Title {id}"),
+            artists: "Artist".into(),
+            artist_links: Vec::new(),
+            album: None,
+            album_id: None,
+            duration: Some(180),
+            cover: None,
+        }
+    }
+
+    #[test]
+    fn multiple_ratings_coalesce_into_one_scheduled_refresh() {
+        let mut sync = LikedSync::default();
+        let token = sync.schedule().unwrap();
+        assert_eq!(sync.schedule(), None);
+        assert_eq!(sync.schedule(), None);
+        assert!(sync.launch_scheduled(token));
+        assert!(sync.schedule().is_some());
+    }
+
+    #[test]
+    fn explicit_refresh_cancels_pending_callback_and_stale_results() {
+        let mut sync = LikedSync::default();
+        let token = sync.schedule().unwrap();
+        let generation = sync.begin_refresh(false);
+        assert!(!sync.launch_scheduled(token));
+        assert!(sync.is_current(generation));
+        let newer = sync.begin_refresh(true);
+        assert!(!sync.is_current(generation));
+        assert!(sync.is_current(newer));
+    }
+
+    #[test]
+    fn failed_rating_forgets_only_matching_expectation() {
+        let mut sync = LikedSync::default();
+        sync.expect("a".into(), true);
+        sync.forget("a", false);
+        assert_eq!(sync.take_expectations(), [("a".to_owned(), true)]);
+        sync.expect("b".into(), false);
+        sync.forget("b", false);
+        assert!(sync.take_expectations().is_empty());
+    }
+
+    #[test]
+    fn first_page_reconciles_with_local_tail_and_falls_back_when_unexpected() {
+        let local = vec![track("a"), track("b"), track("c")];
+        let page = vec![track("d"), track("a"), track("b")];
+        let merged = merge_liked_first_page(&local, &page);
+        assert_eq!(merged.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["d", "a", "b", "c"]);
+
+        assert!(expectations_match(&page, &[("d".into(), true), ("c".into(), false)]));
+        assert!(!expectations_match(&page, &[("d".into(), false)]));
+        assert!(!expectations_match(&page, &[("new".into(), true)]));
+    }
 }

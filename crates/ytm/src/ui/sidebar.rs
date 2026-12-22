@@ -2,12 +2,18 @@ use rune::tok::{Theme, type_};
 use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, col, el, icon, row, text};
 use ytm_core::Collection;
 
-use super::{icons, theme, track};
+use super::{downloads, icons, theme, track};
 use crate::app::{Page, State};
 
 const WIDTH: f32 = 224.0;
 const NAV_HEIGHT: f32 = 40.0;
 const SAVED_ROW_HEIGHT: f32 = 44.0;
+
+static LIBRARY: Icon = Icon {
+    name: "library",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 4.5h3v15H4zM9.5 4.5h3v15h-3zM15 5.2l2.9-.8 3.8 14.5-2.9.8z"/>"#,
+};
 
 static EXPLORE: Icon = Icon {
     name: "explore",
@@ -30,6 +36,17 @@ pub(super) fn sidebar(s: &State, t: &Theme) -> El {
         .child(divider(t))
         .child(text("Playlists").font(type_::SECTION).color(t.text_secondary).px(16.0).pt(4.0).pb(6.0))
         .child(playlists(s, t))
+        .child(
+            row().key("sidebar-footer-divider").w_full().px(12.0).py(8.0).child(el().w_full().h(1.0).fill(t.separator)),
+        )
+        .child(col().key("sidebar-footer").w_full().px(8.0).child(nav_item(
+            s,
+            t,
+            Page::Settings,
+            "settings",
+            "Settings",
+            &icons::SETTINGS,
+        )))
 }
 
 fn nav(s: &State, t: &Theme) -> El {
@@ -37,7 +54,19 @@ fn nav(s: &State, t: &Theme) -> El {
     let explore = nav_item(s, t, Page::Explore, "explore", "Explore", &EXPLORE);
     let recent = nav_item(s, t, Page::Recent, "recent", "Recently played", &icons::RECENT);
     let liked = nav_item(s, t, Page::Liked, "liked", "Liked songs", &icons::HEART);
-    col().key("sidebar-nav").w_full().px(8.0).gap(2.0).child(home).child(explore).child(recent).child(liked)
+    let library = nav_item(s, t, Page::Library, "library", "Library", &LIBRARY);
+    let downloads = nav_item(s, t, Page::Downloads, "downloads", "Downloads", &downloads::DOWNLOAD);
+    col()
+        .key("sidebar-nav")
+        .w_full()
+        .px(8.0)
+        .gap(2.0)
+        .child(home)
+        .child(explore)
+        .child(recent)
+        .child(liked)
+        .child(library)
+        .child(downloads)
 }
 
 fn nav_item(s: &State, t: &Theme, page: Page, key: &'static str, label: &'static str, glyph: &'static Icon) -> El {
@@ -102,7 +131,12 @@ fn playlists(s: &State, t: &Theme) -> El {
 }
 
 fn hint(t: &Theme, message: &str) -> El {
-    col().key("saved-empty").px(16.0).py(4.0).child(text(message).font(type_::LABEL).color(t.text_secondary).wrap())
+    col()
+        .key("saved-empty")
+        .grow(1.0)
+        .px(16.0)
+        .py(4.0)
+        .child(text(message).font(type_::LABEL).color(t.text_secondary).wrap())
 }
 
 fn saved_row(s: &State, t: &Theme, collection: &Collection, active: bool) -> El {

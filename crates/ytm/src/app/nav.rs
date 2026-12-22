@@ -11,9 +11,12 @@ pub(crate) enum Page {
     Genre { id: String, title: String },
     Recent,
     Liked,
+    Library,
+    Downloads,
     Collection(Collection),
     Artist(String),
     Album(String),
+    Settings,
 }
 
 impl Page {
@@ -22,7 +25,10 @@ impl Page {
             (Self::Home, Self::Home)
             | (Self::Explore, Self::Explore)
             | (Self::Recent, Self::Recent)
-            | (Self::Liked, Self::Liked) => true,
+            | (Self::Liked, Self::Liked)
+            | (Self::Library, Self::Library)
+            | (Self::Downloads, Self::Downloads)
+            | (Self::Settings, Self::Settings) => true,
             (Self::Genre { id: a, .. }, Self::Genre { id: b, .. }) => a == b,
             (Self::Collection(a), Self::Collection(b)) => a.id == b.id,
             (Self::Artist(a), Self::Artist(b)) | (Self::Album(a), Self::Album(b)) => a == b,
@@ -79,9 +85,12 @@ impl State {
             Page::Genre { id, .. } => self.ensure_genre(&id),
             Page::Recent => self.ensure_library(LibraryTab::Recent),
             Page::Liked => self.ensure_library(LibraryTab::Liked),
+            Page::Library => self.ensure_user_library(),
+            Page::Downloads => self.ensure_downloads(),
             Page::Collection(collection) => self.ensure_collection(&collection),
             Page::Artist(id) => self.ensure_artist(&id),
             Page::Album(id) => self.ensure_album(&id),
+            Page::Settings => self.enter_settings_page(),
         }
     }
 

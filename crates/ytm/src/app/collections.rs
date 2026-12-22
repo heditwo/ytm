@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -8,6 +8,7 @@ use ytm_core::{Collection, Track};
 use super::{Page, State, spawn, unique_keys};
 
 const SAVED_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+const MAX_COLLECTIONS: usize = 8;
 
 #[derive(Default)]
 struct CollectionTracks {
@@ -44,6 +45,7 @@ pub(crate) struct Collections {
     saved_loading: bool,
     saved_generation: u64,
     cache: HashMap<String, CollectionTracks>,
+    order: VecDeque<String>,
     scene_owned: HashSet<String>,
 }
 
@@ -106,6 +108,39 @@ impl Collections {
         self.saved_generation = self.saved_generation.wrapping_add(1);
     }
 
+    fn touch(&mut self, id: &str) {
+        if !self.cache.contains_key(id) {
+            return;
+        }
+        self.order.retain(|existing| existing != id);
+        self.order.push_back(id.to_owned());
+    }
+
+    fn evict_for(&mut self, incoming: &str) {
+        while self.cache.len() >= MAX_COLLECTIONS && !self.cache.contains_key(incoming) {
+            if self.order.is_empty() {
+                self.order.extend(self.cache.keys().cloned());
+            }
+            let victim = self
+                .order
+                .iter()
+                .position(|id| self.cache.get(id).is_some_and(|entry| !entry.loading))
+                .or_else(|| self.order.iter().position(|id| self.cache.contains_key(id)))
+                .and_then(|index| self.order.remove(index));
+            let Some(victim) = victim else { break };
+            self.cache.remove(&victim);
+        }
+    }
+
+    fn entry_mut(&mut self, id: &str) -> &mut CollectionTracks {
+        self.evict_for(id);
+        if !self.cache.contains_key(id) {
+            self.cache.insert(id.to_owned(), CollectionTracks::default());
+        }
+        self.touch(id);
+        self.cache.get_mut(id).expect("collection entry was just inserted")
+    }
+
     pub(crate) fn forget(&mut self, id: &str) {
         if let Some(entry) = self.cache.get_mut(id) {
             entry.generation = entry.generation.wrapping_add(1);
@@ -113,10 +148,11 @@ impl Collections {
             entry.complete = true;
         }
         self.cache.remove(id);
+        self.order.retain(|existing| existing != id);
     }
 
     pub(crate) fn reset_collection(&mut self, id: &str) {
-        let entry = self.cache.entry(id.to_owned()).or_default();
+        let entry = self.entry_mut(id);
         entry.tracks = Arc::default();
         entry.keys = Arc::default();
         entry.loading = false;
@@ -129,7 +165,7 @@ impl Collections {
     }
 
     fn begin_collection(&mut self, id: &str) -> Option<u64> {
-        let entry = self.cache.entry(id.to_owned()).or_default();
+        let entry = self.entry_mut(id);
         if entry.loading || entry.complete {
             return None;
         }
@@ -144,6 +180,7 @@ impl Collections {
     }
 
     pub(crate) fn append_page(&mut self, id: &str, generation: u64, page: &[Track]) {
+        self.touch(id);
         let Some(entry) = self.cache.get_mut(id) else { return };
         if entry.generation != generation || (!entry.loading && !entry.complete) {
             return;
@@ -157,6 +194,7 @@ impl Collections {
         generation: u64,
         result: Result<(), String>,
     ) -> Option<String> {
+        self.touch(id);
         let entry = self.cache.get_mut(id)?;
         if entry.generation != generation || !entry.loading {
             return None;
@@ -175,7 +213,7 @@ impl Collections {
     }
 
     pub(crate) fn set_scene_tracks(&mut self, id: &str, tracks: Vec<Track>) {
-        let entry = self.cache.entry(id.to_owned()).or_default();
+        let entry = self.entry_mut(id);
         entry.set(tracks);
         entry.loading = false;
         entry.complete = true;
@@ -358,6 +396,22 @@ mod tests {
         let keys = cache.keys("pl");
         assert_eq!(keys, ["a", "a#2", "b", "a#3"]);
         assert_eq!(cache.tracks("pl").len(), 4);
+    }
+
+    #[test]
+    fn opening_fifty_collections_keeps_only_the_eight_most_recent() {
+        let mut cache = Collections::default();
+        for i in 0..50 {
+            let id = format!("pl-{i}");
+            let generation = cache.begin_collection(&id).unwrap();
+            cache.append_page(&id, generation, &[track(&id)]);
+            assert_eq!(cache.finish_collection(&id, generation, Ok(())), None);
+        }
+        assert_eq!(cache.cache.len(), MAX_COLLECTIONS);
+        assert!(cache.tracks("pl-0").is_empty());
+        assert!(cache.tracks("pl-41").is_empty());
+        assert_eq!(cache.tracks("pl-42").len(), 1);
+        assert_eq!(cache.tracks("pl-49").len(), 1);
     }
 
     #[test]

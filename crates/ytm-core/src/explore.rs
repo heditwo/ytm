@@ -138,7 +138,7 @@ impl Explore {
 
     fn write_cache(&self, path: &Path, value: &Value) {
         let result = (|| -> Result<()> {
-            fs::create_dir_all(&self.cache_dir)?;
+            paths::ensure_private_dir(&self.cache_dir)?;
             let raw = serde_json::to_string(value)
                 .map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))?;
             paths::write_private(path, &raw)

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{Drag, Key, KeyEvent, Live, LiveText, Phase, Tx};
-use ytm_core::{PlayerEvent, RepeatMode, Settings, Track, clamp_crossfade, format_duration, same_album};
+use ytm_core::{PlayerEvent, RepeatMode, Settings, StreamSource, Track, clamp_crossfade, format_duration, same_album};
 
 use super::{State, spawn};
 
@@ -35,10 +35,12 @@ pub(crate) struct Playback {
     pub(crate) repeat: RepeatMode,
     /// Seconds; 0 turns crossfade off.
     pub(crate) crossfade_seconds: f32,
-    /// Whether the small player settings popover is open.
-    pub(crate) settings_open: bool,
+    /// Whether to show the current track on Discord.
+    pub(crate) discord_presence: bool,
+    /// Apply YouTube's loudness gain to streams; off plays them at their own level.
+    pub(crate) normalize_volume: bool,
     /// Original order while shuffle is on.
-    shuffle_original: Option<Vec<Track>>,
+    pub(super) shuffle_original: Option<Vec<Track>>,
     /// Next track index and track while a crossfade is pending or fading.
     crossfade_target: Option<(usize, Track)>,
     /// Invalidates an in-flight crossfade resolve or fade when the user takes over.
@@ -47,6 +49,9 @@ pub(crate) struct Playback {
     position: Arc<AtomicU64>,
     /// Incremented by each play request, so a slow one that a newer one replaced can tell.
     request: Arc<AtomicU64>,
+    /// Serializes `player.load` and `player.stop` with the request check, so an older load
+    /// cannot land after a newer request started.
+    load_lock: Arc<Mutex<()>>,
     /// True while the seek bar is dragged, so mpv positions do not overwrite the preview.
     seeking: Arc<AtomicBool>,
     /// Crossfade seconds shared with the mpv event thread.
@@ -72,12 +77,14 @@ impl Default for Playback {
             shuffle: false,
             repeat: RepeatMode::Off,
             crossfade_seconds: 0.0,
-            settings_open: false,
+            discord_presence: true,
+            normalize_volume: true,
             shuffle_original: None,
             crossfade_target: None,
             crossfade_token: Arc::default(),
             position: Arc::default(),
             request: Arc::default(),
+            load_lock: Arc::default(),
             seeking: Arc::default(),
             crossfade_bits: Arc::default(),
             started: None,
@@ -108,6 +115,18 @@ impl Playback {
         self.crossfade_bits.store(seconds.to_bits(), Ordering::Relaxed);
     }
 
+    fn begin_request(&mut self) -> u64 {
+        self.request.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_current(&self, request: u64) -> bool {
+        self.request.load(Ordering::SeqCst) == request
+    }
+
+    fn current(latest: &AtomicU64, request: u64) -> bool {
+        latest.load(Ordering::SeqCst) == request
+    }
+
     /// Shows a track in the player bar without loading it into mpv, waiting for Play.
     pub(super) fn set_pending(&mut self, track: &Track) {
         self.queue = vec![track.clone()];
@@ -124,7 +143,7 @@ impl Playback {
         self.crossfade_token.fetch_add(1, Ordering::SeqCst);
         self.seeking.store(false, Ordering::Relaxed);
         self.shuffle_original = self.shuffle.then(|| self.queue.clone());
-        self.request.fetch_add(1, Ordering::SeqCst);
+        self.begin_request();
     }
 
     /// Returns the pending track's index and clears the pending flag, on Play.
@@ -136,10 +155,20 @@ impl Playback {
         self.current
     }
 
-    fn accept_started(&mut self, request: u64, track_id: String) {
-        if self.request.load(Ordering::SeqCst) == request {
-            self.started = Some(track_id);
+    fn accept_started(&mut self, request: u64, track_id: String) -> bool {
+        if !self.is_current(request) {
+            return false;
         }
+        self.started = Some(track_id);
+        true
+    }
+
+    fn accept_failed(&mut self, request: u64) -> bool {
+        if !self.is_current(request) {
+            return false;
+        }
+        self.buffering = false;
+        true
     }
 
     fn take_started(&mut self) -> Option<String> {
@@ -230,13 +259,18 @@ impl State {
                     s.playback.buffering = false;
                     s.publish_now_playing();
                     s.publish_playback();
+                    s.publish_discord();
                 });
             }
             PlayerEvent::Paused(paused) => handle.update(move |s, _| {
                 s.playback.paused = paused;
                 s.publish_playback();
+                s.publish_discord();
             }),
             PlayerEvent::Ended => handle.update(|s, _| {
+                if s.sleep_end_of_track() {
+                    return;
+                }
                 if s.playback.duration > 0.0 {
                     s.playback.set_position(s.playback.duration);
                 }
@@ -356,40 +390,76 @@ impl State {
         playback.crossfade_target = None;
         playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
         playback.seeking.store(false, Ordering::Relaxed);
-        let request = playback.request.fetch_add(1, Ordering::SeqCst) + 1;
+        let request = playback.begin_request();
         let latest = Arc::clone(&playback.request);
+        let load_lock = Arc::clone(&playback.load_lock);
         self.error = None;
         self.publish_now_playing();
+        self.publish_discord();
 
         let handle = self.handle.clone();
         let title = track.title.clone();
+        let normalize = self.playback.normalize_volume;
         spawn("ytm-play", move || {
             let streams = client.streams();
-            let played = streams.resolve(&track.id).and_then(|stream| {
-                if latest.load(Ordering::SeqCst) != request {
-                    return Ok(());
+            let played = streams.resolve_with_source(&track.id).and_then(|(mut stream, source)| {
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
                 }
-                player.load(&stream)?;
+                stream.gain_db = normalize_gain(stream.gain_db, normalize);
+                {
+                    let _loading = load_lock.lock().unwrap_or_else(|err| err.into_inner());
+                    if !Playback::current(&latest, request) {
+                        return Ok(source);
+                    }
+                    player.load(&stream)?;
+                }
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
+                }
                 streams.keep(&track.id);
-                client.library().record_play(&track)
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
+                }
+                client.library().record_play(&track)?;
+                Ok(source)
             });
             match played {
-                Ok(()) if latest.load(Ordering::SeqCst) == request => {
+                Ok(source) if latest.load(Ordering::SeqCst) == request => {
                     let started_id = track.id;
-                    handle.update({
-                        let started = started_id.clone();
-                        move |s, _| {
-                            s.playback.accept_started(request, started);
-                            s.prefetch_next();
+                    let report_id = started_id.clone();
+                    let report_client = Arc::clone(&client);
+                    let report_latest = Arc::clone(&latest);
+                    handle.update_if(move |s, _| {
+                        if !s.playback.accept_started(request, started_id.clone()) {
+                            return false;
                         }
+                        s.prefetch_next();
+                        spawn("ytm-report-start", move || {
+                            if report_latest.load(Ordering::SeqCst) == request {
+                                report_client.streams().report_started(&report_id);
+                            }
+                        });
+                        source == StreamSource::Network && std::mem::take(&mut s.offline)
                     });
-                    streams.report_started(&started_id);
                 }
-                Ok(()) => {}
-                Err(err) => handle.update(move |s, _| {
-                    s.playback.buffering = false;
-                    s.error = Some(format!("Could not play {title}: {err}"));
-                }),
+                Ok(_) => {}
+                Err(err) => {
+                    if latest.load(Ordering::SeqCst) != request {
+                        return;
+                    }
+                    let offline = err.is_offline();
+                    handle.update_if(move |s, _| {
+                        if !s.playback.accept_failed(request) {
+                            return false;
+                        }
+                        if offline {
+                            s.offline = true;
+                        }
+                        s.error = Some(format!("Could not play {title}: {err}"));
+                        true
+                    });
+                }
             }
         });
     }
@@ -420,6 +490,9 @@ impl State {
         if self.playback.crossfade_target.is_some() || self.playback.pending {
             return;
         }
+        if self.sleep_blocks_crossfade() {
+            return;
+        }
         if self.playback.repeat == RepeatMode::One {
             return;
         }
@@ -441,12 +514,14 @@ impl State {
         let handle = self.handle.clone();
         let track_id = next_track.id.clone();
         let title = next_track.title.clone();
+        let normalize = self.playback.normalize_volume;
         spawn("ytm-crossfade", move || {
             let streams = client.streams();
-            let loaded = streams.resolve(&track_id).and_then(|stream| {
+            let loaded = streams.resolve(&track_id).and_then(|mut stream| {
                 if tokens.load(Ordering::SeqCst) != token {
                     return Ok(());
                 }
+                stream.gain_db = normalize_gain(stream.gain_db, normalize);
                 player.crossfade_to(&stream, seconds)?;
                 streams.keep(&track_id);
                 Ok(())
@@ -489,6 +564,7 @@ impl State {
         self.fetch_artwork(track.cover.iter().cloned().collect());
         self.publish_now_playing();
         self.publish_playback();
+        self.publish_discord();
         if let Some(client) = self.client() {
             let id = track.id.clone();
             spawn("ytm-crossfade-start", move || {
@@ -508,8 +584,13 @@ impl State {
     }
 
     fn stop_player(&mut self) {
-        if let Some(player) = self.player() {
-            player.stop().ok();
+        self.playback.request.fetch_add(1, Ordering::SeqCst);
+        let load_lock = Arc::clone(&self.playback.load_lock);
+        {
+            let _loading = load_lock.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(player) = self.player() {
+                player.stop().ok();
+            }
         }
         let playback = &mut self.playback;
         playback.current = None;
@@ -524,6 +605,7 @@ impl State {
         playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
         playback.seeking.store(false, Ordering::Relaxed);
         self.publish_playback();
+        self.publish_discord();
     }
 
     pub(crate) fn previous(&mut self) {
@@ -578,6 +660,7 @@ impl State {
                 self.playback.elapsed.set(format_duration(target as u32).as_str());
             }
             self.publish_playback();
+            self.publish_discord();
         }
     }
 
@@ -668,13 +751,19 @@ impl State {
         self.playback.crossfade_target = None;
         self.playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
         self.save_playback_settings();
+        self.publish_shuffle_repeat();
         self.prefetch_next();
     }
 
     /// Cycles repeat: off -> all -> one -> off.
     pub(crate) fn cycle_repeat(&mut self) {
-        self.playback.repeat = self.playback.repeat.next();
+        self.set_repeat_mode(self.playback.repeat.next());
+    }
+
+    pub(crate) fn set_repeat_mode(&mut self, repeat: RepeatMode) {
+        self.playback.repeat = repeat;
         self.save_playback_settings();
+        self.publish_shuffle_repeat();
     }
 
     pub(crate) fn crossfade_slider(&mut self, seconds: f32, done: bool) {
@@ -684,29 +773,30 @@ impl State {
         }
     }
 
-    pub(crate) fn toggle_settings(&mut self) {
-        self.playback.settings_open = !self.playback.settings_open;
-    }
-
-    pub(crate) fn close_settings(&mut self) {
-        self.playback.settings_open = false;
-    }
-
     pub(super) fn apply_playback_settings(&mut self, settings: &Settings) {
         self.playback.shuffle = settings.shuffle;
         self.playback.repeat = settings.repeat;
         self.playback.set_crossfade_seconds(settings.crossfade_seconds);
+        self.playback.discord_presence = settings.discord_presence;
+        self.playback.normalize_volume = settings.normalize_volume;
+        self.apply_settings_values(settings);
+        self.publish_shuffle_repeat();
     }
 
-    fn save_playback_settings(&self) {
+    pub(super) fn save_playback_settings(&self) {
         let mut settings = Settings::load();
         settings.shuffle = self.playback.shuffle;
         settings.repeat = self.playback.repeat;
         settings.crossfade_seconds = self.playback.crossfade_seconds;
+        settings.discord_presence = self.playback.discord_presence;
         if let Err(err) = settings.save() {
             eprintln!("ytm: could not save settings: {err}");
         }
     }
+}
+
+fn normalize_gain(gain_db: f64, normalize: bool) -> f64 {
+    if normalize { gain_db } else { 0.0 }
 }
 
 fn seed() -> u64 {
@@ -734,7 +824,7 @@ fn shuffle_tracks(tracks: &mut [Track], seed: u64) {
 
 /// Restores the saved order. New tracks added while shuffled keep their relative order after the
 /// restored tracks; the current track stays current.
-fn restore_order(queue: &mut Vec<Track>, current: Option<usize>, original: Vec<Track>) -> Option<usize> {
+pub(super) fn restore_order(queue: &mut Vec<Track>, current: Option<usize>, original: Vec<Track>) -> Option<usize> {
     let playing_id = current.and_then(|i| queue.get(i).map(|t| t.id.clone()));
     if same_track_multiset(queue, &original) {
         *queue = original;
@@ -910,6 +1000,35 @@ mod tests {
         assert_eq!(playback.crossfade_next_index(), None);
         playback.repeat = RepeatMode::All;
         assert_eq!(playback.crossfade_next_index(), Some(0));
+    }
+
+    #[test]
+    fn normalize_volume_on_keeps_gain_and_off_drops_it() {
+        assert_eq!(normalize_gain(-4.5, true), -4.5);
+        assert_eq!(normalize_gain(-4.5, false), 0.0);
+        assert_eq!(normalize_gain(0.0, true), 0.0);
+    }
+
+    #[test]
+    fn stale_play_requests_do_not_load_accept_started_report_or_set_errors() {
+        let mut playback = Playback::default();
+        let first = playback.begin_request();
+        playback.buffering = true;
+        let second = playback.begin_request();
+        assert!(!playback.is_current(first));
+        assert!(playback.is_current(second));
+        assert!(!playback.accept_started(first, "old".into()));
+        assert!(playback.take_started().is_none(), "stale request must not mark the started track");
+        assert!(!playback.accept_failed(first));
+        assert!(playback.buffering, "stale failure must not clear buffering");
+        assert!(playback.accept_failed(second));
+        assert!(!playback.buffering);
+        assert!(playback.accept_started(second, "new".into()));
+        assert_eq!(playback.take_started().as_deref(), Some("new"));
+
+        let inflight = playback.begin_request();
+        playback.set_pending(&track("phone"));
+        assert!(!playback.is_current(inflight), "picking up a pending track invalidates a play request");
     }
 
     #[test]

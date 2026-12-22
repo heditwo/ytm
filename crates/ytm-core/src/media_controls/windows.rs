@@ -7,7 +7,8 @@
 use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
 use windows::Media::Playback::MediaPlayer;
 use windows::Media::{
-    MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls,
+    AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackAutoRepeatMode, MediaPlaybackStatus, MediaPlaybackType,
+    PlaybackPositionChangeRequestedEventArgs, ShuffleEnabledChangeRequestedEventArgs, SystemMediaTransportControls,
     SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
     SystemMediaTransportControlsTimelineProperties,
 };
@@ -16,6 +17,7 @@ use windows::core::HSTRING;
 
 use super::{CommandHandler, MediaCommand, NowPlaying, PlaybackState};
 use crate::Result;
+use crate::settings::RepeatMode;
 
 /// `TimeSpan` counts 100-nanosecond ticks.
 const TICKS_PER_SECOND: f64 = 10_000_000.0;
@@ -40,6 +42,8 @@ impl Controls {
         smtc.SetIsStopEnabled(true)?;
 
         let on_button = on_command.clone();
+        let on_shuffle = on_command.clone();
+        let on_repeat = on_command.clone();
         smtc.ButtonPressed(&TypedEventHandler::<
             SystemMediaTransportControls,
             SystemMediaTransportControlsButtonPressedEventArgs,
@@ -48,6 +52,24 @@ impl Controls {
                 && let Some(command) = button_command(args.Button()?)
             {
                 on_button(command);
+            }
+            Ok(())
+        }))?;
+        smtc.ShuffleEnabledChangeRequested(&TypedEventHandler::<
+            SystemMediaTransportControls,
+            ShuffleEnabledChangeRequestedEventArgs,
+        >::new(move |_, args| {
+            if let Some(args) = args.as_ref() {
+                on_shuffle(MediaCommand::SetShuffle(args.RequestedShuffleEnabled()?));
+            }
+            Ok(())
+        }))?;
+        smtc.AutoRepeatModeChangeRequested(&TypedEventHandler::<
+            SystemMediaTransportControls,
+            AutoRepeatModeChangeRequestedEventArgs,
+        >::new(move |_, args| {
+            if let Some(args) = args.as_ref() {
+                on_repeat(MediaCommand::SetRepeat(repeat_from_windows(args.RequestedAutoRepeatMode()?)));
             }
             Ok(())
         }))?;
@@ -102,6 +124,16 @@ impl Controls {
     pub(super) fn set_volume(&mut self, _volume: f64) -> Result<()> {
         Ok(())
     }
+
+    pub(super) fn set_shuffle(&mut self, shuffle: bool) -> Result<()> {
+        self.smtc.SetShuffleEnabled(shuffle)?;
+        Ok(())
+    }
+
+    pub(super) fn set_repeat(&mut self, repeat: RepeatMode) -> Result<()> {
+        self.smtc.SetAutoRepeatMode(repeat_to_windows(repeat))?;
+        Ok(())
+    }
 }
 
 fn button_command(button: SystemMediaTransportControlsButton) -> Option<MediaCommand> {
@@ -121,4 +153,22 @@ fn time_span(seconds: f64) -> TimeSpan {
 
 fn seconds(span: TimeSpan) -> f64 {
     span.duration as f64 / TICKS_PER_SECOND
+}
+
+fn repeat_to_windows(repeat: RepeatMode) -> MediaPlaybackAutoRepeatMode {
+    match repeat {
+        RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
+        RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
+        RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
+    }
+}
+
+fn repeat_from_windows(mode: MediaPlaybackAutoRepeatMode) -> RepeatMode {
+    if mode == MediaPlaybackAutoRepeatMode::Track {
+        RepeatMode::One
+    } else if mode == MediaPlaybackAutoRepeatMode::List {
+        RepeatMode::All
+    } else {
+        RepeatMode::Off
+    }
 }

@@ -5,7 +5,7 @@ use rune::{El, Tx};
 use rune_kit::{
     Button, ButtonVariant, Dialog, Kit, MenuEntry, MenuItem, PaletteSeed, TextInput, Toast, ToastRegion, context_menu,
 };
-use ytm_core::{CollectionKind, Track};
+use ytm_core::{ActiveDownloadState, CollectionKind, Track};
 
 use super::accent;
 use crate::app::{PlaylistDialog, State, TrackOrigin};
@@ -85,6 +85,43 @@ fn track_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
             .submenu(submenu, s.menu.playlist_submenu_open)
             .on_submenu(|s: &mut State, open| s.menu.playlist_submenu_open = open),
     );
+    menu = menu.separator();
+    let downloaded = s.downloads.is_downloaded(&track.id);
+    let download_active = s.downloads.active(&track.id).map(|active| &active.state);
+    match (downloaded, download_active) {
+        (true, _) => {
+            let id = track.id.clone();
+            menu = menu.item(MenuItem::new("Remove download").key("track-remove-download").on_select(
+                move |s: &mut State| {
+                    s.close_track_menu();
+                    s.remove_download(&id);
+                },
+            ));
+        }
+        (false, Some(ActiveDownloadState::Failed(_))) => {
+            let download_track = track.clone();
+            menu = menu.item(MenuItem::new("Retry download").key("track-download").on_select(move |s: &mut State| {
+                s.close_track_menu();
+                s.download_track(&download_track);
+            }));
+        }
+        (false, Some(_)) => {
+            let id = track.id.clone();
+            menu = menu.item(MenuItem::new("Cancel download").key("track-remove-download").on_select(
+                move |s: &mut State| {
+                    s.close_track_menu();
+                    s.remove_download(&id);
+                },
+            ));
+        }
+        (false, None) => {
+            let download_track = track.clone();
+            menu = menu.item(MenuItem::new("Download").key("track-download").on_select(move |s: &mut State| {
+                s.close_track_menu();
+                s.download_track(&download_track);
+            }));
+        }
+    }
 
     let has_remove = matches!(&origin, TrackOrigin::Queue { .. })
         || matches!(&origin, TrackOrigin::Collection { kind: CollectionKind::Playlist, owned: true, .. });

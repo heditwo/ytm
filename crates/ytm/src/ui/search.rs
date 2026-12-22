@@ -54,7 +54,7 @@ pub(super) fn page(s: &State, t: &Theme) -> El {
 }
 
 fn filter_bar(s: &State, t: &Theme) -> El {
-    let mut bar = row().key("search-filters").w_full().px(24.0).pt(8.0).pb(10.0).gap(8.0).items_center();
+    let mut chips = row().key("search-filter-chips").px(24.0).pt(8.0).pb(10.0).gap(8.0).items_center();
     for filter in SearchFilter::ALL {
         let active = s.search.filter == filter;
         let chip = row()
@@ -70,9 +70,10 @@ fn filter_bar(s: &State, t: &Theme) -> El {
             .hover(if active { t.text } else { t.hover })
             .on_press(move |s: &mut State| s.set_search_filter(filter))
             .child(text(filter.label()).font(type_::LABEL).color(if active { t.bg } else { t.text }));
-        bar = bar.child(chip);
+        chips = chips.child(chip);
     }
-    bar
+    // Narrow windows scroll the chips sideways instead of running them under the queue panel.
+    row().key("search-filters").w_full().min_w(0.0).shrink().scroll_x().child(chips)
 }
 
 fn filter_key(filter: SearchFilter) -> &'static str {

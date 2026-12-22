@@ -259,6 +259,13 @@ impl Catalog {
         Ok(())
     }
 
+    /// The newest page of the signed-in user's liked songs, newest first. YouTube pages the
+    /// list 100 tracks at a time, so this is one request instead of up to 100.
+    pub fn liked_first_page(&self) -> Result<Vec<Track>> {
+        let paginator = self.rt.block_on(self.rp.query().music_liked_tracks())?.tracks;
+        Ok(paginator.items.into_iter().take(LIKED_LIMIT).map(Track::from).collect())
+    }
+
     /// The signed-in user's liked songs, newest first.
     pub fn liked(&self) -> Result<Vec<Track>> {
         let mut tracks = Vec::new();

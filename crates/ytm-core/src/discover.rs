@@ -1,6 +1,6 @@
 //! YouTube Music's home page, saved playlists and albums, and the tracks of collections.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,10 +11,13 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
 use crate::model::{COVER_PX, pick_cover, resize_googleusercontent};
+use crate::stream::LruMap;
 use crate::{ArtistLink, Error, Result, Track, paths};
 
 const HOME_REQUESTS: usize = 3;
 const TRACK_LIMIT: usize = 5_000;
+const PLAYLIST_META_LIMIT: usize = 32;
+const MAX_PLAYLIST_PAGES: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionKind {
@@ -74,22 +77,74 @@ pub struct PlaylistMeta {
     pub set_video_ids: Vec<Option<String>>,
 }
 
+struct PlaylistMetaEntry {
+    meta: PlaylistMeta,
+    load: u64,
+}
+
+struct PlaylistMetaState {
+    entries: LruMap<String, PlaylistMetaEntry>,
+    loads: LruMap<String, u64>,
+    next_load: u64,
+}
+
+impl PlaylistMetaState {
+    fn new() -> Self {
+        Self { entries: LruMap::new(PLAYLIST_META_LIMIT), loads: LruMap::new(PLAYLIST_META_LIMIT), next_load: 0 }
+    }
+
+    fn begin(&mut self, id: &str) -> u64 {
+        self.next_load = self.next_load.wrapping_add(1);
+        if self.next_load == 0 {
+            self.next_load = 1;
+        }
+        let load = self.next_load;
+        self.loads.insert(id.to_owned(), load);
+        load
+    }
+
+    fn is_current(&mut self, id: &str, load: u64) -> bool {
+        self.loads.get(&id.to_owned()).copied() == Some(load)
+    }
+
+    fn set(&mut self, id: &str, load: u64, meta: PlaylistMeta) {
+        if self.is_current(id, load) {
+            self.entries.insert(id.to_owned(), PlaylistMetaEntry { meta, load });
+        }
+    }
+
+    fn extend(&mut self, id: &str, load: u64, ids: impl Iterator<Item = Option<String>>) {
+        if !self.is_current(id, load) {
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(&id.to_owned())
+            && entry.load == load
+        {
+            entry.meta.set_video_ids.extend(ids);
+        }
+    }
+
+    fn meta(&mut self, id: &str) -> Option<PlaylistMeta> {
+        self.entries.get(&id.to_owned()).map(|entry| entry.meta.clone())
+    }
+}
+
 /// Home shelves, saved collections and collection tracks.
 pub struct Discover {
     rt: Handle,
     rp: RustyPipe,
     cache_dir: PathBuf,
-    playlist_meta: Mutex<HashMap<String, PlaylistMeta>>,
+    playlist_meta: Mutex<PlaylistMetaState>,
 }
 
 impl Discover {
     pub(crate) fn new(rt: Handle, rp: RustyPipe, cache_dir: PathBuf) -> Self {
-        Self { rt, rp, cache_dir, playlist_meta: Mutex::default() }
+        Self { rt, rp, cache_dir, playlist_meta: Mutex::new(PlaylistMetaState::new()) }
     }
 
     /// Metadata from the most recent load of a playlist page, including its item `setVideoId`s.
     pub fn playlist_meta(&self, id: &str) -> Option<PlaylistMeta> {
-        self.playlist_meta.lock().ok()?.get(id).cloned()
+        self.playlist_meta.lock().ok()?.meta(id)
     }
 
     /// Home shelves. Blocks on the network.
@@ -222,16 +277,19 @@ impl Discover {
     /// and retries the request several times before failing. Returns false if the page has no
     /// track shelf, so mixes without one can fall back to the radio endpoint.
     fn playlist_browse_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<bool> {
+        let load = self.begin_playlist_load(id);
         let mut seen = 0usize;
         let mut response = parse_json(&self.browse(&json!({ "browseId": format!("VL{id}") }))?)?;
         let mut found = false;
         let mut first = true;
+        let mut pages = 1usize;
+        let mut tokens_seen = HashSet::new();
         loop {
             if first {
                 first = false;
                 let meta = PlaylistMeta { owned: playlist_owned_response(&response), set_video_ids: Vec::new() };
-                if let Ok(mut map) = self.playlist_meta.lock() {
-                    map.insert(id.to_owned(), meta);
+                if let Ok(mut state) = self.playlist_meta.lock() {
+                    state.set(id, load, meta);
                 }
             }
             let Some(shelf) = find_track_shelf(&response) else {
@@ -243,18 +301,27 @@ impl Discover {
             let before = seen;
             emit_tracks(&tracks, &mut seen, on_page);
             let emitted = seen - before;
-            if let Ok(mut map) = self.playlist_meta.lock()
-                && let Some(meta) = map.get_mut(id)
-            {
-                meta.set_video_ids.extend(entries.into_iter().take(emitted).map(|(_, set_id)| set_id));
+            if emitted == 0 {
+                return Ok(found);
+            }
+            if let Ok(mut state) = self.playlist_meta.lock() {
+                state.extend(id, load, entries.into_iter().take(emitted).map(|(_, set_id)| set_id));
             }
             let Some(token) = continuation_token(shelf) else {
                 return Ok(true);
             };
-            if seen >= TRACK_LIMIT {
+            if !next_page_allowed(seen, pages, &token, &mut tokens_seen) {
                 return Ok(true);
             }
+            pages += 1;
             response = parse_json(&self.browse(&json!({ "continuation": token }))?)?;
+        }
+    }
+
+    fn begin_playlist_load(&self, id: &str) -> u64 {
+        match self.playlist_meta.lock() {
+            Ok(mut state) => state.begin(id),
+            Err(_) => 0,
         }
     }
 
@@ -282,7 +349,7 @@ impl Discover {
 
     fn write_cache(&self, path: &Path, value: &Value) {
         let result = (|| -> Result<()> {
-            fs::create_dir_all(&self.cache_dir)?;
+            paths::ensure_private_dir(&self.cache_dir)?;
             let raw = serde_json::to_string(value)
                 .map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))?;
             paths::write_private(path, &raw)
@@ -386,6 +453,10 @@ fn shelf_title(body: &Value) -> String {
         }
     }
     body.get("title").map(text_runs).unwrap_or_default()
+}
+
+fn next_page_allowed(seen: usize, pages: usize, token: &str, tokens_seen: &mut HashSet<String>) -> bool {
+    seen < TRACK_LIMIT && pages < MAX_PLAYLIST_PAGES && tokens_seen.insert(token.to_owned())
 }
 
 fn continuation_token(container: &Value) -> Option<String> {
@@ -1145,5 +1216,42 @@ mod tests {
             } } }] } }
         });
         assert!(!playlist_owned_response(&other));
+    }
+
+    #[test]
+    fn playlist_continuation_stops_on_repeated_tokens_and_page_limit() {
+        let mut seen_tokens = HashSet::new();
+        assert!(next_page_allowed(0, 1, "first", &mut seen_tokens));
+        assert!(!next_page_allowed(0, 2, "first", &mut seen_tokens));
+        assert!(next_page_allowed(0, 2, "second", &mut seen_tokens));
+        assert!(!next_page_allowed(0, MAX_PLAYLIST_PAGES, "third", &mut seen_tokens));
+        assert!(!next_page_allowed(TRACK_LIMIT, 1, "fourth", &mut seen_tokens));
+    }
+
+    #[test]
+    fn stale_playlist_loads_do_not_overwrite_newer_metadata() {
+        let mut state = PlaylistMetaState::new();
+        let old = state.begin("pl");
+        let fresh = state.begin("pl");
+        state.set("pl", old, PlaylistMeta { owned: true, set_video_ids: vec![Some("old".into())] });
+        assert!(state.meta("pl").is_none(), "stale first page is ignored");
+        state.set("pl", fresh, PlaylistMeta { owned: true, set_video_ids: vec![Some("new".into())] });
+        state.extend("pl", old, [Some("stale".into())].into_iter());
+        assert_eq!(state.meta("pl").unwrap().set_video_ids, [Some("new".into())]);
+        state.extend("pl", fresh, [Some("next".into())].into_iter());
+        assert_eq!(state.meta("pl").unwrap().set_video_ids, [Some("new".into()), Some("next".into())]);
+    }
+
+    #[test]
+    fn playlist_metadata_cache_is_bounded() {
+        let mut state = PlaylistMetaState::new();
+        for i in 0..100 {
+            let id = format!("pl{i}");
+            let load = state.begin(&id);
+            state.set(&id, load, PlaylistMeta { owned: false, set_video_ids: Vec::new() });
+        }
+        assert_eq!(state.entries.len(), PLAYLIST_META_LIMIT);
+        assert!(state.meta("pl0").is_none());
+        assert!(state.meta("pl99").is_some());
     }
 }

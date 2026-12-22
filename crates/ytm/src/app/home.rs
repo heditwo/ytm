@@ -79,10 +79,22 @@ impl State {
         let Some(generation) = self.home.begin_refresh(Instant::now()) else { return };
         let handle = self.handle.clone();
         spawn("ytm-home", move || {
-            let result = client.discover().home().map_err(|err| err.to_string());
-            handle.update(move |s, _| match s.home.finish_refresh(generation, result, Instant::now()) {
-                Some(err) => s.error = Some(format!("Could not load home: {err}")),
-                None => s.fetch_visible_home_covers(),
+            let result = client.discover().home().map_err(|err| (err.to_string(), err.is_offline()));
+            handle.update(move |s, _| {
+                let offline = result.as_ref().err().is_some_and(|(_, offline)| *offline);
+                let result = result.map_err(|(message, _)| message);
+                match s.home.finish_refresh(generation, result, Instant::now()) {
+                    Some(err) => {
+                        if offline {
+                            s.offline = true;
+                        }
+                        s.error = Some(format!("Could not load home: {err}"));
+                    }
+                    None => {
+                        s.offline = false;
+                        s.fetch_visible_home_covers();
+                    }
+                }
             });
         });
     }

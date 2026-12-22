@@ -1,4 +1,4 @@
-use ytm_core::{MediaCommand, NowPlaying, PlaybackState};
+use ytm_core::{MediaCommand, NowPlaying, PlaybackState, RepeatMode, SearchFilter, Track};
 
 use super::State;
 
@@ -21,6 +21,11 @@ impl State {
             MediaCommand::SeekBy(seconds) => self.seek_by(seconds),
             MediaCommand::SeekTo(seconds) => self.seek_to(seconds),
             MediaCommand::SetVolume(volume) => self.set_media_volume(volume),
+            MediaCommand::Raise => self.handle.open(),
+            MediaCommand::Quit => self.handle.quit(),
+            MediaCommand::OpenTrack(id) => self.open_track(id),
+            MediaCommand::SetShuffle(on) => self.set_shuffle(on),
+            MediaCommand::SetRepeat(mode) => self.set_repeat(mode),
         }
     }
 
@@ -28,6 +33,7 @@ impl State {
     pub(super) fn publish_now_playing(&self) {
         let (Some(media), Some(track)) = (self.media(), self.playback.now_playing()) else { return };
         let now = NowPlaying {
+            id: &track.id,
             title: &track.title,
             artists: &track.artists,
             album: track.album.as_deref(),
@@ -51,5 +57,61 @@ impl State {
         if let Err(err) = media.set_playback(state) {
             eprintln!("ytm: {err}");
         }
+    }
+
+    /// Tells the system whether shuffle is on and what repeat is set to.
+    pub(super) fn publish_shuffle_repeat(&self) {
+        let Some(media) = self.media() else { return };
+        if let Err(err) = media.set_shuffle(self.playback.shuffle) {
+            eprintln!("ytm: {err}");
+        }
+        if let Err(err) = media.set_repeat(self.playback.repeat) {
+            eprintln!("ytm: {err}");
+        }
+    }
+
+    fn set_shuffle(&mut self, on: bool) {
+        if self.playback.shuffle != on {
+            self.toggle_shuffle();
+        }
+    }
+
+    fn set_repeat(&mut self, mode: RepeatMode) {
+        if self.playback.repeat != mode {
+            self.set_repeat_mode(mode);
+        }
+    }
+
+    /// Plays a track link from the system, first from the queue or the visible list, then by
+    /// asking YouTube Music for the track ID.
+    fn open_track(&mut self, id: String) {
+        if let Some(index) = self.playback.queue.iter().position(|track| track.id == id) {
+            self.play_at(index);
+            return;
+        }
+        if let Some(track) = self.browse.tracks.iter().find(|track| track.id == id).cloned() {
+            self.play_track(track);
+            return;
+        }
+        let Some(client) = self.client() else { return };
+        let handle = self.handle.clone();
+        super::spawn("ytm-open-track", move || {
+            let found = client
+                .catalog()
+                .search_filtered(&id, SearchFilter::Songs)
+                .ok()
+                .and_then(|results| results.songs.into_iter().chain(results.videos).find(|track| track.id == id));
+            let track = found.unwrap_or_else(|| Track {
+                id: id.clone(),
+                title: id.clone(),
+                artists: String::new(),
+                artist_links: Vec::new(),
+                album: None,
+                album_id: None,
+                duration: None,
+                cover: None,
+            });
+            handle.update(move |s, _| s.play_track(track));
+        });
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,14 +21,79 @@ struct AlbumEntry {
     failed: bool,
 }
 
+const MAX_ARTIST_PAGES: usize = 32;
+const MAX_ALBUM_PAGES: usize = 32;
+
 /// Cached artist and album pages, loaded on demand.
 #[derive(Default)]
 pub(crate) struct ArtistState {
     artists: HashMap<String, ArtistEntry>,
+    artist_order: VecDeque<String>,
     albums: HashMap<String, AlbumEntry>,
+    album_order: VecDeque<String>,
 }
 
 impl ArtistState {
+    fn touch_artist(&mut self, id: &str) {
+        if !self.artists.contains_key(id) {
+            return;
+        }
+        self.artist_order.retain(|existing| existing != id);
+        self.artist_order.push_back(id.to_owned());
+    }
+
+    fn evict_artists_for(&mut self, incoming: &str) {
+        while self.artists.len() >= MAX_ARTIST_PAGES && !self.artists.contains_key(incoming) {
+            if self.artist_order.is_empty() {
+                self.artist_order.extend(self.artists.keys().cloned());
+            }
+            let victim = self
+                .artist_order
+                .iter()
+                .position(|id| self.artists.get(id).is_some_and(|entry| !entry.loading))
+                .or_else(|| self.artist_order.iter().position(|id| self.artists.contains_key(id)))
+                .and_then(|index| self.artist_order.remove(index));
+            let Some(victim) = victim else { break };
+            self.artists.remove(&victim);
+        }
+    }
+
+    fn put_artist(&mut self, id: String, entry: ArtistEntry) {
+        self.evict_artists_for(&id);
+        self.artists.insert(id.clone(), entry);
+        self.touch_artist(&id);
+    }
+
+    fn touch_album(&mut self, id: &str) {
+        if !self.albums.contains_key(id) {
+            return;
+        }
+        self.album_order.retain(|existing| existing != id);
+        self.album_order.push_back(id.to_owned());
+    }
+
+    fn evict_albums_for(&mut self, incoming: &str) {
+        while self.albums.len() >= MAX_ALBUM_PAGES && !self.albums.contains_key(incoming) {
+            if self.album_order.is_empty() {
+                self.album_order.extend(self.albums.keys().cloned());
+            }
+            let victim = self
+                .album_order
+                .iter()
+                .position(|id| self.albums.get(id).is_some_and(|entry| !entry.loading))
+                .or_else(|| self.album_order.iter().position(|id| self.albums.contains_key(id)))
+                .and_then(|index| self.album_order.remove(index));
+            let Some(victim) = victim else { break };
+            self.albums.remove(&victim);
+        }
+    }
+
+    fn put_album(&mut self, id: String, entry: AlbumEntry) {
+        self.evict_albums_for(&id);
+        self.albums.insert(id.clone(), entry);
+        self.touch_album(&id);
+    }
+
     pub(crate) fn artist(&self, id: &str) -> Option<&ArtistPage> {
         self.artists.get(id).and_then(|entry| entry.page.as_deref())
     }
@@ -46,11 +111,13 @@ impl ArtistState {
     }
 
     pub(crate) fn set_scene_artist(&mut self, page: ArtistPage) {
-        self.artists.insert(page.id.clone(), ArtistEntry { page: Some(Arc::new(page)), loading: false, failed: false });
+        let id = page.id.clone();
+        self.put_artist(id, ArtistEntry { page: Some(Arc::new(page)), loading: false, failed: false });
     }
 
     pub(crate) fn set_scene_album(&mut self, page: AlbumPage) {
-        self.albums.insert(page.id.clone(), AlbumEntry { page: Some(Arc::new(page)), loading: false, failed: false });
+        let id = page.id.clone();
+        self.put_album(id, AlbumEntry { page: Some(Arc::new(page)), loading: false, failed: false });
     }
 }
 
@@ -75,7 +142,12 @@ impl State {
 
     pub(crate) fn ensure_artist(&mut self, id: &str) {
         let Some(client) = self.client() else { return };
-        let entry = self.artist.artists.entry(id.to_owned()).or_default();
+        self.artist.evict_artists_for(id);
+        if !self.artist.artists.contains_key(id) {
+            self.artist.artists.insert(id.to_owned(), ArtistEntry::default());
+        }
+        self.artist.touch_artist(id);
+        let entry = self.artist.artists.get_mut(id).expect("artist entry was just inserted");
         if entry.loading || entry.page.is_some() {
             return;
         }
@@ -93,9 +165,10 @@ impl State {
         let covers = match result {
             Ok(page) => {
                 let covers = artist_covers(&page);
-                self.artist
-                    .artists
-                    .insert(id.to_owned(), ArtistEntry { page: Some(Arc::new(page)), loading: false, failed: false });
+                self.artist.put_artist(
+                    id.to_owned(),
+                    ArtistEntry { page: Some(Arc::new(page)), loading: false, failed: false },
+                );
                 covers
             }
             Err(err) => {
@@ -112,7 +185,12 @@ impl State {
 
     pub(crate) fn ensure_album(&mut self, id: &str) {
         let Some(client) = self.client() else { return };
-        let entry = self.artist.albums.entry(id.to_owned()).or_default();
+        self.artist.evict_albums_for(id);
+        if !self.artist.albums.contains_key(id) {
+            self.artist.albums.insert(id.to_owned(), AlbumEntry::default());
+        }
+        self.artist.touch_album(id);
+        let entry = self.artist.albums.get_mut(id).expect("album entry was just inserted");
         if entry.loading || entry.page.is_some() {
             return;
         }
@@ -131,8 +209,7 @@ impl State {
             Ok(page) => {
                 let covers = album_covers(&page);
                 self.artist
-                    .albums
-                    .insert(id.to_owned(), AlbumEntry { page: Some(Arc::new(page)), loading: false, failed: false });
+                    .put_album(id.to_owned(), AlbumEntry { page: Some(Arc::new(page)), loading: false, failed: false });
                 covers
             }
             Err(err) => {
@@ -221,5 +298,25 @@ fn shuffle<T>(items: &mut [T]) {
         state ^= state << 17;
         let j = (state as usize) % (i + 1);
         items.swap(i, j);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artist_and_album_caches_are_bounded() {
+        let mut state = ArtistState::default();
+        for i in 0..100 {
+            state.put_artist(format!("artist-{i}"), ArtistEntry::default());
+            state.put_album(format!("album-{i}"), AlbumEntry::default());
+        }
+        assert_eq!(state.artists.len(), MAX_ARTIST_PAGES);
+        assert_eq!(state.albums.len(), MAX_ALBUM_PAGES);
+        assert!(state.artist("artist-0").is_none());
+        assert!(state.album("album-0").is_none());
+        assert!(state.artists.contains_key("artist-99"));
+        assert!(state.albums.contains_key("album-99"));
     }
 }

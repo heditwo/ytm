@@ -16,6 +16,7 @@ use url::Url;
 use super::Stream;
 use super::challenge::{Challenges, Player};
 use crate::history::Tracking;
+use crate::settings::AudioQuality;
 use crate::{Error, Result};
 
 /// Refresh URLs this long before YouTube says they expire.
@@ -29,7 +30,7 @@ const VISITOR_ATTEMPTS: usize = 4;
 /// A range past the first MiB: YouTube only serves it with a visitor that needs no PO token.
 const PROBE_RANGE: &str = "bytes=1048576-1114111";
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(crate::client::http_client);
 
 pub(super) struct Resolved {
     pub(super) stream: Stream,
@@ -42,6 +43,7 @@ pub(super) fn resolve(
     challenges: &Challenges,
     track_id: &str,
     signed_in: bool,
+    quality: AudioQuality,
 ) -> Result<Resolved> {
     let player = challenges.player()?;
     let body = player_body(track_id, player.sts);
@@ -49,12 +51,12 @@ pub(super) fn resolve(
         let query = rp.query().authenticated();
         let raw = rt.block_on(query.raw(ClientType::DesktopMusic, "player", &body))?;
         let response = parse_response(track_id, &raw)?;
-        let url = playable_url(&player, challenges, track_id, &response)?;
+        let url = playable_url(&player, challenges, track_id, &response, quality)?;
         let user_agent = query.user_agent(ClientType::DesktopMusic).into_owned();
         let tracking = Tracking::from_player_response(&response);
         (response, url, user_agent, tracking)
     } else {
-        let (response, url) = signed_out(rt, rp, challenges, &player, track_id, &body)?;
+        let (response, url) = signed_out(rt, rp, challenges, &player, track_id, &body, quality)?;
         (response, url, VISIONOS_UA.to_owned(), None)
     };
 
@@ -107,13 +109,19 @@ fn parse_response(track_id: &str, raw: &str) -> Result<Value> {
 }
 
 /// The playable URL from a player response, with its challenges answered.
-fn playable_url(player: &Player, challenges: &Challenges, track_id: &str, response: &Value) -> Result<Url> {
+fn playable_url(
+    player: &Player,
+    challenges: &Challenges,
+    track_id: &str,
+    response: &Value,
+    quality: AudioQuality,
+) -> Result<Url> {
     let status = &response["playabilityStatus"];
     if status["status"] != "OK" {
         let reason = status["reason"].as_str().or(status["status"].as_str()).unwrap_or("not playable");
         return Err(no_stream(track_id, reason));
     }
-    let format = best_audio(&response["streamingData"]["adaptiveFormats"])
+    let format = best_audio(&response["streamingData"]["adaptiveFormats"], quality)
         .ok_or_else(|| no_stream(track_id, "no audio formats"))?;
     let (url, signature) = format_url(format).ok_or_else(|| no_stream(track_id, "format has no URL"))?;
     let throttle = url.query_pairs().find(|(k, _)| k == "n").map(|(_, v)| v.into_owned());
@@ -136,11 +144,12 @@ fn signed_out(
     player: &Player,
     track_id: &str,
     body: &Value,
+    quality: AudioQuality,
 ) -> Result<(Value, Url)> {
     let mut visitor = rt.block_on(rp.query().get_visitor_data(false))?;
     for attempt in 0..VISITOR_ATTEMPTS {
         let response = rt.block_on(fetch_visionos(track_id, &visitor, body))?;
-        let url = playable_url(player, challenges, track_id, &response)?;
+        let url = playable_url(player, challenges, track_id, &response, quality)?;
         if rt.block_on(stream_plays(&url)) {
             return Ok((response, url));
         }
@@ -198,14 +207,32 @@ fn no_stream(track_id: &str, reason: &str) -> Error {
     Error::NoStream(format!("{track_id}: {reason}"))
 }
 
-/// The highest-bitrate audio-only format: Premium's 774 (Opus, about 256 kbps) when signed in
-/// with Premium, otherwise 251 (Opus, about 130 kbps).
-fn best_audio(formats: &Value) -> Option<&Value> {
-    formats
+/// Picks an audio-only format by the user's quality preference. Auto takes the highest
+/// bitrate: Premium's 774 (Opus, about 256 kbps) when signed in with Premium, otherwise 251
+/// (Opus, about 130 kbps). High prefers 774 or 141, Normal 251 or 140, and Data saver 249 or
+/// 250; when a preferred itag is missing, the highest (or lowest for Data saver) bitrate wins.
+fn best_audio(formats: &Value, quality: AudioQuality) -> Option<&Value> {
+    let audio: Vec<&Value> = formats
         .as_array()?
         .iter()
         .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/")))
-        .max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))
+        .collect();
+    let preferred: &[u64] = match quality {
+        AudioQuality::Auto => &[],
+        AudioQuality::High => &[774, 141],
+        AudioQuality::Normal => &[251, 140],
+        AudioQuality::DataSaver => &[249, 250],
+    };
+    for itag in preferred {
+        if let Some(format) = audio.iter().find(|f| f["itag"].as_u64() == Some(*itag)) {
+            return Some(format);
+        }
+    }
+    if quality == AudioQuality::DataSaver {
+        audio.into_iter().min_by_key(|f| f["bitrate"].as_u64().unwrap_or(u64::MAX))
+    } else {
+        audio.into_iter().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))
+    }
 }
 
 /// A signature challenge and the query parameter its answer goes in.
@@ -259,7 +286,51 @@ mod tests {
             { "itag": 774, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 264000 },
             { "itag": 140, "mimeType": "audio/mp4", "bitrate": 130000 },
         ]);
-        assert_eq!(best_audio(&formats).unwrap()["itag"], 774);
+        assert_eq!(best_audio(&formats, AudioQuality::Auto).unwrap()["itag"], 774);
+        assert_eq!(best_audio(&formats, AudioQuality::High).unwrap()["itag"], 774);
+        assert_eq!(best_audio(&formats, AudioQuality::Normal).unwrap()["itag"], 251);
+    }
+
+    #[test]
+    fn each_quality_preference_picks_its_own_itag() {
+        let formats = json!([
+            { "itag": 137, "mimeType": "video/mp4", "bitrate": 4000000 },
+            { "itag": 251, "mimeType": "audio/webm", "bitrate": 133000 },
+            { "itag": 774, "mimeType": "audio/webm", "bitrate": 264000 },
+            { "itag": 141, "mimeType": "audio/mp4", "bitrate": 258000 },
+            { "itag": 140, "mimeType": "audio/mp4", "bitrate": 130000 },
+            { "itag": 250, "mimeType": "audio/webm", "bitrate": 70000 },
+            { "itag": 249, "mimeType": "audio/webm", "bitrate": 50000 },
+        ]);
+        assert_eq!(best_audio(&formats, AudioQuality::Auto).unwrap()["itag"], 774);
+        assert_eq!(best_audio(&formats, AudioQuality::High).unwrap()["itag"], 774);
+        assert_eq!(best_audio(&formats, AudioQuality::Normal).unwrap()["itag"], 251);
+        assert_eq!(best_audio(&formats, AudioQuality::DataSaver).unwrap()["itag"], 249);
+
+        let premium_aac_only = json!([
+            { "itag": 141, "mimeType": "audio/mp4", "bitrate": 258000 },
+            { "itag": 251, "mimeType": "audio/webm", "bitrate": 133000 },
+        ]);
+        assert_eq!(best_audio(&premium_aac_only, AudioQuality::High).unwrap()["itag"], 141);
+        assert_eq!(best_audio(&premium_aac_only, AudioQuality::Normal).unwrap()["itag"], 251);
+
+        let signed_out = json!([
+            { "itag": 251, "mimeType": "audio/webm", "bitrate": 133000 },
+            { "itag": 140, "mimeType": "audio/mp4", "bitrate": 130000 },
+            { "itag": 249, "mimeType": "audio/webm", "bitrate": 50000 },
+        ]);
+        assert_eq!(best_audio(&signed_out, AudioQuality::High).unwrap()["itag"], 251);
+        assert_eq!(best_audio(&signed_out, AudioQuality::Normal).unwrap()["itag"], 251);
+        assert_eq!(best_audio(&signed_out, AudioQuality::DataSaver).unwrap()["itag"], 249);
+
+        let no_preferred_low = json!([
+            { "itag": 140, "mimeType": "audio/mp4", "bitrate": 130000 },
+            { "itag": 251, "mimeType": "audio/webm", "bitrate": 133000 },
+        ]);
+        assert_eq!(best_audio(&no_preferred_low, AudioQuality::DataSaver).unwrap()["itag"], 140);
+
+        assert!(best_audio(&json!([]), AudioQuality::Auto).is_none());
+        assert!(best_audio(&json!([{ "itag": 137, "mimeType": "video/mp4" }]), AudioQuality::High).is_none());
     }
 
     #[test]
@@ -283,8 +354,9 @@ mod tests {
         let cache = dir.join("challenges");
         std::fs::create_dir_all(&storage).unwrap();
         let rp = RustyPipe::builder().storage_dir(&storage).no_botguard().build().unwrap();
-        let challenges = Challenges::new(rt.handle().clone(), reqwest::Client::new(), cache);
-        let stream = resolve(&rt.handle().clone(), &rp, &challenges, "fa5IWHDbftI", false).unwrap().stream;
+        let challenges = Challenges::new(rt.handle().clone(), crate::client::http_client(), cache);
+        let stream =
+            resolve(&rt.handle().clone(), &rp, &challenges, "fa5IWHDbftI", false, AudioQuality::Auto).unwrap().stream;
         assert!(stream.url.contains("itag=251"));
         let status = rt.block_on(async {
             HTTP.get(&stream.url)

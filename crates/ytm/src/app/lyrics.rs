@@ -1,19 +1,16 @@
 //! The Lyrics tab: loads the current track's lyrics, highlights the sung line from the playback
 //! position without view reruns, and scrolls it into view.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 
-use rune::{AppHandle, Live, Tx};
+use rune::{Live, Tx, WakeKey};
 use ytm_core::Lyrics;
 
 use super::{State, spawn};
 
 const ACTIVE_OPACITY: f32 = 1.0;
 const INACTIVE_OPACITY: f32 = 0.42;
-const TICK: Duration = Duration::from_millis(100);
+const LYRICS_WAKE: WakeKey = WakeKey::new(0x6C797269);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RightTab {
@@ -34,7 +31,6 @@ pub(crate) struct LyricsUi {
     pub(crate) colors: Vec<Live<f32>>,
     active: Option<usize>,
     generation: u64,
-    ticking: Arc<AtomicBool>,
     /// Snapshot scenes stay still so the highlighted line does not move during a settle.
     frozen: bool,
 }
@@ -48,7 +44,6 @@ impl LyricsUi {
         self.colors.clear();
         self.active = None;
         self.generation = self.generation.wrapping_add(1);
-        self.ticking.store(false, Ordering::Relaxed);
     }
 
     fn install(&mut self, lyrics: Option<Lyrics>, position_ms: u32) {
@@ -97,21 +92,6 @@ impl LyricsUi {
 }
 
 impl State {
-    /// Starts the lightweight ticker that moves the lyric highlight while a track plays.
-    pub(crate) fn start_lyrics_ticker(&self) {
-        let handle: AppHandle<State> = self.handle.clone();
-        let ticking = Arc::clone(&self.lyrics.ticking);
-        let _ = thread::Builder::new().name("ytm-lyrics-tick".into()).spawn(move || {
-            loop {
-                thread::sleep(TICK);
-                if !ticking.load(Ordering::Relaxed) {
-                    continue;
-                }
-                handle.update(|s, tx| s.lyrics_tick(tx));
-            }
-        });
-    }
-
     pub(crate) fn select_right_tab(&mut self, tab: RightTab) {
         if self.lyrics.tab == tab {
             return;
@@ -125,7 +105,7 @@ impl State {
     }
 
     /// Keeps the lyrics in step with the current track and starts a load when needed.
-    /// Returns whether the view must redraw.
+    /// Returns whether the view must redraw; live line changes only publish Live opacities.
     pub(crate) fn sync_lyrics(&mut self) -> bool {
         if self.lyrics.frozen {
             return false;
@@ -155,15 +135,50 @@ impl State {
                 self.lyrics.loading = false;
             }
         }
+        self.update_active_line();
+        changed
+    }
+
+    fn update_active_line(&mut self) -> bool {
         let position_ms = self.position_ms();
         if self.lyrics.lyrics.as_ref().is_some_and(|lyrics| lyrics.synced) {
             let active = self.lyrics.current_line(position_ms);
-            if self.lyrics.set_active(active) {
-                changed = true;
-            }
+            return self.lyrics.set_active(active);
         }
-        let tick = self.lyrics.showing_synced() && !self.playback.paused && !self.lyrics.frozen;
-        self.lyrics.ticking.store(tick, Ordering::Relaxed);
+        false
+    }
+
+    fn lyrics_playing(&self) -> bool {
+        self.lyrics.showing_synced()
+            && !self.playback.paused
+            && !self.playback.pending
+            && !self.lyrics.frozen
+            && self.playback.now_playing().is_some()
+    }
+
+    fn schedule_lyrics(&self, tx: &mut Tx) {
+        let delay = if self.lyrics_playing() {
+            self.lyrics.lyrics.as_ref().and_then(|lyrics| next_line_delay(lyrics, self.position_ms()))
+        } else {
+            None
+        };
+        match delay {
+            Some(delay) => tx.wake_after_key(LYRICS_WAKE, delay),
+            None => tx.cancel_wake(LYRICS_WAKE),
+        }
+    }
+
+    /// Runs from `poll`: updates the highlighted line and schedules the next line boundary.
+    /// Returns whether the view must redraw; Live opacity changes draw without a view commit.
+    pub(crate) fn poll_lyrics(&mut self, tx: &mut Tx) -> bool {
+        let previous_active = self.lyrics.active;
+        let changed = self.sync_lyrics();
+        if self.lyrics.active != previous_active
+            && let Some(index) = self.lyrics.active
+        {
+            tx.scroll_center_in("lyrics-scroll", format!("lyric/{index}"));
+        }
+        self.schedule_lyrics(tx);
         changed
     }
 
@@ -180,21 +195,6 @@ impl State {
         }
     }
 
-    /// Reads the current playback position and updates the highlighted line. Runs on the
-    /// lyrics ticker without a view rerun.
-    pub(crate) fn lyrics_tick(&mut self, tx: &mut Tx) {
-        if self.lyrics.showing_synced() {
-            let position_ms = self.position_ms();
-            let active = self.lyrics.current_line(position_ms);
-            if self.lyrics.set_active(active)
-                && let Some(index) = active
-            {
-                tx.scroll_center_in("lyrics-scroll", format!("lyric/{index}"));
-            }
-        }
-        tx.live_only();
-    }
-
     /// Snapshot scene: shows `lyrics` for `track_id` with the highlighted line at `position_ms`.
     pub(crate) fn set_scene_lyrics(&mut self, track_id: &str, lyrics: Option<Lyrics>, position_ms: u32) {
         self.lyrics.frozen = true;
@@ -202,5 +202,44 @@ impl State {
         self.lyrics.frozen = true;
         self.lyrics.tab = RightTab::Lyrics;
         self.lyrics.install(lyrics, position_ms);
+    }
+}
+
+fn next_line_delay(lyrics: &Lyrics, position_ms: u32) -> Option<Duration> {
+    if !lyrics.synced {
+        return None;
+    }
+    let next = lyrics.lines.partition_point(|line| line.start_ms <= position_ms);
+    let line = lyrics.lines.get(next)?;
+    Some(Duration::from_millis(u64::from(line.start_ms.saturating_sub(position_ms))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ytm_core::LyricLine;
+
+    fn synced() -> Lyrics {
+        let line = |ms, text: &str| LyricLine { start_ms: ms, text: text.into() };
+        Lyrics {
+            lines: vec![line(0, "one"), line(1000, "two"), line(2500, "three")],
+            synced: true,
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn wakes_only_at_the_next_synced_line_boundary() {
+        let lyrics = synced();
+        assert_eq!(next_line_delay(&lyrics, 0), Some(Duration::from_millis(1000)));
+        assert_eq!(next_line_delay(&lyrics, 999), Some(Duration::from_millis(1)));
+        assert_eq!(next_line_delay(&lyrics, 1000), Some(Duration::from_millis(1500)));
+        assert_eq!(next_line_delay(&lyrics, 2499), Some(Duration::from_millis(1)));
+        assert_eq!(next_line_delay(&lyrics, 2500), None, "last line needs no wake");
+        assert_eq!(next_line_delay(&lyrics, 60_000), None);
+
+        let mut plain = lyrics;
+        plain.synced = false;
+        assert_eq!(next_line_delay(&plain, 0), None, "plain lyrics never wake");
     }
 }

@@ -1,6 +1,6 @@
 use rune::tok::{Theme, type_};
 use rune::{Align, Color, Drag, El, Icon, KeyEvent, Tx, WheelEvent, col, el, icon, row, text};
-use rune_kit::{ControlSize, Kit, PaletteSeed, Placement, Popover, Slider};
+use rune_kit::{ControlSize, Kit, PaletteSeed, Slider};
 use ytm_core::{RepeatMode, format_duration};
 
 use super::{accent, icons, track};
@@ -11,21 +11,7 @@ const COVER: f32 = 52.0;
 const TIME_WIDTH: f32 = 52.0;
 
 pub(super) fn player_bar(s: &State, t: &Theme) -> El {
-    let mut layer = Vec::new();
-    let settings_button =
-        button("settings-button", "Playback settings", &icons::SETTINGS, 32.0, Color::TRANSPARENT, t.text)
-            .hover(t.hover)
-            .on_press(|s: &mut State| s.toggle_settings());
-    let gear = Popover::new("settings")
-        .trigger(settings_button)
-        .open(s.playback.settings_open)
-        .on_close(|s: &mut State| s.close_settings())
-        .title("Playback")
-        .placement(Placement::Top)
-        .gutter(10.0)
-        .child(crossfade_setting(s, t))
-        .build(&kit(t), &mut layer);
-    let bar = row()
+    row()
         .key("player")
         .w_full()
         .h(84.0)
@@ -37,41 +23,10 @@ pub(super) fn player_bar(s: &State, t: &Theme) -> El {
         .child(
             col().key("center").grow(1.0).shrink().gap(6.0).items_center().child(controls(s, t)).child(progress(s, t)),
         )
-        .child(volume(s, t, gear));
-    if layer.is_empty() { bar } else { el().key("player-shell").w_full().h(84.0).child(bar).children(layer) }
+        .child(volume(s, t))
 }
 
-fn crossfade_setting(s: &State, t: &Theme) -> El {
-    let seconds = s.playback.crossfade_seconds;
-    let value = if seconds <= 0.0 { "Off".to_owned() } else { format!("{seconds:.0} s") };
-    col()
-        .key("crossfade-setting")
-        .w_full()
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(text("Crossfade").font(type_::BODY).color(t.text))
-                .child(text(value).font(type_::LABEL).color(t.text_secondary)),
-        )
-        .child(
-            Slider::new("crossfade-slider", s.playback.crossfade_seconds)
-                .range(0.0..=ytm_core::MAX_CROSSFADE_SECONDS)
-                .step(1.0)
-                .keyboard_step(1.0)
-                .label("Crossfade seconds")
-                .hide_label()
-                .value_text(if seconds <= 0.0 { "Off".to_owned() } else { format!("{seconds:.0} seconds") })
-                .control_size(ControlSize::Small)
-                .width(200.0)
-                .on_change(|s: &mut State, v: f32, done: bool| s.crossfade_slider(v, done))
-                .build(&kit(t)),
-        )
-}
-
-fn volume(s: &State, t: &Theme, gear: El) -> El {
+fn volume(s: &State, t: &Theme) -> El {
     let muted = s.playback.is_muted();
     let (glyph, label) = match (muted, s.playback.volume < 50.0) {
         (true, _) => (&icons::VOLUME_MUTED, "Unmute"),
@@ -84,7 +39,6 @@ fn volume(s: &State, t: &Theme, gear: El) -> El {
         .gap(8.0)
         .items_center()
         .justify_end()
-        .child(gear)
         .child(
             button("mute", label, glyph, 32.0, Color::TRANSPARENT, t.text)
                 .hover(t.hover)

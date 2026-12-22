@@ -117,19 +117,23 @@ impl LyricsService {
             },
             "browseId": lyrics_id,
         });
-        let request = self
-            .http
-            .post(TIMED_URL)
-            .header(
-                "User-Agent",
-                format!("com.google.android.apps.youtube.music/{ANDROID_MUSIC_VERSION} (Linux; U; Android 13) gzip"),
-            )
-            .json(&body)
-            .send();
-        let response = tokio::time::timeout(TIMED_TIMEOUT, request)
-            .await
-            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed lyrics request")))??;
-        let raw = response.text().await?;
+        let raw = tokio::time::timeout(TIMED_TIMEOUT, async {
+            let response = self
+                .http
+                .post(TIMED_URL)
+                .header(
+                    "User-Agent",
+                    format!(
+                        "com.google.android.apps.youtube.music/{ANDROID_MUSIC_VERSION} (Linux; U; Android 13) gzip"
+                    ),
+                )
+                .json(&body)
+                .send()
+                .await?;
+            response.text().await
+        })
+        .await
+        .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed lyrics request")))??;
         let value: Value = serde_json::from_str(&raw)
             .map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))?;
         Ok(parse_timed_response(&value))
@@ -147,7 +151,7 @@ impl LyricsService {
 
     fn write_cache(&self, video_id: &str, lyrics: Option<&Lyrics>) {
         let result = (|| -> Result<()> {
-            fs::create_dir_all(&self.cache_dir)?;
+            paths::ensure_private_dir(&self.cache_dir)?;
             let raw = serde_json::to_string(&cached_to_value(lyrics))
                 .map_err(|err| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, err)))?;
             paths::write_private(&self.cache_file(video_id), &raw)

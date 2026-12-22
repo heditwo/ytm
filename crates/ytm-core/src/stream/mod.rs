@@ -12,22 +12,33 @@ mod proxy;
 mod source;
 mod ytdlp;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ::rustypipe::client::{ClientType, RustyPipe};
 use tokio::runtime::Handle;
 
 use crate::Result;
+use crate::downloads::Pins;
 use crate::history::{self, Tracking};
 use crate::library::Library;
-use crate::settings::Settings;
+use crate::settings::{AudioQuality, Settings};
 use challenge::Challenges;
 use disk_cache::DiskCache;
 use proxy::Proxy;
 use source::SourceRegistry;
+pub(crate) use source::{LruMap, TrackSource, adhoc_source, open_chunk};
+
+/// How many resolved stream URLs stay in memory.
+const MEMORY_URLS: usize = 128;
+/// How many tracks keep their playback tracking data.
+const TRACKING_ENTRIES: usize = 128;
+/// How many tracks may have an unfinished play report.
+const ACTIVE_PLAYS: usize = 64;
+/// Play reports older than this are dropped even if their stop was never reported.
+const ACTIVE_PLAY_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct Stream {
@@ -37,6 +48,18 @@ pub struct Stream {
     /// YouTube's loudness normalization, as mpv `volume-gain` in dB.
     pub gain_db: f64,
     expires: Instant,
+}
+
+impl Stream {
+    /// A local audio file that never expires, such as a cached or pinned download.
+    pub(crate) fn local(path: String, gain_db: f64) -> Self {
+        Self {
+            url: path,
+            user_agent: None,
+            gain_db,
+            expires: Instant::now() + std::time::Duration::from_secs(365 * 24 * 60 * 60),
+        }
+    }
 }
 
 /// Where a resolved stream came from.
@@ -66,15 +89,18 @@ pub struct Streams {
     challenges: Challenges,
     /// Present while signed in; yt-dlp reads it for the session.
     session_cookies: PathBuf,
-    cache: Mutex<HashMap<String, Stream>>,
+    cache: Mutex<LruMap<String, Stream>>,
     /// Stats URLs from the signed-in player response, by track.
-    tracking: Mutex<HashMap<String, Tracking>>,
+    tracking: Mutex<LruMap<String, Tracking>>,
     /// The play token and start time of each track's current play, so its playback and watchtime
     /// pings match.
-    active_plays: Mutex<HashMap<String, ActivePlay>>,
+    active_plays: Mutex<LruMap<String, ActivePlay>>,
     disk: Arc<DiskCache>,
+    /// Pinned offline downloads, served before the evictable audio cache and the network.
+    pins: Pins,
     sources: Arc<SourceRegistry>,
     proxy: Proxy,
+    audio_quality: AtomicU8,
 }
 
 impl Streams {
@@ -88,11 +114,12 @@ impl Streams {
         challenge_cache: PathBuf,
         stream_cache: PathBuf,
         audio_cache: PathBuf,
+        downloads_dir: PathBuf,
     ) -> Self {
         let challenges = Challenges::new(rt.clone(), http.clone(), challenge_cache);
         let disk = Arc::new(DiskCache::new(rt.clone(), http.clone(), stream_cache, audio_cache));
-        let sources = Arc::new(SourceRegistry::new(rt.clone(), http.clone()));
-        let proxy = Proxy::new(http.clone(), Arc::clone(&sources), Arc::clone(&disk));
+        let server_sources = Arc::new(SourceRegistry::new(rt.clone(), http.clone()));
+        let proxy = Proxy::new(http.clone(), Arc::clone(&server_sources), Arc::clone(&disk));
         Self {
             rt,
             rp,
@@ -100,12 +127,50 @@ impl Streams {
             library,
             challenges,
             session_cookies,
-            cache: Mutex::default(),
-            tracking: Mutex::default(),
-            active_plays: Mutex::default(),
+            cache: Mutex::new(LruMap::new(MEMORY_URLS)),
+            tracking: Mutex::new(LruMap::new(TRACKING_ENTRIES)),
+            active_plays: Mutex::new(LruMap::new(ACTIVE_PLAYS)),
             disk,
-            sources,
+            pins: Pins::new(downloads_dir),
+            sources: server_sources,
             proxy,
+            audio_quality: AtomicU8::new(AudioQuality::Auto as u8),
+        }
+    }
+
+    /// Sets the audio stream quality preference used for new resolves.
+    pub fn set_audio_quality(&self, quality: AudioQuality) {
+        self.audio_quality.store(quality as u8, Ordering::Relaxed);
+    }
+
+    /// The audio stream quality preference used for new resolves.
+    pub fn audio_quality(&self) -> AudioQuality {
+        match self.audio_quality.load(Ordering::Relaxed) {
+            1 => AudioQuality::High,
+            2 => AudioQuality::Normal,
+            3 => AudioQuality::DataSaver,
+            _ => AudioQuality::Auto,
+        }
+    }
+
+    /// Changes the audio cache cap and evicts least recently used files above it.
+    pub fn set_audio_cache_limit(&self, bytes: u64) {
+        self.disk.set_audio_limit(bytes);
+    }
+
+    /// Bytes currently held in the downloaded audio cache.
+    pub fn audio_cache_bytes(&self) -> u64 {
+        self.disk.audio_usage()
+    }
+
+    /// Drops resolved URLs and downloaded audio. The signed-in session is never touched.
+    pub fn clear_caches(&self) {
+        self.cache.lock().unwrap().clear();
+        if let Err(err) = self.disk.clear_urls() {
+            eprintln!("ytm: could not clear persisted stream URLs: {err}");
+        }
+        if let Err(err) = self.disk.clear_audio() {
+            eprintln!("ytm: could not clear audio cache: {err}");
         }
     }
 
@@ -123,6 +188,9 @@ impl Streams {
 
     /// Like `resolve`, and reports which cache answered.
     pub fn resolve_with_source(&self, track_id: &str) -> Result<(Stream, StreamSource)> {
+        if let Some(stream) = self.pins.cached(track_id) {
+            return Ok((stream, StreamSource::DiskAudio));
+        }
         if let Some(stream) = self.disk.cached_audio(track_id) {
             return Ok((stream, StreamSource::DiskAudio));
         }
@@ -130,11 +198,12 @@ impl Streams {
             return Ok((self.proxied(track_id, &stream)?, StreamSource::Memory));
         }
         if let Some(stream) = self.disk.load_url(track_id) {
-            self.cache.lock().unwrap().insert(track_id.to_owned(), stream.clone());
+            self.remember(track_id, &stream);
             return Ok((self.proxied(track_id, &stream)?, StreamSource::DiskUrl));
         }
         let signed_in = self.session_cookies.is_file();
-        let resolved = innertube::resolve(&self.rt, &self.rp, &self.challenges, track_id, signed_in);
+        let resolved =
+            innertube::resolve(&self.rt, &self.rp, &self.challenges, track_id, signed_in, self.audio_quality());
         let stream = match resolved {
             Ok(resolved) => {
                 if let Some(tracking) = resolved.tracking {
@@ -151,7 +220,7 @@ impl Streams {
                 )?
             }
         };
-        self.cache.lock().unwrap().insert(track_id.to_owned(), stream.clone());
+        self.remember(track_id, &stream);
         if let Err(err) = self.disk.save_url(track_id, &stream) {
             eprintln!("ytm: could not persist stream URL for {track_id}: {err}");
         }
@@ -202,8 +271,13 @@ impl Streams {
         }
         let Some(tracking) = self.tracking_for(track_id) else { return };
         let cpn = history::new_cpn();
-        let play = ActivePlay { cpn: cpn.clone(), started: Instant::now() };
-        self.active_plays.lock().unwrap().insert(track_id.to_owned(), play);
+        let now = Instant::now();
+        let play = ActivePlay { cpn: cpn.clone(), started: now };
+        {
+            let mut plays = self.active_plays.lock().unwrap();
+            plays.retain(|_, play| now.saturating_duration_since(play.started) < ACTIVE_PLAY_MAX_AGE);
+            plays.insert(track_id.to_owned(), play);
+        }
         let url = tracking.playback_ping_url(&cpn);
         if self.send_report(track_id, "playback", &url) {
             self.record_reported(track_id);
@@ -212,6 +286,7 @@ impl Streams {
 
     /// Report how much of a track was watched, when it ended or was skipped after a while.
     pub fn report_stopped(&self, track_id: &str, seconds_played: f64) {
+        let play = self.active_plays.lock().unwrap().remove(&track_id.to_owned());
         if !self.should_report() {
             return;
         }
@@ -219,7 +294,6 @@ impl Streams {
         if !tracking.should_send_watchtime(seconds_played) {
             return;
         }
-        let play = self.active_plays.lock().unwrap().remove(track_id);
         let cpn = play.as_ref().map_or_else(history::new_cpn, |play| play.cpn.clone());
         let real_time = play.map_or(seconds_played, |play| play.started.elapsed().as_secs_f64());
         let url = tracking.watchtime_ping_url(&cpn, seconds_played, real_time);
@@ -236,8 +310,11 @@ impl Streams {
     }
 
     fn tracking_for(&self, track_id: &str) -> Option<Tracking> {
-        if let Some(tracking) = self.tracking.lock().unwrap().get(track_id).cloned() {
-            return Some(tracking);
+        {
+            let mut tracking = self.tracking.lock().unwrap();
+            if let Some(tracking) = tracking.get(&track_id.to_owned()).cloned() {
+                return Some(tracking);
+            }
         }
         let fetched = innertube::fetch_tracking(&self.rt, &self.rp, &self.challenges, track_id)
             .map_err(|err| eprintln!("ytm: could not fetch tracking for {track_id}: {err}"))
@@ -284,11 +361,27 @@ impl Streams {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn disk_cache(&self) -> &Arc<DiskCache> {
+        &self.disk
+    }
+
+    fn remember(&self, track_id: &str, stream: &Stream) {
+        let now = Instant::now();
+        if stream.expires <= now {
+            return;
+        }
+        let mut cache = self.cache.lock().unwrap();
+        cache.retain(|_, cached| cached.expires > now);
+        cache.insert(track_id.to_owned(), stream.clone());
+    }
+
     fn memory_get(&self, track_id: &str) -> Option<Stream> {
         let mut cache = self.cache.lock().unwrap();
-        let live = cache.get(track_id).filter(|stream| stream.expires > Instant::now()).cloned();
+        let key = track_id.to_owned();
+        let live = cache.get(&key).filter(|stream| stream.expires > Instant::now()).cloned();
         if live.is_none() {
-            cache.remove(track_id);
+            cache.remove(&key);
         }
         live
     }

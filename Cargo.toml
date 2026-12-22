@@ -32,7 +32,7 @@ tungstenite = "0.30"
 url = "2"
 
 # Platform media controls, so media keys work while another app has focus.
-souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 windows = { version = "0.101", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 

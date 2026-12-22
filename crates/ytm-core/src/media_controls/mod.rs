@@ -22,9 +22,10 @@ mod platform;
 use std::sync::{Arc, Mutex};
 
 use crate::Result;
+use crate::settings::RepeatMode;
 
 /// What the user asked for through a media key or a system media widget.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MediaCommand {
     Play,
     Pause,
@@ -38,11 +39,21 @@ pub enum MediaCommand {
     SeekTo(f64),
     /// System volume, 0.0 to 1.0.
     SetVolume(f64),
+    /// Show the window and bring it to the front.
+    Raise,
+    /// Exit the app.
+    Quit,
+    /// Play the track with this YouTube video ID.
+    OpenTrack(String),
+    SetShuffle(bool),
+    SetRepeat(RepeatMode),
 }
 
 /// The track to show in system media widgets.
 #[derive(Debug, Clone, Copy)]
 pub struct NowPlaying<'a> {
+    /// The YouTube video ID.
+    pub id: &'a str,
     pub title: &'a str,
     pub artists: &'a str,
     pub album: Option<&'a str>,
@@ -97,5 +108,15 @@ impl MediaControls {
     /// Publishes the volume to MPRIS. Windows SMTC has no volume API, so it is a no-op there.
     pub fn set_volume(&self, volume: f64) -> Result<()> {
         self.inner.lock().unwrap().set_volume(volume)
+    }
+
+    /// Publishes whether shuffle is on.
+    pub fn set_shuffle(&self, shuffle: bool) -> Result<()> {
+        self.inner.lock().unwrap().set_shuffle(shuffle)
+    }
+
+    /// Publishes the repeat mode.
+    pub fn set_repeat(&self, repeat: RepeatMode) -> Result<()> {
+        self.inner.lock().unwrap().set_repeat(repeat)
     }
 }

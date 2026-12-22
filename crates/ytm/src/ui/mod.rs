@@ -4,16 +4,19 @@ mod artist;
 mod browse;
 mod card;
 mod collection;
+mod downloads;
 mod explore;
 mod header;
 mod home;
 mod icons;
+mod library_page;
 mod lyrics;
 mod menu;
 mod player_bar;
 mod queue;
 mod right_panel;
 mod search;
+mod settings_page;
 mod sidebar;
 mod track;
 
@@ -22,7 +25,7 @@ use rune::{Color, Cx, El, TextStyle, col, row};
 
 use crate::app::{Page, State};
 
-pub(crate) use header::SEARCH_KEY;
+pub(crate) use header::{HEIGHT as TITLEBAR_HEIGHT, SEARCH_KEY};
 
 /// Dark only for now: rows that `virtual_rows` builds lazily have no `Cx` to ask the system.
 const DARK: bool = true;
@@ -46,20 +49,26 @@ fn main(s: &State, t: &Theme) -> El {
         match &s.nav.page {
             Page::Explore => return explore::explore(s, t),
             Page::Genre { id, title } => return explore::genre(s, t, id, title),
+            Page::Library => return library_page::library_page(s, t),
+            Page::Settings => return settings_page::page(s, t),
             _ => {}
         }
     }
     browse::main(s, t)
 }
 
-pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme();
+    let focused = cx.window_focused();
+    let insets = cx.chrome_insets();
+    let titlebar_inset = cx.titlebar_inset();
+    cx.caption_color(if focused { t.text } else { t.text_secondary });
     let mut root = col()
         .key("root")
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(header::header(s, &t))
+        .child(header::header(s, &t, insets, titlebar_inset, focused))
         .child(
             row()
                 .key("body")

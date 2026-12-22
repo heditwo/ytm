@@ -86,9 +86,9 @@ impl State {
         let resolved_id = id.clone();
         spawn("ytm-prefetch", move || {
             let resolved = client.streams().resolve(&resolved_id).is_ok();
-            handle.update(move |s, tx| {
+            handle.update_if(move |s, _| {
                 s.prefetch.finish(&id, resolved);
-                tx.live_only();
+                false
             });
         });
     }

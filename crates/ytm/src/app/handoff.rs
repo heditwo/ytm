@@ -8,13 +8,14 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rune::{Tx, WakeKey};
 use ytm_core::{Client, Track};
 
 use super::{State, spawn};
 
 const IDLE_RECHECK_ACTIVE: Duration = Duration::from_secs(20);
 const IDLE_RECHECK_IDLE: Duration = Duration::from_secs(120);
-const TIMER_TICK: Duration = Duration::from_secs(20);
+const HANDOFF_WAKE: WakeKey = WakeKey::new(0x68616E64);
 const MIN_CHECK_GAP: Duration = Duration::from_secs(3);
 const OWN_PLAY_WINDOW: Duration = Duration::from_secs(6 * 60 * 60);
 const HISTORY_LOOKBACK: usize = 10;
@@ -26,6 +27,23 @@ pub(crate) struct Handoff {
     window_focused: bool,
     request_in_flight: bool,
     last_check: Option<Instant>,
+}
+
+impl Handoff {
+    /// Clears pending handoff state when the account signs out.
+    pub(crate) fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Clears the in-flight flag for a completion that belongs to the current account generation.
+    /// Stale completions return false and leave newer request state untouched.
+    fn finish_result(&mut self, request_generation: u64, account_generation: u64, signed_in: bool) -> bool {
+        if !signed_in || request_generation != account_generation {
+            return false;
+        }
+        self.request_in_flight = false;
+        true
+    }
 }
 
 struct Checked {
@@ -93,23 +111,18 @@ pub(crate) fn should_pick_up(
 }
 
 impl State {
-    /// Starts the idle recheck thread. Focus gains check sooner through `on_window_focus_gained`.
-    pub(crate) fn start_handoff_timer(&self) {
-        let handle = self.handle.clone();
-        let _ = std::thread::Builder::new().name("ytm-handoff-timer".into()).spawn(move || {
-            loop {
-                std::thread::sleep(TIMER_TICK);
-                let handle = handle.clone();
-                let visible = handle.is_visible();
-                handle.update(move |s, tx| {
-                    let interval = idle_poll_interval(s.handoff.window_focused, visible);
-                    if idle_poll_due(s.handoff.last_check, Instant::now(), interval) && s.wants_handoff() {
-                        s.request_handoff();
-                    }
-                    tx.live_only();
-                });
-            }
-        });
+    /// Arms the next idle recheck with Rune's keyed timer wake, only while handoff can poll.
+    /// Called from `poll` and after a check finishes, so idle windows get no timer updates.
+    pub(crate) fn schedule_handoff(&mut self, tx: &mut Tx) {
+        if self.wants_handoff() {
+            self.request_handoff();
+            tx.cancel_wake(HANDOFF_WAKE);
+            return;
+        }
+        match self.handoff_delay() {
+            Some(delay) => tx.wake_after_key(HANDOFF_WAKE, delay),
+            None => tx.cancel_wake(HANDOFF_WAKE),
+        }
     }
 
     /// Called when the window regains focus.
@@ -135,39 +148,64 @@ impl State {
         }
     }
 
-    fn wants_handoff(&self) -> bool {
+    fn handoff_eligible(&self) -> bool {
         let Some(client) = self.client() else { return false };
         let playback = &self.playback;
         let playing = playback.current.is_some() && !playback.paused;
-        if !can_poll_handoff(
+        can_poll_handoff(
             client.is_signed_in(),
             self.handoff.user_picked,
             self.handoff.request_in_flight,
             playing,
             playback.buffering,
-        ) {
-            return false;
+        )
+    }
+
+    fn wants_handoff(&self) -> bool {
+        self.handoff_eligible() && self.handoff.last_check.is_none_or(|at| at.elapsed() >= MIN_CHECK_GAP)
+    }
+
+    fn handoff_delay(&self) -> Option<Duration> {
+        if !self.handoff_eligible() {
+            return None;
         }
-        if self.handoff.last_check.is_some_and(|at| at.elapsed() < MIN_CHECK_GAP) {
-            return false;
+        let interval = idle_poll_interval(self.handoff.window_focused, self.handle.is_visible());
+        let now = Instant::now();
+        if idle_poll_due(self.handoff.last_check, now, interval) {
+            return Some(Duration::ZERO);
         }
-        true
+        Some(
+            self.handoff
+                .last_check
+                .map_or(Duration::ZERO, |at| interval.saturating_sub(now.saturating_duration_since(at))),
+        )
     }
 
     fn request_handoff(&mut self) {
         let Some(client) = self.client() else { return };
         self.handoff.request_in_flight = true;
         self.handoff.last_check = Some(Instant::now());
+        let generation = self.account.generation;
         let handle = self.handle.clone();
         spawn("ytm-handoff", move || {
             let checked = fetch_last_played(&client);
-            handle.update(move |s, _| s.finish_handoff(checked));
+            handle.update_if(move |s, tx| {
+                let changed = s.finish_handoff(generation, checked);
+                s.schedule_handoff(tx);
+                changed
+            });
         });
     }
 
-    fn finish_handoff(&mut self, checked: Option<Checked>) {
-        self.handoff.request_in_flight = false;
-        let Some(Checked { remote: Some(remote), local_newest }) = checked else { return };
+    fn finish_handoff(&mut self, generation: u64, checked: Option<Checked>) -> bool {
+        if !self.handoff.finish_result(generation, self.account.generation, self.account.signed_in) {
+            return false;
+        }
+        let Some(client) = self.client() else { return false };
+        if !client.is_signed_in() {
+            return false;
+        }
+        let Some(Checked { remote: Some(remote), local_newest }) = checked else { return false };
         let playing = self.playback.current.is_some() && !self.playback.paused;
         let pick = should_pick_up(
             &remote,
@@ -180,6 +218,9 @@ impl State {
         );
         if pick {
             self.apply_handoff(remote);
+            true
+        } else {
+            false
         }
     }
 
@@ -188,13 +229,21 @@ impl State {
         self.fetch_artwork(track.cover.iter().cloned().collect());
         self.publish_now_playing();
         self.publish_playback();
+        self.publish_discord();
         let Some(client) = self.client() else { return };
+        let generation = self.account.generation;
         let handle = self.handle.clone();
         spawn("ytm-radio", move || {
             let Ok(radio) = client.catalog().radio(&track.id) else { return };
-            handle.update(move |s, _| {
+            handle.update_if(move |s, _| {
+                if s.account.generation != generation || !s.account.signed_in {
+                    return false;
+                }
                 if s.playback.pending && s.playback.queue.first().is_some_and(|t| t.id == track.id) {
                     s.playback.queue.extend(radio.into_iter().filter(|t| t.id != track.id));
+                    true
+                } else {
+                    false
                 }
             });
         });
@@ -292,6 +341,24 @@ mod tests {
         assert!(pick_remote(&history, &own("desktop", now - 60), now).is_none());
         assert!(pick_remote(&history, &own("desktop", own_play_cutoff(now)), now).is_none());
         assert!(pick_remote(&[], &HashMap::new(), now).is_none());
+    }
+
+    #[test]
+    fn stale_handoff_results_are_ignored_after_sign_out_or_account_change() {
+        let mut handoff = Handoff { request_in_flight: true, ..Handoff::default() };
+        assert!(!handoff.finish_result(0, 1, false), "signed out");
+        assert!(handoff.request_in_flight, "stale completion does not clear a newer request flag");
+        assert!(!handoff.finish_result(0, 1, true), "old account generation");
+        assert!(handoff.request_in_flight);
+        assert!(handoff.finish_result(1, 1, true));
+        assert!(!handoff.request_in_flight);
+
+        handoff.request_in_flight = true;
+        handoff.user_picked = true;
+        handoff.cancel();
+        assert!(!handoff.request_in_flight, "sign-out cancels pending handoff work");
+        assert!(!handoff.user_picked);
+        assert!(!handoff.finish_result(1, 1, false), "a result arriving after sign-out is ignored");
     }
 
     #[test]

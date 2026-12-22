@@ -14,6 +14,78 @@ const MAX_VOLUME: f32 = 100.0;
 /// Crossfade length in seconds, 0 to 12.
 pub const MAX_CROSSFADE_SECONDS: f32 = 12.0;
 
+/// One gibibyte in bytes.
+pub const GIB: u64 = 1024 * 1024 * 1024;
+/// Smallest audio cache cap accepted from a settings file.
+pub(crate) const MIN_AUDIO_CACHE_LIMIT: u64 = 64 * 1024 * 1024;
+/// Largest audio cache cap accepted from a settings file.
+pub(crate) const MAX_AUDIO_CACHE_LIMIT: u64 = 64 * GIB;
+/// Audio cache cap used when none is saved.
+pub const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2 * GIB;
+/// Cache limits the Settings page offers, in bytes.
+pub const AUDIO_CACHE_CAPS: [u64; 4] = [GIB, 2 * GIB, 5 * GIB, 10 * GIB];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioQuality {
+    #[default]
+    Auto,
+    High,
+    Normal,
+    DataSaver,
+}
+
+impl AudioQuality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::DataSaver => "data_saver",
+        }
+    }
+
+    pub fn from_name(value: &str) -> Self {
+        match value {
+            "high" => Self::High,
+            "normal" => Self::Normal,
+            "data_saver" => Self::DataSaver,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Label for the Settings page selector, in AUDIO_QUALITY_ORDER order.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::High => "High",
+            Self::Normal => "Normal",
+            Self::DataSaver => "Data saver",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Auto => 0,
+            Self::High => 1,
+            Self::Normal => 2,
+            Self::DataSaver => 3,
+        }
+    }
+
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::High,
+            2 => Self::Normal,
+            3 => Self::DataSaver,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// The order the Settings page shows the quality choices in.
+pub const AUDIO_QUALITY_ORDER: [AudioQuality; 4] =
+    [AudioQuality::Auto, AudioQuality::High, AudioQuality::Normal, AudioQuality::DataSaver];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RepeatMode {
     #[default]
@@ -59,6 +131,14 @@ pub struct Settings {
     pub repeat: RepeatMode,
     /// Seconds; 0 turns crossfade off.
     pub crossfade_seconds: f32,
+    /// Show what is playing on the user's Discord profile.
+    pub discord_presence: bool,
+    /// Preferred audio stream bitrate.
+    pub audio_quality: AudioQuality,
+    /// Apply YouTube's loudness gain; false plays streams at their own level.
+    pub normalize_volume: bool,
+    /// Audio cache cap in bytes.
+    pub audio_cache_limit_bytes: u64,
 }
 
 impl Default for Settings {
@@ -70,6 +150,10 @@ impl Default for Settings {
             shuffle: false,
             repeat: RepeatMode::Off,
             crossfade_seconds: 0.0,
+            discord_presence: true,
+            audio_quality: AudioQuality::Auto,
+            normalize_volume: true,
+            audio_cache_limit_bytes: DEFAULT_AUDIO_CACHE_LIMIT,
         }
     }
 }
@@ -95,6 +179,15 @@ impl Settings {
         let shuffle = value.get("shuffle").and_then(Value::as_bool).unwrap_or(false);
         let repeat = value.get("repeat").and_then(Value::as_str).map(RepeatMode::from_name).unwrap_or_default();
         let crossfade = value.get("crossfade_seconds").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let discord_presence = value.get("discord_presence").and_then(Value::as_bool).unwrap_or(true);
+        let audio_quality =
+            value.get("audio_quality").and_then(Value::as_str).map(AudioQuality::from_name).unwrap_or_default();
+        let normalize_volume = value.get("normalize_volume").and_then(Value::as_bool).unwrap_or(true);
+        let audio_cache_limit_bytes = value
+            .get("audio_cache_limit_bytes")
+            .and_then(Value::as_u64)
+            .map(clamp_audio_cache_limit)
+            .unwrap_or(DEFAULT_AUDIO_CACHE_LIMIT);
         Self {
             volume: clamp_volume(volume),
             muted,
@@ -102,6 +195,10 @@ impl Settings {
             shuffle,
             repeat,
             crossfade_seconds: clamp_crossfade(crossfade),
+            discord_presence,
+            audio_quality,
+            normalize_volume,
+            audio_cache_limit_bytes,
         }
     }
 
@@ -113,14 +210,12 @@ impl Settings {
             "shuffle": self.shuffle,
             "repeat": self.repeat.as_str(),
             "crossfade_seconds": clamp_crossfade(self.crossfade_seconds),
+            "discord_presence": self.discord_presence,
+            "audio_quality": self.audio_quality.as_str(),
+            "normalize_volume": self.normalize_volume,
+            "audio_cache_limit_bytes": clamp_audio_cache_limit(self.audio_cache_limit_bytes),
         }))?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension("json.tmp");
-        fs::write(&temp, text)?;
-        fs::rename(&temp, path)?;
-        Ok(())
+        crate::paths::write_private(path, &text)
     }
 }
 
@@ -132,6 +227,11 @@ pub fn clamp_volume(percent: f32) -> f32 {
 /// Keeps crossfade seconds finite and within 0 to 12.
 pub fn clamp_crossfade(seconds: f32) -> f32 {
     if seconds.is_finite() { seconds.clamp(0.0, MAX_CROSSFADE_SECONDS) } else { 0.0 }
+}
+
+/// Keeps the audio cache cap within the supported range.
+pub fn clamp_audio_cache_limit(bytes: u64) -> u64 {
+    bytes.clamp(MIN_AUDIO_CACHE_LIMIT, MAX_AUDIO_CACHE_LIMIT)
 }
 
 #[cfg(test)]
@@ -154,6 +254,10 @@ mod tests {
             shuffle: true,
             repeat: RepeatMode::One,
             crossfade_seconds: 5.5,
+            discord_presence: false,
+            audio_quality: AudioQuality::DataSaver,
+            normalize_volume: false,
+            audio_cache_limit_bytes: 5 * GIB,
         };
         settings.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), settings);
@@ -180,6 +284,17 @@ mod tests {
     }
 
     #[test]
+    fn discord_presence_defaults_on_and_loads_from_existing_files() {
+        let path = temp_path("discord-presence");
+        assert!(Settings::load_from(&path).discord_presence);
+        fs::write(&path, r#"{"volume": 50.0, "muted": false}"#).unwrap();
+        assert!(Settings::load_from(&path).discord_presence);
+        fs::write(&path, r#"{"discord_presence": false}"#).unwrap();
+        assert!(!Settings::load_from(&path).discord_presence);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn load_clamps_volume_into_range() {
         let path = temp_path("clamp");
         fs::write(&path, r#"{"volume": 250.0, "muted": false}"#).unwrap();
@@ -187,6 +302,53 @@ mod tests {
         fs::write(&path, r#"{"volume": -3.0}"#).unwrap();
         assert_eq!(Settings::load_from(&path).volume, 0.0);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn new_settings_default_for_old_files_and_round_trip() {
+        let path = temp_path("old-file");
+        fs::write(&path, r#"{"volume": 42.0, "crossfade_seconds": 3.0}"#).unwrap();
+        let old = Settings::load_from(&path);
+        assert_eq!(old.audio_quality, AudioQuality::Auto);
+        assert!(old.normalize_volume);
+        assert_eq!(old.audio_cache_limit_bytes, DEFAULT_AUDIO_CACHE_LIMIT);
+        assert!(old.discord_presence);
+        assert_eq!(old.volume, 42.0);
+
+        let updated = Settings {
+            audio_quality: AudioQuality::High,
+            normalize_volume: false,
+            audio_cache_limit_bytes: 10 * GIB,
+            ..old
+        };
+        updated.save_to(&path).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.audio_quality, AudioQuality::High);
+        assert!(!loaded.normalize_volume);
+        assert_eq!(loaded.audio_cache_limit_bytes, 10 * GIB);
+
+        fs::write(&path, r#"{"audio_quality": "bogus", "audio_cache_limit_bytes": 1}"#).unwrap();
+        let clamped = Settings::load_from(&path);
+        assert_eq!(clamped.audio_quality, AudioQuality::Auto);
+        assert_eq!(clamped.audio_cache_limit_bytes, MIN_AUDIO_CACHE_LIMIT);
+
+        fs::write(&path, r#"{"audio_quality": "data_saver", "audio_cache_limit_bytes": 999999999999}"#).unwrap();
+        let high = Settings::load_from(&path);
+        assert_eq!(high.audio_quality, AudioQuality::DataSaver);
+        assert_eq!(high.audio_cache_limit_bytes, MAX_AUDIO_CACHE_LIMIT);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn audio_quality_names_and_indices_round_trip() {
+        for (index, quality) in AUDIO_QUALITY_ORDER.into_iter().enumerate() {
+            assert_eq!(quality.index(), index);
+            assert_eq!(AudioQuality::from_index(index), quality);
+            assert_eq!(AudioQuality::from_name(quality.as_str()), quality);
+        }
+        assert_eq!(AudioQuality::from_index(99), AudioQuality::Auto);
+        assert_eq!(AudioQuality::from_index(0).label(), "Auto");
+        assert_eq!(AudioQuality::DataSaver.label(), "Data saver");
     }
 
     #[test]

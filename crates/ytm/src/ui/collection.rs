@@ -31,12 +31,25 @@ fn header(s: &State, t: &Theme, collection: &Collection) -> El {
         .on_press(move |s: &mut State| s.play_collection(&play_id, 0));
     let shuffle = action_button(t, "collection-shuffle", "Shuffle", &icons::SHUFFLE, false)
         .on_press(move |s: &mut State| s.shuffle_collection(&shuffle_id));
-    let mut actions = col()
-        .key("collection-actions")
-        .gap(8.0)
-        .pt(4.0)
-        .items_start()
-        .child(row().key("collection-play-actions").gap(8.0).child(play).child(shuffle));
+    let mut play_actions = row().key("collection-play-actions").gap(8.0).items_center().child(play).child(shuffle);
+    if let Some((downloaded, total)) = s.downloads.collection_progress(&collection.id) {
+        if downloaded < total {
+            play_actions = play_actions
+                .child(text(format!("Downloading {downloaded}/{total}")).font(type_::LABEL).color(t.text_secondary));
+        }
+        let remove_collection = collection.clone();
+        play_actions = play_actions.child(
+            text_button(t, "collection-remove-download", "Remove download")
+                .on_press(move |s: &mut State| s.remove_collection_download(&remove_collection)),
+        );
+    } else {
+        let download_collection = collection.clone();
+        play_actions = play_actions.child(
+            action_button(t, "collection-download", "Download", &super::downloads::DOWNLOAD, false)
+                .on_press(move |s: &mut State| s.download_collection(download_collection.clone())),
+        );
+    }
+    let mut actions = col().key("collection-actions").gap(8.0).pt(4.0).items_start().child(play_actions);
     if collection.kind == CollectionKind::Playlist && s.collection_owned(&collection.id) {
         let rename_id = collection.id.clone();
         let rename_title = collection.title.clone();

@@ -5,6 +5,8 @@ pub(crate) struct Account {
     pub(crate) signed_in: bool,
     /// The sign-in window is open.
     pub(crate) signing_in: bool,
+    /// Bumped on sign-in and sign-out, so account work started earlier can tell it is stale.
+    pub(crate) generation: u64,
 }
 
 impl State {
@@ -23,6 +25,7 @@ impl State {
                 match signed_in {
                     Ok(()) => {
                         s.account.signed_in = true;
+                        s.account.generation = s.account.generation.wrapping_add(1);
                         s.show_library(LibraryTab::Liked);
                         s.refresh_saved_collections();
                         s.clear_liked_state();
@@ -39,11 +42,13 @@ impl State {
     pub(crate) fn sign_out(&mut self) {
         let Some(client) = self.client() else { return };
         self.account.signed_in = false;
-        self.handoff = Default::default();
+        self.account.generation = self.account.generation.wrapping_add(1);
+        self.handoff.cancel();
         self.browse.set_liked_cache(Vec::new());
         self.clear_liked_state();
         self.refresh_saved_collections();
-        if matches!(self.nav.page, Page::Liked | Page::Collection(_)) {
+        self.library_page.clear();
+        if matches!(self.nav.page, Page::Liked | Page::Library | Page::Collection(_)) {
             self.navigate(Page::Home);
         }
         let handle = self.handle.clone();

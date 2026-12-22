@@ -1,25 +1,108 @@
 use rune::tok::{Theme, type_};
-use rune::{Color, El, Key, el, icon, row, text, text_input};
+use rune::{ChromeInsets, Color, El, Key, TextStyle, el, icon, row, text, text_input};
 
 use super::{danger, icons};
-use crate::app::State;
+use crate::app::{Page, State};
 
 /// Element key of the search field, for keyboard focus.
 pub(crate) const SEARCH_KEY: &str = "search";
 
-pub(super) fn header(s: &State, t: &Theme) -> El {
-    row()
+/// Height of the app-drawn titlebar band, shared with `App::titlebar` so the window's own
+/// caption controls fill the same band.
+pub(crate) const HEIGHT: f32 = 52.0;
+
+const BRAND: TextStyle = TextStyle::new(15.5, 650.0);
+/// Aligns the brand with the sidebar's icon column (`sidebar` card margin plus its nav padding).
+const SIDE_PAD: f32 = 30.0;
+const CHROME_GAP: f32 = 12.0;
+const SEARCH_MAX: f32 = 500.0;
+
+pub(super) fn header(s: &State, t: &Theme, insets: ChromeInsets, titlebar_inset: f32, focused: bool) -> El {
+    let leading = insets.leading.max(titlebar_inset).max(0.0);
+    let trailing = insets.trailing.max(0.0);
+    let left = (leading + CHROME_GAP).max(SIDE_PAD);
+    let right = (trailing + CHROME_GAP).max(16.0);
+    let center = row()
+        .key("header-center")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .items_center()
+        .justify_center()
+        .child(search_box(s, t));
+    let bar = row()
         .key("header")
         .w_full()
-        .h(56.0)
-        .px(16.0)
+        .h(HEIGHT)
+        .pl(left)
+        .pr(right)
         .gap(12.0)
         .items_center()
+        .fill(t.bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+        .window_drag()
+        .child(brand(t, focused))
         .child(back_button(s, t))
-        .child(search_box(s, t))
-        .child(status(s, t))
-        .child(el().key("spacer").grow(1.0))
-        .child(account_button(s, t))
+        .child(center);
+    let mut trailing = row().key("header-trailing").gap(10.0).items_center().shrink();
+    if has_status(s) {
+        trailing = trailing.child(status(s, t));
+    }
+    if s.sleep.timer.is_active() {
+        trailing = trailing.child(sleep_status(s, t));
+    }
+    bar.child(trailing.child(settings_button(s, t)).child(account_button(s, t)))
+}
+
+fn has_status(s: &State) -> bool {
+    s.error.is_some() || !s.is_ready() || s.browse.searching || s.account.signing_in || s.offline
+}
+
+fn brand(t: &Theme, focused: bool) -> El {
+    let ink = if focused { t.text } else { t.text.mix(t.bg, 0.45) };
+    let logo = el()
+        .key("brand-logo")
+        .size(24.0, 24.0)
+        .radius(7.0)
+        .linear_gradient(
+            135f32.to_radians(),
+            [(0.0, Color::srgb(0xFF3D5E)), (0.55, Color::srgb(0xD0186E)), (1.0, Color::srgb(0x6A1BD6))],
+        )
+        .center()
+        .opacity(if focused { 1.0 } else { 0.72 })
+        .child(icon(&icons::PLAY, 22.0).color(Color::WHITE));
+    row()
+        .key("brand")
+        .gap(8.0)
+        .items_center()
+        .child(logo)
+        .child(text("YouTube Music").key("brand-wordmark").font(BRAND).color(ink).truncate())
+}
+
+fn sleep_status(s: &State, t: &Theme) -> El {
+    text(s.sleep.status.get().to_string())
+        .key("sleep-status")
+        .font(type_::LABEL)
+        .color(t.text_secondary)
+        .live_text(&s.sleep.status)
+}
+
+fn settings_button(s: &State, t: &Theme) -> El {
+    let active = !s.browse.has_query() && s.nav.page.same(&Page::Settings);
+    let ink = if active { t.text } else { t.text_secondary };
+    row()
+        .key("open-settings")
+        .role("button")
+        .label("Settings")
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .fill(if active { t.control_off } else { t.card })
+        .border(1.0, if active { t.control_off } else { t.card_border })
+        .hover(t.hover)
+        .on_press(|s: &mut State| s.navigate(Page::Settings))
+        .child(icon(&icons::SETTINGS, 17.0).color(ink))
 }
 
 fn back_button(s: &State, t: &Theme) -> El {
@@ -70,7 +153,9 @@ fn search_box(s: &State, t: &Theme) -> El {
     let search = row()
         .key("search-box")
         .grow(1.0)
-        .max_w(560.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(SEARCH_MAX)
         .h(36.0)
         .px(12.0)
         .gap(8.0)
@@ -78,6 +163,7 @@ fn search_box(s: &State, t: &Theme) -> El {
         .radius(18.0)
         .fill(t.card)
         .border(1.0, t.card_border)
+        .no_window_drag()
         .child(icon(&icons::SEARCH, 16.0).color(t.text_secondary))
         .child(field);
     if s.browse.has_query() {
@@ -107,7 +193,31 @@ fn status(s: &State, t: &Theme) -> El {
         (None, true, true, false) => ("Searching…", t.text_secondary),
         (None, true, false, false) => ("", t.text_secondary),
     };
-    text(label).key("status").font(type_::LABEL).color(color).shrink().truncate()
+    let mut content = row()
+        .key("header-status")
+        .gap(8.0)
+        .items_center()
+        .shrink()
+        .min_w(0.0)
+        .child(text(label).key("status").font(type_::LABEL).color(color).shrink().truncate());
+    if s.offline {
+        content = content.child(
+            row()
+                .key("offline-badge")
+                .role("status")
+                .label("Offline")
+                .h(22.0)
+                .px(8.0)
+                .gap(5.0)
+                .items_center()
+                .radius(11.0)
+                .fill(t.control_off)
+                .border(1.0, t.card_border)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(danger()))
+                .child(text("Offline").font(type_::LABEL).color(t.text)),
+        );
+    }
+    content
 }
 
 fn account_button(s: &State, t: &Theme) -> El {

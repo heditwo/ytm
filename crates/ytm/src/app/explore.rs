@@ -1,6 +1,6 @@
 //! The Explore page and genre pages: show cached data at once, refresh after an hour.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use super::{Page, State, spawn};
 
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 const TRACK_SHELF_LIMIT: usize = 8;
+const MAX_GENRE_PAGES: usize = 16;
 
 #[derive(Default)]
 struct ShelfView {
@@ -58,6 +59,7 @@ pub(crate) struct Explore {
     generation: u64,
     view: ShelfView,
     pub(crate) genre_pages: HashMap<String, GenreState>,
+    genre_order: VecDeque<String>,
 }
 
 impl Explore {
@@ -84,6 +86,36 @@ impl Explore {
         self.loading = false;
         self.view.clear();
         self.genre_pages.clear();
+        self.genre_order.clear();
+    }
+
+    fn touch_genre(&mut self, id: &str) {
+        if !self.genre_pages.contains_key(id) {
+            return;
+        }
+        self.genre_order.retain(|existing| existing != id);
+        self.genre_order.push_back(id.to_owned());
+    }
+
+    fn genre_slot(&mut self, id: &str) -> &mut GenreState {
+        if !self.genre_pages.contains_key(id) {
+            while self.genre_pages.len() >= MAX_GENRE_PAGES {
+                if self.genre_order.is_empty() {
+                    self.genre_order.extend(self.genre_pages.keys().cloned());
+                }
+                let victim = self
+                    .genre_order
+                    .iter()
+                    .position(|gid| self.genre_pages.get(gid).is_some_and(|entry| !entry.loading))
+                    .or_else(|| self.genre_order.iter().position(|gid| self.genre_pages.contains_key(gid)))
+                    .and_then(|index| self.genre_order.remove(index));
+                let Some(victim) = victim else { break };
+                self.genre_pages.remove(&victim);
+            }
+            self.genre_pages.insert(id.to_owned(), GenreState::default());
+        }
+        self.touch_genre(id);
+        self.genre_pages.get_mut(id).expect("genre entry was just inserted")
     }
 
     pub(crate) fn genre(&self, id: &str) -> Option<&GenreState> {
@@ -195,11 +227,16 @@ impl State {
     pub(crate) fn ensure_genre(&mut self, id: &str) {
         let Some(client) = self.client() else { return };
         let now = Instant::now();
-        let stale = self.explore.genre_pages.get(id).is_none_or(|entry| !entry.loading && entry.is_stale(now));
-        if !stale {
-            return;
+        if let Some(existing) = self.explore.genre_pages.get(id) {
+            if existing.loading {
+                return;
+            }
+            if !existing.is_stale(now) {
+                self.explore.touch_genre(id);
+                return;
+            }
         }
-        let entry = self.explore.genre_pages.entry(id.to_owned()).or_default();
+        let entry = self.explore.genre_slot(id);
         if entry.loading {
             return;
         }
@@ -315,5 +352,21 @@ impl State {
                 .unwrap_or_default();
             self.fetch_artwork(covers);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn genre_cache_keeps_only_sixteen_most_recent_pages() {
+        let mut explore = Explore::default();
+        for i in 0..50 {
+            explore.genre_slot(&format!("genre-{i}"));
+        }
+        assert_eq!(explore.genre_pages.len(), MAX_GENRE_PAGES);
+        assert!(!explore.genre_pages.contains_key("genre-0"));
+        assert!(explore.genre_pages.contains_key("genre-49"));
     }
 }

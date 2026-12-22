@@ -6,6 +6,9 @@ A native YouTube Music client for Linux and Windows, written in Rust. It does no
 - Sign in to see your liked songs. With YouTube Music Premium, you get the 256 kbps Opus stream.
 - Media keys work while another app has focus, through MPRIS on Linux and the System Media Transport Controls on Windows. ytm also shows in the desktop's now-playing widget.
 - A track starts in about 0.15 s. ytm asks YouTube's player API itself and solves its JavaScript challenges in-process. Tracks you played before start from a disk cache. Hovering a track prepares it before you click.
+- A Library page (playlists, albums, songs, artists, podcasts, uploads), offline downloads of tracks, playlists and albums, synced lyrics, Explore, artist pages, crossfade and a sleep timer.
+- Continues where you left off on another device: ytm loads the newest track from your YouTube Music history, paused.
+- Shows "Listening to YouTube Music" on Discord (turn it off in Settings).
 - The app shows the window at once and does network and disk work off the UI thread. At rest it draws nothing.
 
 ## Install
@@ -18,11 +21,13 @@ You need Rust 1.88 or later, `mpv` (for `libmpv.so`), and one of Deno, Node or Q
 cargo run --release
 ```
 
-To install it for your user, with an entry and icon in the app launcher, run `scripts/install-linux.sh`. It installs `ytm` in `~/.local/bin`.
+To install it for your user, with an entry and icon in the app launcher, run `scripts/install-linux.sh` (or `ytm install`). It installs `ytm` in `~/.local/bin`. `ytm uninstall` removes it; add `--purge` to also remove your data.
 
 ### Windows
 
 Get `ytm-windows-x86_64.zip` (see [Build for Windows](#build-for-windows)), extract it to a folder and start `ytm.exe`. You install nothing else: the zip holds `ytm.exe`, `libmpv-2.dll`, `yt-dlp.exe` and `qjs.exe`, and ytm uses them from its own folder.
+
+To add ytm to the Start menu and to Installed apps, run `ytm.exe install`. It copies ytm to `%LOCALAPPDATA%\Programs\ytm`. `ytm.exe uninstall` removes it; add `--purge` to also remove your data.
 
 Sign-in uses Microsoft Edge, which comes with Windows, or Chrome or Brave if one of them is installed.
 
@@ -101,7 +106,9 @@ To build natively on Windows with MSVC, put `mpv.lib` and `libmpv-2.dll` in a fo
 | `~/.local/share/ytm/sign-in-browser/` | `%LOCALAPPDATA%\ytm\sign-in-browser\` | The sign-in window's private browser profile |
 | `~/.cache/ytm/thumbs/` | `%LOCALAPPDATA%\ytm\cache\thumbs\` | Album art |
 | `~/.cache/ytm/streams/urls.json` | `%LOCALAPPDATA%\ytm\cache\streams\urls.json` | Resolved stream URLs, until they expire |
-| `~/.cache/ytm/audio/` | `%LOCALAPPDATA%\ytm\cache\audio\` | Tracks you played, up to 2 GiB |
+| `~/.cache/ytm/audio/` | `%LOCALAPPDATA%\ytm\cache\audio\` | Tracks you played, up to 2 GiB (set the limit in Settings) |
+| `~/.local/share/ytm/downloads/` | `%LOCALAPPDATA%\ytm\downloads\` | Downloaded tracks and their covers, never removed automatically |
+| `~/.local/share/ytm/settings.json` | `%LOCALAPPDATA%\ytm\settings.json` | Settings |
 
 ## License
 

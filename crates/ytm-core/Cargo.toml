@@ -22,7 +22,7 @@ tungstenite.workspace = true
 url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-souvlaki.workspace = true
+zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

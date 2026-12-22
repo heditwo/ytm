@@ -7,6 +7,8 @@ use crate::{Error, Result};
 
 /// yt-dlp does not report expiry; YouTube's URLs last about six hours.
 const ASSUMED_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// Longest yt-dlp may take before it is killed.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `session_cookies` makes yt-dlp use the user's account, so Premium gets format 774 (Opus,
 /// about 256 kbps). yt-dlp also writes the session back as YouTube rotates it.
@@ -25,7 +27,9 @@ pub(super) fn resolve(track_id: &str, session_cookies: Option<&Path>, js_runtime
     if let Some(cookies) = session_cookies {
         command.arg("--cookies").arg(cookies);
     }
-    let output = command.arg(format!("https://music.youtube.com/watch?v={track_id}")).output()?;
+    command.arg(format!("https://music.youtube.com/watch?v={track_id}"));
+    let output = process::output_with_timeout(&mut command, RESOLVE_TIMEOUT)
+        .map_err(|err| Error::YtDlp(format!("yt-dlp failed: {err}")))?;
     if !output.status.success() {
         return Err(Error::YtDlp(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
     }

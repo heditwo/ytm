@@ -1,19 +1,26 @@
 //! Fixed states for headless snapshots, so layout can be checked without a network:
 //! `cargo run -- --snap target/demo.png --scene demo`.
 
+use std::time::Duration;
+
 use rune::{Live, LiveText, TextEdit};
 use ytm_core::{
-    AlbumPage, ArtistLink, ArtistPage, ArtistSummary, Collection, CollectionKind, ExplorePage, Genre, LyricLine,
-    Lyrics, SearchResults, Shelf, ShelfItem, TopResult, Track,
+    ActiveDownload, ActiveDownloadState, AlbumPage, ArtistLink, ArtistPage, ArtistSummary, AudioQuality, Collection,
+    CollectionKind, DownloadedCollection, DownloadedTrack, DownloadsSnapshot, ExplorePage, GIB, Genre, LibraryData,
+    LyricLine, Lyrics, SearchResults, Shelf, ShelfItem, TopResult, Track,
 };
 
-use super::{Page, State};
+use super::{LibrarySection, Page, SleepMode, State};
 
 type Scene = (&'static str, fn(&mut State));
 
 pub(crate) const SCENES: &[Scene] = &[
     ("demo", demo),
+    ("settings", settings),
     ("library", library),
+    ("library-page", library_page),
+    ("library-page-songs", library_page_songs),
+    ("library-page-artists", library_page_artists),
     ("home", home),
     ("playlist", playlist),
     ("lyrics", lyrics),
@@ -21,6 +28,8 @@ pub(crate) const SCENES: &[Scene] = &[
     ("search", search),
     ("artist", artist),
     ("album", album),
+    ("downloads", downloads),
+    ("offline", offline),
 ];
 
 fn track(id: &str, title: &str, artists: &str, secs: u32) -> Track {
@@ -259,6 +268,20 @@ fn demo(s: &mut State) {
     seed_playback(s, daft_linked_tracks(), 1);
 }
 
+fn settings(s: &mut State) {
+    seed_saved(s);
+    seed_playback(s, daft_linked_tracks(), 1);
+    s.playback.crossfade_seconds = 4.0;
+    s.playback.normalize_volume = true;
+    s.settings_page.audio_quality = AudioQuality::High;
+    s.settings_page.report_history = true;
+    s.settings_page.cache_limit_bytes = 2 * GIB;
+    s.settings_page.cache_bytes = 812 * 1024 * 1024;
+    s.settings_page.cache_loaded = true;
+    s.set_scene_sleep(SleepMode::Minutes(30), Duration::from_secs(18 * 60 + 42));
+    s.navigate(Page::Settings);
+}
+
 fn search(s: &mut State) {
     seed_saved(s);
     s.set_scene_search(
@@ -462,4 +485,132 @@ fn explore(s: &mut State) {
     ];
     s.explore.set_scene(ExplorePage { shelves, genres });
     s.navigate(Page::Explore);
+}
+
+fn downloads(s: &mut State) {
+    seed_saved(s);
+    let tracks = daft_linked_tracks();
+    let downloaded_tracks = vec![
+        DownloadedTrack {
+            track: tracks[0].clone(),
+            size: 4_800_000,
+            collection_ids: vec!["MPREb_discovery".into()],
+            individual: false,
+        },
+        DownloadedTrack {
+            track: tracks[1].clone(),
+            size: 8_200_000,
+            collection_ids: vec!["MPREb_discovery".into()],
+            individual: false,
+        },
+        DownloadedTrack {
+            track: tracks[2].clone(),
+            size: 9_100_000,
+            collection_ids: vec!["MPREb_discovery".into()],
+            individual: false,
+        },
+        DownloadedTrack { track: tracks[3].clone(), size: 12_400_000, collection_ids: Vec::new(), individual: true },
+        DownloadedTrack { track: tracks[4].clone(), size: 7_300_000, collection_ids: Vec::new(), individual: true },
+    ];
+    let collections = vec![DownloadedCollection {
+        collection: collection("MPREb_discovery", CollectionKind::Album, "Discovery", "Daft Punk • 2001"),
+        track_ids: tracks.iter().take(5).map(|track| track.id.clone()).collect(),
+        downloaded: 3,
+    }];
+    let active = vec![
+        ActiveDownload {
+            track: tracks[5].clone(),
+            collection_ids: vec!["MPREb_discovery".into()],
+            bytes: 5_600_000,
+            total: Some(9_400_000),
+            state: ActiveDownloadState::Downloading,
+        },
+        ActiveDownload {
+            track: tracks[6].clone(),
+            collection_ids: vec!["MPREb_discovery".into()],
+            bytes: 0,
+            total: None,
+            state: ActiveDownloadState::Queued,
+        },
+    ];
+    let total_bytes = downloaded_tracks.iter().map(|entry| entry.size).sum();
+    s.downloads.set_scene(DownloadsSnapshot { tracks: downloaded_tracks, collections, active, total_bytes });
+    seed_playback(s, tracks, 0);
+    s.navigate(Page::Downloads);
+}
+
+fn offline(s: &mut State) {
+    home(s);
+    s.offline = true;
+}
+
+fn library_scene_data() -> LibraryData {
+    LibraryData {
+        playlists: vec![
+            collection("PL_late_night", CollectionKind::Playlist, "Late Night Drive", "12 songs"),
+            collection("LM", CollectionKind::Playlist, "Liked Music", "Auto playlist"),
+            collection("PL_focus", CollectionKind::Playlist, "Deep Focus", "48 songs"),
+            collection("PL_roadtrip", CollectionKind::Playlist, "Road Trip Classics", "36 songs"),
+            collection("PL_sunday", CollectionKind::Playlist, "Sunday Morning", "24 songs"),
+            collection("PL_workout", CollectionKind::Playlist, "Workout Mix", "19 songs"),
+            collection("PL_electro", CollectionKind::Playlist, "French Touch Essentials", "YouTube Music"),
+            collection("PL_robots", CollectionKind::Playlist, "Robots & Synths", "48 songs"),
+            collection("PL_sample", CollectionKind::Playlist, "Sample Platter", "15 songs"),
+            collection("PL_kpop", CollectionKind::Playlist, "K-pop Favorites", "12 songs"),
+        ],
+        albums: vec![
+            collection("MPREb_discovery", CollectionKind::Album, "Discovery", "Daft Punk • 2001"),
+            collection("MPREb_ram", CollectionKind::Album, "Random Access Memories", "Daft Punk • 2013"),
+            collection("MPREb_homework", CollectionKind::Album, "Homework", "Daft Punk • 1997"),
+            collection("MPREb_cross", CollectionKind::Album, "Cross", "Justice • 2007"),
+            collection("MPREb_bloom", CollectionKind::Album, "Bloom", "Beach House • 2012"),
+        ],
+        songs: quick_picks(),
+        artists: vec![
+            ArtistSummary {
+                id: "UC_daft".into(),
+                name: "Daft Punk".into(),
+                cover: None,
+                subscribers: Some(12_400_000),
+            },
+            ArtistSummary {
+                id: "UC_justice".into(),
+                name: "Justice".into(),
+                cover: None,
+                subscribers: Some(2_800_000),
+            },
+            ArtistSummary { id: "UC_m83".into(), name: "M83".into(), cover: None, subscribers: Some(1_700_000) },
+            ArtistSummary { id: "UC_mgmt".into(), name: "MGMT".into(), cover: None, subscribers: Some(4_100_000) },
+            ArtistSummary {
+                id: "UC_lcd".into(),
+                name: "LCD Soundsystem".into(),
+                cover: None,
+                subscribers: Some(1_900_000),
+            },
+            ArtistSummary { id: "UC_glass".into(), name: "Glass Beach".into(), cover: None, subscribers: Some(49_700) },
+        ],
+        podcasts: vec![
+            collection("PL_pod_1", CollectionKind::Playlist, "The Music Show", "Podcast • Channel"),
+            collection("PL_pod_2", CollectionKind::Playlist, "Studio Stories", "Podcast • Channel"),
+        ],
+        upload_tracks: Vec::new(),
+        upload_albums: Vec::new(),
+    }
+}
+
+fn library_page(s: &mut State) {
+    seed_saved(s);
+    seed_playback(s, daft_linked_tracks(), 1);
+    s.set_scene_library(library_scene_data());
+    s.navigate(Page::Library);
+}
+
+fn library_page_songs(s: &mut State) {
+    library_page(s);
+    s.library_page.section = LibrarySection::Songs;
+}
+
+fn library_page_artists(s: &mut State) {
+    library_page(s);
+    s.library_page.section = LibrarySection::Artists;
 }
