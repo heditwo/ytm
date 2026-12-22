@@ -1,0 +1,91 @@
+name: Release
+
+# A tag such as v0.2.0 builds both platforms and publishes a GitHub release.
+# A manual run builds the same files and keeps them as workflow artifacts only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libmpv and OpenSSL headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv-dev libssl-dev pkg-config
+      - name: Build
+        run: cargo build --release --locked -p ytm
+      - name: Package
+        run: |
+          stage=ytm-linux-x86_64
+          mkdir "$stage"
+          cp target/release/ytm README.md LICENSE "$stage/"
+          tar -czf "$stage.tar.gz" "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ytm-linux-x86_64
+          path: ytm-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    # Cross-compiled with cargo-xwin, the same way scripts/package-windows.sh builds it locally.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
+      - name: Install LLVM, bsdtar and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm libarchive-tools zip
+          llvm-config --bindir >> "$GITHUB_PATH"
+      - name: Cache the Windows SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: cargo-xwin-${{ runner.os }}
+      - name: Build and package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/package-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ytm-windows-x86_64
+          path: dist/ytm-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            ytm-linux-x86_64.tar.gz ytm-windows-x86_64.zip

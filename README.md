@@ -21,11 +21,13 @@ You need Rust 1.88 or later, `mpv` (for `libmpv.so`), and one of Deno, Node or Q
 cargo run --release
 ```
 
+The [latest release](https://github.com/heditwo/ytm/releases/latest) also has `ytm-linux-x86_64.tar.gz`, a binary built on Ubuntu 24.04. It needs `mpv` and OpenSSL 3 installed; run `./ytm install` from the extracted folder to add it to the app launcher.
+
 To install it for your user, with an entry and icon in the app launcher, run `scripts/install-linux.sh` (or `ytm install`). It installs `ytm` in `~/.local/bin`. `ytm uninstall` removes it; add `--purge` to also remove your data.
 
 ### Windows
 
-Get `ytm-windows-x86_64.zip` (see [Build for Windows](#build-for-windows)), extract it to a folder and start `ytm.exe`. You install nothing else: the zip holds `ytm.exe`, `libmpv-2.dll`, `yt-dlp.exe` and `qjs.exe`, and ytm uses them from its own folder.
+Get `ytm-windows-x86_64.zip` from the [latest release](https://github.com/heditwo/ytm/releases/latest) (or see [Build for Windows](#build-for-windows)), extract it to a folder and start `ytm.exe`. You install nothing else: the zip holds `ytm.exe`, `libmpv-2.dll`, `yt-dlp.exe` and `qjs.exe`, and ytm uses them from its own folder.
 
 To add ytm to the Start menu and to Installed apps, run `ytm.exe install`. It copies ytm to `%LOCALAPPDATA%\Programs\ytm`. `ytm.exe uninstall` removes it; add `--purge` to also remove your data.
 
@@ -95,6 +97,10 @@ scripts/package-windows.sh   # writes dist/ytm-windows-x86_64.zip
 The script also needs `gh`, `bsdtar`, `llvm-readobj`, `llvm-dlltool` and `zip`. It downloads libmpv from [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild), yt-dlp from [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp), and QuickJS from [quickjs-ng/quickjs](https://github.com/quickjs-ng/quickjs).
 
 To build natively on Windows with MSVC, put `mpv.lib` and `libmpv-2.dll` in a folder, set `MPV_LIB_DIR` to it, and run `cargo build --release`. Then copy `libmpv-2.dll` next to `ytm.exe`.
+
+## Releases
+
+Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It builds the Linux and Windows packages and publishes them as a GitHub release. Start the workflow by hand from the Actions tab to build the packages without a release.
 
 ## Files
 
