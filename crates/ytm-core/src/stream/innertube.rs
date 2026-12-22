@@ -15,6 +15,7 @@ use url::Url;
 
 use super::Stream;
 use super::challenge::{Challenges, Player};
+use crate::history::Tracking;
 use crate::{Error, Result};
 
 /// Refresh URLs this long before YouTube says they expire.
@@ -30,25 +31,31 @@ const PROBE_RANGE: &str = "bytes=1048576-1114111";
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
+pub(super) struct Resolved {
+    pub(super) stream: Stream,
+    pub(super) tracking: Option<Tracking>,
+}
+
 pub(super) fn resolve(
     rt: &Handle,
     rp: &RustyPipe,
     challenges: &Challenges,
     track_id: &str,
     signed_in: bool,
-) -> Result<Stream> {
+) -> Result<Resolved> {
     let player = challenges.player()?;
     let body = player_body(track_id, player.sts);
-    let (response, url, user_agent) = if signed_in {
+    let (response, url, user_agent, tracking) = if signed_in {
         let query = rp.query().authenticated();
         let raw = rt.block_on(query.raw(ClientType::DesktopMusic, "player", &body))?;
         let response = parse_response(track_id, &raw)?;
         let url = playable_url(&player, challenges, track_id, &response)?;
         let user_agent = query.user_agent(ClientType::DesktopMusic).into_owned();
-        (response, url, user_agent)
+        let tracking = Tracking::from_player_response(&response);
+        (response, url, user_agent, tracking)
     } else {
         let (response, url) = signed_out(rt, rp, challenges, &player, track_id, &body)?;
-        (response, url, VISIONOS_UA.to_owned())
+        (response, url, VISIONOS_UA.to_owned(), None)
     };
 
     let lifetime = response["streamingData"]["expiresInSeconds"]
@@ -56,13 +63,31 @@ pub(super) fn resolve(
         .and_then(|s| s.parse().ok())
         .map_or(Duration::from_secs(6 * 60 * 60), Duration::from_secs);
     let loudness = response["playerConfig"]["audioConfig"]["loudnessDb"].as_f64().unwrap_or(0.0);
-    Ok(Stream {
-        url: url.into(),
-        user_agent: Some(user_agent),
-        // Turn loud tracks down, as YouTube does; never boost quiet ones.
-        gain_db: -loudness.max(0.0),
-        expires: Instant::now() + lifetime.saturating_sub(EXPIRY_MARGIN),
+    Ok(Resolved {
+        stream: Stream {
+            url: url.into(),
+            user_agent: Some(user_agent),
+            // Turn loud tracks down, as YouTube does; never boost quiet ones.
+            gain_db: -loudness.max(0.0),
+            expires: Instant::now() + lifetime.saturating_sub(EXPIRY_MARGIN),
+        },
+        tracking,
     })
+}
+
+/// Fetches a signed-in player response only for its playback tracking URLs, for tracks that were
+/// served from the disk cache without a fresh player request.
+pub(super) fn fetch_tracking(
+    rt: &Handle,
+    rp: &RustyPipe,
+    challenges: &Challenges,
+    track_id: &str,
+) -> Result<Option<Tracking>> {
+    let player = challenges.player()?;
+    let body = player_body(track_id, player.sts);
+    let raw = rt.block_on(rp.query().authenticated().raw(ClientType::DesktopMusic, "player", &body))?;
+    let response = parse_response(track_id, &raw)?;
+    Ok(Tracking::from_player_response(&response))
 }
 
 fn player_body(track_id: &str, sts: u32) -> Value {
@@ -259,7 +284,7 @@ mod tests {
         std::fs::create_dir_all(&storage).unwrap();
         let rp = RustyPipe::builder().storage_dir(&storage).no_botguard().build().unwrap();
         let challenges = Challenges::new(rt.handle().clone(), reqwest::Client::new(), cache);
-        let stream = resolve(&rt.handle().clone(), &rp, &challenges, "fa5IWHDbftI", false).unwrap();
+        let stream = resolve(&rt.handle().clone(), &rp, &challenges, "fa5IWHDbftI", false).unwrap().stream;
         assert!(stream.url.contains("itag=251"));
         let status = rt.block_on(async {
             HTTP.get(&stream.url)

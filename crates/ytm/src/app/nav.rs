@@ -7,16 +7,25 @@ const MAX_BACK: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
+    Explore,
+    Genre { id: String, title: String },
     Recent,
     Liked,
     Collection(Collection),
+    Artist(String),
+    Album(String),
 }
 
 impl Page {
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Home, Self::Home) | (Self::Recent, Self::Recent) | (Self::Liked, Self::Liked) => true,
+            (Self::Home, Self::Home)
+            | (Self::Explore, Self::Explore)
+            | (Self::Recent, Self::Recent)
+            | (Self::Liked, Self::Liked) => true,
+            (Self::Genre { id: a, .. }, Self::Genre { id: b, .. }) => a == b,
             (Self::Collection(a), Self::Collection(b)) => a.id == b.id,
+            (Self::Artist(a), Self::Artist(b)) | (Self::Album(a), Self::Album(b)) => a == b,
             _ => false,
         }
     }
@@ -66,14 +75,21 @@ impl State {
                 self.ensure_home();
                 self.ensure_saved();
             }
+            Page::Explore => self.ensure_explore(),
+            Page::Genre { id, .. } => self.ensure_genre(&id),
             Page::Recent => self.ensure_library(LibraryTab::Recent),
             Page::Liked => self.ensure_library(LibraryTab::Liked),
             Page::Collection(collection) => self.ensure_collection(&collection),
+            Page::Artist(id) => self.ensure_artist(&id),
+            Page::Album(id) => self.ensure_album(&id),
         }
     }
 
     pub(crate) fn navigate(&mut self, page: Page) {
-        self.browse.clear_query();
+        if self.browse.has_query() {
+            self.browse.clear_query();
+            self.reset_search();
+        }
         self.nav.navigate(page);
         let tab = match self.nav.page {
             Page::Recent => Some(LibraryTab::Recent),
@@ -113,6 +129,7 @@ impl State {
             return;
         }
         self.browse.clear_query();
+        self.reset_search();
         self.enter_current_page();
     }
 }

@@ -1,14 +1,13 @@
 use rune::tok::{Theme, type_};
 use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 
-use super::{PAGE_TITLE, collection, home, theme, track};
+use super::{PAGE_TITLE, artist, collection, home, search, theme, track};
 use crate::app::{Page, State, TrackList};
 
 /// The main area: search results while there is a query, otherwise the current page.
 pub(super) fn main(s: &State, t: &Theme) -> El {
     let content = if s.browse.has_query() {
-        let hint = if s.browse.searching { "Searching…" } else { "No songs found" };
-        track_page(s, t, s.browse.title.as_str(), hint)
+        search::page(s, t)
     } else {
         match &s.nav.page {
             Page::Home => home::home(s, t),
@@ -25,6 +24,9 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
                 track_page(s, t, "Liked songs", hint)
             }
             Page::Collection(collection) => collection::collection(s, t, collection),
+            Page::Artist(id) => artist::artist_page(s, t, id),
+            Page::Album(id) => artist::album_page(s, t, id),
+            Page::Explore | Page::Genre { .. } => col().key("routed-elsewhere"),
         }
     };
     col().key("main").grow(1.0).shrink().h_full().min_h(0.0).child(content)

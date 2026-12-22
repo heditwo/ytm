@@ -25,6 +25,9 @@ impl State {
                         s.account.signed_in = true;
                         s.show_library(LibraryTab::Liked);
                         s.refresh_saved_collections();
+                        s.clear_liked_state();
+                        s.refresh_liked_cache();
+                        s.check_handoff();
                         s.handle.focus();
                     }
                     Err(err) => s.error = Some(format!("Sign-in failed: {err}")),
@@ -36,7 +39,9 @@ impl State {
     pub(crate) fn sign_out(&mut self) {
         let Some(client) = self.client() else { return };
         self.account.signed_in = false;
+        self.handoff = Default::default();
         self.browse.set_liked_cache(Vec::new());
+        self.clear_liked_state();
         self.refresh_saved_collections();
         if matches!(self.nav.page, Page::Liked | Page::Collection(_)) {
             self.navigate(Page::Home);

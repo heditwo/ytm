@@ -8,7 +8,10 @@ use crate::artwork::Artwork;
 use crate::auth::Auth;
 use crate::catalog::Catalog;
 use crate::discover::Discover;
+use crate::explore::Explore;
 use crate::library::Library;
+use crate::library_edit::LibraryEdit;
+use crate::lyrics::LyricsService;
 use crate::paths::Paths;
 use crate::stream::Streams;
 
@@ -19,8 +22,11 @@ use crate::stream::Streams;
 pub struct Client {
     catalog: Catalog,
     discover: Discover,
+    explore: Explore,
+    lyrics: LyricsService,
     streams: Streams,
-    library: Library,
+    library: Arc<Library>,
+    library_edit: LibraryEdit,
     artwork: Artwork,
     auth: Auth,
     // Declared last so it drops after the services that hold its handle.
@@ -38,19 +44,24 @@ impl Client {
         };
         let rt = runtime.handle().clone();
         let http = reqwest::Client::new();
+        let library = Arc::new(Library::open(&paths.library_db())?);
         Ok(Self {
             catalog: Catalog::new(rt.clone(), rustypipe.clone()),
             discover: Discover::new(rt.clone(), rustypipe.clone(), paths.discover_cache()),
+            explore: Explore::new(rt.clone(), rustypipe.clone(), paths.explore_cache()),
+            lyrics: LyricsService::new(rt.clone(), rustypipe.clone(), http.clone(), paths.lyrics_cache()),
             streams: Streams::new(
                 rt.clone(),
                 rustypipe.clone(),
                 http.clone(),
+                Arc::clone(&library),
                 paths.cookies_txt(),
                 paths.challenges(),
                 paths.stream_cache(),
                 paths.audio_cache(),
             ),
-            library: Library::open(&paths.library_db())?,
+            library_edit: LibraryEdit::new(rt.clone(), rustypipe.clone()),
+            library,
             artwork: Artwork::new(rt.clone(), http, paths.thumbnails()),
             auth: Auth::new(rt, rustypipe, paths),
             _runtime: runtime,
@@ -65,12 +76,24 @@ impl Client {
         &self.discover
     }
 
+    pub fn explore(&self) -> &Explore {
+        &self.explore
+    }
+
+    pub fn lyrics(&self) -> &LyricsService {
+        &self.lyrics
+    }
+
     pub fn streams(&self) -> &Streams {
         &self.streams
     }
 
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    pub fn library_edit(&self) -> &LibraryEdit {
+        &self.library_edit
     }
 
     pub fn artwork(&self) -> &Artwork {

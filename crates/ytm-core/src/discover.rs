@@ -1,7 +1,9 @@
 //! YouTube Music's home page, saved playlists and albums, and the tracks of collections.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use rustypipe::client::{ClientType, RustyPipe, RustyPipeQuery};
 use rustypipe::model::{AlbumItem, MusicPlaylistItem, TrackItem};
@@ -9,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
 use crate::model::{COVER_PX, pick_cover, resize_googleusercontent};
-use crate::{Error, Result, Track, paths};
+use crate::{ArtistLink, Error, Result, Track, paths};
 
 const HOME_REQUESTS: usize = 3;
 const TRACK_LIMIT: usize = 5_000;
@@ -64,16 +66,30 @@ pub struct Shelf {
     pub items: Vec<ShelfItem>,
 }
 
+/// What an owned-playlist page shows beyond the tracks: ownership and each item's unique
+/// `setVideoId`, in the order the tracks loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaylistMeta {
+    pub owned: bool,
+    pub set_video_ids: Vec<Option<String>>,
+}
+
 /// Home shelves, saved collections and collection tracks.
 pub struct Discover {
     rt: Handle,
     rp: RustyPipe,
     cache_dir: PathBuf,
+    playlist_meta: Mutex<HashMap<String, PlaylistMeta>>,
 }
 
 impl Discover {
     pub(crate) fn new(rt: Handle, rp: RustyPipe, cache_dir: PathBuf) -> Self {
-        Self { rt, rp, cache_dir }
+        Self { rt, rp, cache_dir, playlist_meta: Mutex::default() }
+    }
+
+    /// Metadata from the most recent load of a playlist page, including its item `setVideoId`s.
+    pub fn playlist_meta(&self, id: &str) -> Option<PlaylistMeta> {
+        self.playlist_meta.lock().ok()?.get(id).cloned()
     }
 
     /// Home shelves. Blocks on the network.
@@ -209,13 +225,29 @@ impl Discover {
         let mut seen = 0usize;
         let mut response = parse_json(&self.browse(&json!({ "browseId": format!("VL{id}") }))?)?;
         let mut found = false;
+        let mut first = true;
         loop {
+            if first {
+                first = false;
+                let meta = PlaylistMeta { owned: playlist_owned_response(&response), set_video_ids: Vec::new() };
+                if let Ok(mut map) = self.playlist_meta.lock() {
+                    map.insert(id.to_owned(), meta);
+                }
+            }
             let Some(shelf) = find_track_shelf(&response) else {
                 return Ok(found);
             };
             found = true;
-            let tracks = shelf_tracks(shelf);
+            let entries = shelf_entries(shelf);
+            let tracks: Vec<Track> = entries.iter().map(|(track, _)| track.clone()).collect();
+            let before = seen;
             emit_tracks(&tracks, &mut seen, on_page);
+            let emitted = seen - before;
+            if let Ok(mut map) = self.playlist_meta.lock()
+                && let Some(meta) = map.get_mut(id)
+            {
+                meta.set_video_ids.extend(entries.into_iter().take(emitted).map(|(_, set_id)| set_id));
+            }
             let Some(token) = continuation_token(shelf) else {
                 return Ok(true);
             };
@@ -415,7 +447,20 @@ fn parse_two_row_track(item: &Value, video_id: &str) -> Option<Track> {
     let subtitle = item.get("subtitle").map(text_runs).unwrap_or_default();
     let segments = subtitle.split('•').collect::<Vec<_>>();
     let (artists, album, duration) = parse_meta_segments(&segments);
-    Some(Track { id: video_id.to_owned(), title, artists, album, duration, cover: cover_from_item(item) })
+    let (artist_links, album_id) = item
+        .pointer("/subtitle/runs")
+        .and_then(Value::as_array)
+        .map_or((Vec::new(), None), |runs| links_from_runs(runs));
+    Some(Track {
+        id: video_id.to_owned(),
+        title,
+        artists,
+        artist_links,
+        album,
+        album_id,
+        duration,
+        cover: cover_from_item(item),
+    })
 }
 
 fn parse_responsive_track(item: &Value) -> Option<Track> {
@@ -428,7 +473,68 @@ fn parse_responsive_track(item: &Value) -> Option<Track> {
     columns.extend(fixed_texts(item));
     let segments = columns.iter().skip(1).flat_map(|column| column.split('•')).collect::<Vec<_>>();
     let (artists, album, duration) = parse_meta_segments(&segments);
-    Some(Track { id: id.to_owned(), title, artists, album, duration, cover: cover_from_item(item) })
+    let (artist_links, album_id) = links_from_columns(item);
+    Some(Track {
+        id: id.to_owned(),
+        title,
+        artists,
+        artist_links,
+        album,
+        album_id,
+        duration,
+        cover: cover_from_item(item),
+    })
+}
+
+fn links_from_columns(item: &Value) -> (Vec<ArtistLink>, Option<String>) {
+    let mut artists = Vec::new();
+    let mut album_id = None;
+    let columns = item.get("flexColumns").and_then(Value::as_array).into_iter().flatten().skip(1);
+    for column in columns {
+        let Some(runs) =
+            column.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs").and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let (column_artists, column_album) = links_from_runs(runs);
+        for link in column_artists {
+            if !artists.iter().any(|existing: &ArtistLink| existing.name == link.name) {
+                artists.push(link);
+            }
+        }
+        if album_id.is_none() {
+            album_id = column_album;
+        }
+    }
+    (artists, album_id)
+}
+
+fn links_from_runs(runs: &[Value]) -> (Vec<ArtistLink>, Option<String>) {
+    let mut artists = Vec::new();
+    let mut album_id = None;
+    for run in runs {
+        let Some(name) = run.get("text").and_then(Value::as_str).map(str::trim) else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let Some(browse) = run.pointer("/navigationEndpoint/browseEndpoint") else { continue };
+        let Some(id) = browse.get("browseId").and_then(Value::as_str) else { continue };
+        let page_type = browse
+            .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+            .and_then(Value::as_str);
+        match page_type {
+            Some("MUSIC_PAGE_TYPE_ARTIST") => {
+                if !artists.iter().any(|existing: &ArtistLink| existing.name == name) {
+                    artists.push(ArtistLink { id: Some(id.to_owned()), name: name.to_owned() });
+                }
+            }
+            Some("MUSIC_PAGE_TYPE_ALBUM") if album_id.is_none() => {
+                album_id = Some(id.to_owned());
+            }
+            _ => {}
+        }
+    }
+    (artists, album_id)
 }
 
 fn responsive_video_id(item: &Value) -> Option<&str> {
@@ -625,17 +731,50 @@ fn section_shelf(section: &Value) -> Option<&Value> {
     section.get("musicPlaylistShelfRenderer").or_else(|| section.get("musicShelfRenderer"))
 }
 
-fn shelf_tracks(shelf: &Value) -> Vec<Track> {
+fn shelf_entries(shelf: &Value) -> Vec<(Track, Option<String>)> {
     shelf
         .get("contents")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|item| match parse_shelf_item(item)? {
-            ShelfItem::Track(track) => Some(track),
-            ShelfItem::Collection(_) => None,
+        .filter_map(|item| {
+            let (renderer, body) = item.as_object()?.iter().next()?;
+            if renderer != "musicResponsiveListItemRenderer" {
+                return None;
+            }
+            Some((parse_responsive_track(body)?, set_video_id_from_item(body)))
         })
         .collect()
+}
+
+fn set_video_id_from_item(item: &Value) -> Option<String> {
+    let entries = item.pointer("/menu/menuRenderer/items")?.as_array()?;
+    for entry in entries {
+        let Some(actions) = entry
+            .pointer("/menuServiceItemRenderer/serviceEndpoint/playlistEditEndpoint/actions")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for action in actions {
+            if let Some(set_video_id) = action.get("setVideoId").and_then(Value::as_str) {
+                return Some(set_video_id.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn playlist_owned_response(response: &Value) -> bool {
+    let lists = [
+        response.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"),
+        response.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer"),
+    ];
+    lists.into_iter().flatten().any(|list| {
+        list.get("contents").and_then(Value::as_array).is_some_and(|sections| {
+            sections.iter().any(|section| section.get("musicEditablePlaylistDetailHeaderRenderer").is_some())
+        })
+    })
 }
 
 fn shelves_to_value(shelves: &[Shelf]) -> Value {
@@ -659,7 +798,13 @@ fn shelf_item_to_value(item: &ShelfItem) -> Value {
             "id": &track.id,
             "title": &track.title,
             "artists": &track.artists,
+            "artist_links": track
+                .artist_links
+                .iter()
+                .map(|link| json!({ "id": &link.id, "name": &link.name }))
+                .collect::<Vec<_>>(),
             "album": &track.album,
+            "album_id": &track.album_id,
             "duration": track.duration,
             "cover": &track.cover,
         }),
@@ -692,7 +837,20 @@ fn shelf_item_from_value(value: &Value) -> Option<ShelfItem> {
             id: value.get("id")?.as_str()?.to_owned(),
             title: value.get("title")?.as_str()?.to_owned(),
             artists: value.get("artists").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            artist_links: value
+                .get("artist_links")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|link| {
+                    Some(ArtistLink {
+                        id: link.get("id").and_then(Value::as_str).map(str::to_owned),
+                        name: link.get("name")?.as_str()?.to_owned(),
+                    })
+                })
+                .collect(),
             album: value.get("album").and_then(Value::as_str).map(str::to_owned),
+            album_id: value.get("album_id").and_then(Value::as_str).map(str::to_owned),
             duration: value.get("duration").and_then(Value::as_u64).map(|duration| duration as u32),
             cover: value.get("cover").and_then(Value::as_str).map(str::to_owned),
         })),
@@ -912,5 +1070,80 @@ mod tests {
         ];
         let encoded = collections_to_value(&collections);
         assert_eq!(collections_from_value(&encoded).unwrap(), collections);
+    }
+
+    #[test]
+    fn extracts_artist_and_album_links_from_responsive_runs() {
+        let item = json!({
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "One More Time" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                    { "text": "Daft Punk", "navigationEndpoint": { "browseEndpoint": {
+                        "browseId": "UC1",
+                        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+                            "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                        } }
+                    } } },
+                    { "text": " • " },
+                    { "text": "Discovery", "navigationEndpoint": { "browseEndpoint": {
+                        "browseId": "MPREb_discovery",
+                        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+                            "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                        } }
+                    } } },
+                    { "text": " • " },
+                    { "text": "5:20" }
+                ] } } }
+            ]
+        });
+        let (artists, album_id) = links_from_columns(&item);
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].id.as_deref(), Some("UC1"));
+        assert_eq!(artists[0].name, "Daft Punk");
+        assert_eq!(album_id.as_deref(), Some("MPREb_discovery"));
+    }
+
+    #[test]
+    fn extracts_set_video_id_from_playlist_item_menu() {
+        let item = json!({
+            "playlistItemData": { "videoId": "vid1" },
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }] } } }
+            ],
+            "menu": { "menuRenderer": { "items": [
+                { "menuNavigationItemRenderer": { "text": { "runs": [{ "text": "Other" }] } } },
+                { "menuServiceItemRenderer": { "serviceEndpoint": {
+                    "playlistEditEndpoint": { "actions": [{
+                        "action": "ACTION_REMOVE_VIDEO",
+                        "setVideoId": "SET-123",
+                        "removedVideoId": "vid1"
+                    }] }
+                } } }
+            ] } }
+        });
+        assert_eq!(set_video_id_from_item(&item).as_deref(), Some("SET-123"));
+        let without_menu = json!({ "playlistItemData": { "videoId": "vid2" } });
+        assert_eq!(set_video_id_from_item(&without_menu), None);
+    }
+
+    #[test]
+    fn detects_an_editable_playlist_header_as_owned() {
+        let owned = json!({
+            "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+                "sectionListRenderer": { "contents": [{
+                    "musicEditablePlaylistDetailHeaderRenderer": { "header": {} }
+                }] }
+            } } }] } }
+        });
+        assert!(playlist_owned_response(&owned));
+        let other = json!({
+            "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+                "sectionListRenderer": { "contents": [{
+                    "musicResponsiveHeaderRenderer": { "title": {} }
+                }] }
+            } } }] } }
+        });
+        assert!(!playlist_owned_response(&other));
     }
 }

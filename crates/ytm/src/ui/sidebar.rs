@@ -9,6 +9,12 @@ const WIDTH: f32 = 224.0;
 const NAV_HEIGHT: f32 = 40.0;
 const SAVED_ROW_HEIGHT: f32 = 44.0;
 
+static EXPLORE: Icon = Icon {
+    name: "explore",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="currentColor" d="m15.6 8.4-2.1 5.1-5.1 2.1 2.1-5.1z"/>"#,
+};
+
 pub(super) fn sidebar(s: &State, t: &Theme) -> El {
     col()
         .key("sidebar")
@@ -28,13 +34,15 @@ pub(super) fn sidebar(s: &State, t: &Theme) -> El {
 
 fn nav(s: &State, t: &Theme) -> El {
     let home = nav_item(s, t, Page::Home, "home", "Home", &icons::HOME);
+    let explore = nav_item(s, t, Page::Explore, "explore", "Explore", &EXPLORE);
     let recent = nav_item(s, t, Page::Recent, "recent", "Recently played", &icons::RECENT);
     let liked = nav_item(s, t, Page::Liked, "liked", "Liked songs", &icons::HEART);
-    col().key("sidebar-nav").w_full().px(8.0).gap(2.0).child(home).child(recent).child(liked)
+    col().key("sidebar-nav").w_full().px(8.0).gap(2.0).child(home).child(explore).child(recent).child(liked)
 }
 
 fn nav_item(s: &State, t: &Theme, page: Page, key: &'static str, label: &'static str, glyph: &'static Icon) -> El {
-    let active = !s.browse.has_query() && s.nav.page.same(&page);
+    let active = !s.browse.has_query()
+        && (s.nav.page.same(&page) || (matches!(&page, Page::Explore) && matches!(&s.nav.page, Page::Genre { .. })));
     let ink = if active { t.text } else { t.text_secondary };
     row()
         .key(format!("nav-{key}"))
@@ -75,8 +83,12 @@ fn playlists(s: &State, t: &Theme) -> El {
             |s: &State, i| format!("saved/{i}/{}", s.collections.saved[i].id).into(),
             |s: &State, i| {
                 let collection = &s.collections.saved[i];
-                let active =
-                    !s.browse.has_query() && matches!(&s.nav.page, Page::Collection(open) if open.id == collection.id);
+                let active = !s.browse.has_query()
+                    && match &s.nav.page {
+                        Page::Collection(open) => open.id == collection.id,
+                        Page::Album(id) | Page::Artist(id) => *id == collection.id,
+                        _ => false,
+                    };
                 let el = saved_row(s, &theme(), collection, active);
                 let collection = collection.clone();
                 el.on_press(move |s: &mut State| s.open_collection(collection.clone()))

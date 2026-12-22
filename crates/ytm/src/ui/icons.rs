@@ -80,8 +80,32 @@ pub(super) static HEART: Icon = Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 20.3 4.7 13a4.8 4.8 0 0 1 0-6.8 4.8 4.8 0 0 1 6.8 0l.5.5.5-.5a4.8 4.8 0 0 1 6.8 0 4.8 4.8 0 0 1 0 6.8z"/>"#,
 };
 
+pub(super) static HEART_FILLED: Icon = Icon {
+    name: "heart-filled",
+    view: 24.0,
+    body: r#"<path d="M12 20.3 4.7 13a4.8 4.8 0 0 1 0-6.8 4.8 4.8 0 0 1 6.8 0l.5.5.5-.5a4.8 4.8 0 0 1 6.8 0 4.8 4.8 0 0 1 0 6.8z"/>"#,
+};
+
 pub(super) static SHUFFLE: Icon = Icon {
     name: "shuffle",
     view: 24.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.9-1.3 3.8-2.9M14.7 9.9C15.6 8.3 16.9 7 18.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3"/>"#,
+};
+
+pub(super) static REPEAT: Icon = Icon {
+    name: "repeat",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 11V9a3 3 0 0 1 3-3h10M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H7M7 21l-3-3 3-3"/>"#,
+};
+
+pub(super) static REPEAT_ONE: Icon = Icon {
+    name: "repeat-one",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 11V9a3 3 0 0 1 3-3h10M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H7M7 21l-3-3 3-3M11.5 10.2l1.5-1.2v6"/>"#,
+};
+
+pub(super) static SETTINGS: Icon = Icon {
+    name: "settings",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM19.4 13.5l1.5 1.2-1.5 2.6-1.9-.5a7 7 0 0 1-1.7 1l-.3 2h-3l-.3-2a7 7 0 0 1-1.7-1l-1.9.5-1.5-2.6 1.5-1.2a7 7 0 0 1 0-2L4.2 10l1.5-2.6 1.9.5a7 7 0 0 1 1.7-1l.3-2h3l.3 2a7 7 0 0 1 1.7 1l1.9-.5L20.9 10l-1.5 1.2a7 7 0 0 1 0 2.3z"/>"#,
 };

@@ -1,20 +1,26 @@
 //! Views: pure functions from `&State` to Rune elements.
 
+mod artist;
 mod browse;
 mod card;
 mod collection;
+mod explore;
 mod header;
 mod home;
 mod icons;
+mod lyrics;
+mod menu;
 mod player_bar;
 mod queue;
+mod right_panel;
+mod search;
 mod sidebar;
 mod track;
 
 use rune::tok::{self, Theme};
 use rune::{Color, Cx, El, TextStyle, col, row};
 
-use crate::app::State;
+use crate::app::{Page, State};
 
 pub(crate) use header::SEARCH_KEY;
 
@@ -35,9 +41,20 @@ fn danger() -> Color {
     tok::accent(3, DARK)
 }
 
+fn main(s: &State, t: &Theme) -> El {
+    if !s.browse.has_query() {
+        match &s.nav.page {
+            Page::Explore => return explore::explore(s, t),
+            Page::Genre { id, title } => return explore::genre(s, t, id, title),
+            _ => {}
+        }
+    }
+    browse::main(s, t)
+}
+
 pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
     let t = theme();
-    col()
+    let mut root = col()
         .key("root")
         .w_full()
         .h_full()
@@ -50,8 +67,21 @@ pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(sidebar::sidebar(s, &t))
-                .child(browse::main(s, &t))
-                .child(queue::queue(s, &t)),
+                .child(main(s, &t))
+                .child(right_panel::right_panel(s, &t)),
         )
         .child(player_bar::player_bar(s, &t))
+        .on_window_focus(|s: &mut State, focused, _| {
+            if focused {
+                s.on_window_focus_gained();
+            } else {
+                s.on_window_focus_lost();
+            }
+        });
+    if let Some(overlay) = search::suggestions(s, &t) {
+        root = root.child(overlay);
+    }
+    let mut layer = Vec::new();
+    menu::overlay(s, &t, &mut layer);
+    rune_kit::root(root, layer)
 }

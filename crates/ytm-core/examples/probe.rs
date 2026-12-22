@@ -14,7 +14,7 @@ fn main() -> ytm_core::Result<()> {
     let client = Client::open()?;
     println!("signed in: {}", client.is_signed_in());
 
-    let tracks = client.catalog().search(&query)?;
+    let tracks = client.catalog().search(&query)?.songs;
     for t in tracks.iter().take(5) {
         println!("{}  {} — {}", t.id, t.title, t.artists);
     }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -44,6 +44,7 @@ pub(crate) struct Collections {
     saved_loading: bool,
     saved_generation: u64,
     cache: HashMap<String, CollectionTracks>,
+    scene_owned: HashSet<String>,
 }
 
 impl Collections {
@@ -97,6 +98,34 @@ impl Collections {
         self.saved_refreshed_at = None;
         self.saved_loading = false;
         self.saved_generation = self.saved_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn invalidate_saved(&mut self) {
+        self.saved_refreshed_at = None;
+        self.saved_loading = false;
+        self.saved_generation = self.saved_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn forget(&mut self, id: &str) {
+        if let Some(entry) = self.cache.get_mut(id) {
+            entry.generation = entry.generation.wrapping_add(1);
+            entry.loading = false;
+            entry.complete = true;
+        }
+        self.cache.remove(id);
+    }
+
+    pub(crate) fn reset_collection(&mut self, id: &str) {
+        let entry = self.cache.entry(id.to_owned()).or_default();
+        entry.tracks = Arc::default();
+        entry.keys = Arc::default();
+        entry.loading = false;
+        entry.complete = false;
+        entry.failed = false;
+    }
+
+    pub(crate) fn mark_scene_owned(&mut self, id: &str) {
+        self.scene_owned.insert(id.to_owned());
     }
 
     fn begin_collection(&mut self, id: &str) -> Option<u64> {
@@ -202,7 +231,15 @@ impl State {
     }
 
     pub(crate) fn open_collection(&mut self, collection: Collection) {
-        self.navigate(Page::Collection(collection));
+        match collection.kind {
+            ytm_core::CollectionKind::Album => {
+                self.open_album(&collection.id);
+            }
+            ytm_core::CollectionKind::Artist => {
+                self.open_artist(&collection.id);
+            }
+            _ => self.navigate(Page::Collection(collection)),
+        }
     }
 
     pub(crate) fn ensure_collection(&mut self, collection: &Collection) {
@@ -233,6 +270,16 @@ impl State {
                 }
             });
         });
+    }
+
+    pub(crate) fn reload_collection(&mut self, collection: &Collection) {
+        self.collections.reset_collection(&collection.id);
+        self.ensure_collection(collection);
+    }
+
+    pub(crate) fn collection_owned(&self, id: &str) -> bool {
+        self.collections.scene_owned.contains(id)
+            || self.client().and_then(|client| client.discover().playlist_meta(id)).is_some_and(|meta| meta.owned)
     }
 
     pub(crate) fn play_collection(&mut self, id: &str, index: usize) {
@@ -278,7 +325,9 @@ mod tests {
             id: id.into(),
             title: format!("Title {id}"),
             artists: "Artist".into(),
+            artist_links: Vec::new(),
             album: None,
+            album_id: None,
             duration: Some(180),
             cover: None,
         }

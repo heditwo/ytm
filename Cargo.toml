@@ -16,7 +16,7 @@ ytm-core = { path = "crates/ytm-core" }
 
 # Rune is pre-release: pin one `dev` revision and bump it on purpose.
 rune = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ee0e9ea45583597d8e8504ce4a0e848604ac501b", default-features = false, features = ["menu", "sortable"] }
 dirs = "6"
 embed-resource = "3"
 libmpv2 = "7"
@@ -34,7 +34,7 @@ url = "2"
 # Platform media controls, so media keys work while another app has focus.
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 windows = { version = "0.101", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
-windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace.lints.rust]
 # Denied rather than forbidden so one audited Windows console call can opt out.

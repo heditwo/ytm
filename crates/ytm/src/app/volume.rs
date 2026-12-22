@@ -11,6 +11,7 @@ impl State {
         let settings = Settings::load();
         self.playback.volume = clamp_volume(settings.volume);
         self.playback.muted = settings.muted;
+        self.apply_playback_settings(&settings);
         self.apply_volume();
         self.publish_volume();
     }
@@ -86,7 +87,9 @@ impl State {
     }
 
     fn save_settings(&self) {
-        let settings = Settings { volume: self.playback.volume, muted: self.playback.muted };
+        let mut settings = Settings::load();
+        settings.volume = self.playback.volume;
+        settings.muted = self.playback.muted;
         if let Err(err) = settings.save() {
             eprintln!("ytm: could not save settings: {err}");
         }

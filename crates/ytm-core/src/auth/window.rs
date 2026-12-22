@@ -5,9 +5,10 @@
 //! browser with a private profile, and ytm watches it from outside:
 //!
 //! 1. The window opens Google's sign-in page, which continues to music.youtube.com.
-//! 2. ytm polls the profile's History database (URLs are stored in plain text) for a visit to
-//!    music.youtube.com, then closes the browser cleanly so it writes its cookies to disk. If
-//!    the browser keeps History locked, the user closes the window instead.
+//! 2. ytm watches for the window reaching music.youtube.com, then closes the browser cleanly so
+//!    it writes its cookies to disk. On Linux it reads the visit from the profile's History
+//!    database (URLs are stored in plain text). On Windows the browser locks that database, so
+//!    ytm reads the window's title instead (see `window_title`).
 //! 3. ytm starts the same profile headless with DevTools, where no Google page runs, and asks
 //!    the browser for its YouTube cookies. The browser decrypts them itself, which also works
 //!    where only the browser can (Chrome's app-bound encryption on Windows).
@@ -62,7 +63,7 @@ fn wait_for_youtube_music(window: &mut Window, profile: &Path, since: SystemTime
         if window.closed() {
             return Ok(());
         }
-        if visited_since(profile, SIGNED_IN_URL, since) {
+        if window.shows_youtube_music() || visited_since(profile, SIGNED_IN_URL, since) {
             window.close();
             return Ok(());
         }
@@ -131,6 +132,10 @@ impl Window {
         let url = self.wait_for(|| read_devtools_url(&port_file), DEVTOOLS_TIMEOUT)?;
         let (socket, _) = tungstenite::connect(url)?;
         Ok(socket)
+    }
+
+    fn shows_youtube_music(&self) -> bool {
+        super::window_title::shows_youtube_music(self.child.id())
     }
 
     fn closed(&mut self) -> bool {

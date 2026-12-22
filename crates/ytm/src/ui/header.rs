@@ -1,5 +1,5 @@
 use rune::tok::{Theme, type_};
-use rune::{Color, El, el, icon, row, text, text_input};
+use rune::{Color, El, Key, el, icon, row, text, text_input};
 
 use super::{danger, icons};
 use crate::app::State;
@@ -52,6 +52,20 @@ fn search_box(s: &State, t: &Theme) -> El {
         .grow(1.0)
         .shrink()
         .on_edit(|s: &mut State| &mut s.browse.query)
+        .on_input_key(|s: &mut State, ev: &rune::KeyEvent, _| match ev.key {
+            Key::Down if s.search.suggestions_open => s.move_suggestion(1),
+            Key::Up if s.search.suggestions_open => s.move_suggestion(-1),
+            Key::Enter if s.search.suggestion_index.is_some() => {
+                s.accept_suggestion();
+                true
+            }
+            Key::Escape if s.search.suggestions_open => {
+                s.close_suggestions();
+                true
+            }
+            _ => false,
+        })
+        .on_submit(|s: &mut State, _| s.close_suggestions())
         .on_input_change(|s: &mut State, _| s.query_changed());
     let search = row()
         .key("search-box")

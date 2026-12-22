@@ -22,6 +22,8 @@ pub enum Error {
     SignIn(String),
     #[error("system media controls: {0}")]
     MediaControls(String),
+    #[error("{0}")]
+    Action(String),
     #[error("no {0} directory")]
     NoDirectory(&'static str),
     #[error(transparent)]

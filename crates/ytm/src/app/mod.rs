@@ -5,16 +5,24 @@
 //! `AppHandle::update`, so handlers never block a frame.
 
 mod account;
+mod artist;
 mod artwork;
 mod browse;
 mod collections;
+mod explore;
+mod handoff;
 mod home;
 mod keys;
+mod library_edit;
+mod lyrics;
 mod media;
+mod menu;
 mod nav;
 mod playback;
 mod prefetch;
+mod queue;
 mod scenes;
+mod search;
 pub(crate) mod volume;
 
 use std::collections::HashMap;
@@ -24,15 +32,23 @@ use rune::{AppHandle, Tx, Waker};
 use ytm_core::{Client, MediaControls, Player};
 
 pub(crate) use account::Account;
+pub(crate) use artist::ArtistState;
 pub(crate) use artwork::Artwork;
 pub(crate) use browse::{Browse, LibraryTab, TrackList};
 pub(crate) use collections::Collections;
+pub(crate) use explore::Explore;
+pub(crate) use handoff::Handoff;
 pub(crate) use home::Home;
 pub(crate) use keys::on_key;
+pub(crate) use library_edit::{LibraryUi, PlaylistDialog};
+pub(crate) use lyrics::{LyricsUi, RightTab};
+pub(crate) use menu::{MenuState, TrackOrigin};
 pub(crate) use nav::{Nav, Page};
 pub(crate) use playback::Playback;
 pub(crate) use prefetch::{HOVER_DELAY, Prefetch};
+pub(crate) use queue::{QueueUi, row_id as queue_row_id};
 pub(crate) use scenes::SCENES;
+pub(crate) use search::Search;
 
 pub(crate) struct State {
     handle: AppHandle<State>,
@@ -41,8 +57,16 @@ pub(crate) struct State {
     pub(crate) nav: Nav,
     pub(crate) browse: Browse,
     pub(crate) home: Home,
+    pub(crate) explore: Explore,
+    pub(crate) lyrics: LyricsUi,
+    pub(crate) artist: ArtistState,
+    pub(crate) search: Search,
     pub(crate) collections: Collections,
     pub(crate) playback: Playback,
+    pub(crate) queue_ui: QueueUi,
+    pub(crate) menu: MenuState,
+    pub(crate) library: LibraryUi,
+    pub(crate) handoff: Handoff,
     pub(crate) account: Account,
     pub(crate) artwork: Artwork,
     pub(crate) prefetch: Prefetch,
@@ -66,8 +90,16 @@ impl State {
             nav: Nav::default(),
             browse: Browse::default(),
             home: Home::default(),
+            explore: Explore::default(),
+            lyrics: LyricsUi::default(),
+            artist: ArtistState::default(),
+            search: Search::default(),
             collections: Collections::default(),
             playback: Playback::default(),
+            queue_ui: QueueUi::default(),
+            menu: MenuState::default(),
+            library: LibraryUi::default(),
+            handoff: Handoff::default(),
             account: Account::default(),
             artwork: Artwork::default(),
             prefetch: Prefetch::default(),
@@ -103,6 +135,7 @@ impl State {
                 let cached_home = discover.cached_home();
                 let signed_in = client.is_signed_in();
                 let cached_saved = if signed_in { discover.cached_saved_collections() } else { None };
+                let cached_explore = client.explore().cached_explore();
                 let player = Player::new(events)?;
                 let liked = if signed_in {
                     client.library().liked().unwrap_or_else(|err| {
@@ -112,18 +145,19 @@ impl State {
                 } else {
                     Vec::new()
                 };
-                Ok((client, player, liked, cached_home, cached_saved))
+                Ok((client, player, liked, cached_home, cached_saved, cached_explore))
             });
             let media = MediaControls::new(media_commands)
                 .inspect_err(|err| eprintln!("ytm: media keys are off: {err}"))
                 .ok()
                 .map(Arc::new);
             handle.update(move |s, _| match opened {
-                Ok((client, player, liked, cached_home, cached_saved)) => {
+                Ok((client, player, liked, cached_home, cached_saved, cached_explore)) => {
                     s.account.signed_in = client.is_signed_in();
                     s.services = Some(Services { client: Arc::new(client), player, media });
                     s.fetch_waiting_artwork();
                     s.apply_volume_settings();
+                    s.set_liked_tracks(&liked);
                     s.browse.set_liked_cache(liked);
                     if let Some(shelves) = cached_home {
                         s.home.set_cached(shelves);
@@ -131,8 +165,13 @@ impl State {
                     if let Some(saved) = cached_saved {
                         s.collections.set_cached_saved(saved);
                     }
+                    if let Some(page) = cached_explore {
+                        s.explore.set_cached(page);
+                    }
                     s.warm_up_streams();
                     s.enter_current_page();
+                    s.start_handoff_timer();
+                    s.check_handoff();
                 }
                 Err(err) => s.error = Some(format!("Could not start: {err}")),
             });
@@ -174,7 +213,9 @@ pub(crate) fn unique_keys<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<Str
 
 pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.browse.set_waker(waker.clone());
+    s.search.set_waker(waker.clone());
     s.artwork.set_waker(waker);
+    s.start_lyrics_ticker();
 }
 
 /// Runs when a waker fires. Returns whether anything on screen changed.
@@ -182,7 +223,8 @@ pub(crate) fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let searched = s.take_search_results();
     let art_loaded = s.artwork.take_newly_decoded();
     let played = s.sync_played();
-    searched || art_loaded || played
+    let lyrics = s.sync_lyrics();
+    searched || art_loaded || played || lyrics
 }
 
 #[cfg(test)]

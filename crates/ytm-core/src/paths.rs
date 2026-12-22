@@ -83,6 +83,16 @@ impl Paths {
         self.cache.join("discover")
     }
 
+    /// The Explore and genre pages, for an instant first paint.
+    pub(crate) fn explore_cache(&self) -> PathBuf {
+        self.cache.join("explore")
+    }
+
+    /// Lyrics text per track.
+    pub(crate) fn lyrics_cache(&self) -> PathBuf {
+        self.cache.join("lyrics")
+    }
+
     /// Files from earlier versions: a browser profile to take the session from at each start,
     /// and the snapshot of a PO token generator.
     fn remove_legacy_files(&self) {

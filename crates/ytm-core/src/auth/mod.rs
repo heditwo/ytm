@@ -17,6 +17,7 @@
 mod browser;
 mod cookies;
 mod window;
+mod window_title;
 
 use rustypipe::client::{ClientType, RustyPipe};
 use tokio::runtime::Handle;

@@ -1,9 +1,9 @@
 use rune::tok::{Theme, type_};
-use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, TextStyle, col, icon, row, text};
+use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, icon, row, text};
 use ytm_core::{Collection, CollectionKind};
 
 use super::{icons, theme, track};
-use crate::app::{State, TrackList};
+use crate::app::{State, TrackList, TrackOrigin};
 
 const COVER_SIZE: f32 = 172.0;
 const DISPLAY: TextStyle = TextStyle::new(30.0, 700.0);
@@ -19,7 +19,7 @@ pub(super) fn collection(s: &State, t: &Theme, collection: &Collection) -> El {
             .center()
             .child(text(hint).font(type_::BODY).color(t.text_secondary))
     } else {
-        track_list(s, id)
+        track_list(s, collection)
     };
     col().key("collection-page").w_full().grow(1.0).min_h(0.0).child(header(s, t, collection)).child(list)
 }
@@ -31,6 +31,31 @@ fn header(s: &State, t: &Theme, collection: &Collection) -> El {
         .on_press(move |s: &mut State| s.play_collection(&play_id, 0));
     let shuffle = action_button(t, "collection-shuffle", "Shuffle", &icons::SHUFFLE, false)
         .on_press(move |s: &mut State| s.shuffle_collection(&shuffle_id));
+    let mut actions = col()
+        .key("collection-actions")
+        .gap(8.0)
+        .pt(4.0)
+        .items_start()
+        .child(row().key("collection-play-actions").gap(8.0).child(play).child(shuffle));
+    if collection.kind == CollectionKind::Playlist && s.collection_owned(&collection.id) {
+        let rename_id = collection.id.clone();
+        let rename_title = collection.title.clone();
+        let delete_id = collection.id.clone();
+        let delete_title = collection.title.clone();
+        actions = actions.child(
+            row()
+                .key("collection-edit-actions")
+                .gap(8.0)
+                .child(text_button(t, "collection-rename", "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.open_rename_playlist_dialog(&rename_id, &rename_title);
+                    tx.focus_when_shown("playlist-dialog-input", true);
+                }))
+                .child(
+                    text_button(t, "collection-delete", "Delete")
+                        .on_press(move |s: &mut State| s.open_delete_playlist_dialog(&delete_id, &delete_title)),
+                ),
+        );
+    }
     row()
         .key("collection-header")
         .w_full()
@@ -49,8 +74,23 @@ fn header(s: &State, t: &Theme, collection: &Collection) -> El {
                 .child(text(kind_label(collection.kind)).font(type_::SECTION).color(t.text_secondary))
                 .child(text(collection.title.as_str()).font(DISPLAY).color(t.text).wrap())
                 .child(text(collection.subtitle.as_str()).font(type_::BODY).color(t.text_secondary).truncate())
-                .child(row().key("collection-actions").gap(10.0).pt(4.0).child(play).child(shuffle)),
+                .child(actions),
         )
+}
+
+fn text_button(t: &Theme, key: &'static str, label: &'static str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(36.0)
+        .px(18.0)
+        .items_center()
+        .radius(18.0)
+        .fill(Color::TRANSPARENT)
+        .border(1.0, t.card_border)
+        .hover(t.hover)
+        .child(text(label).font(type_::LABEL).color(t.text))
 }
 
 fn action_button(t: &Theme, key: &'static str, label: &'static str, glyph: &'static Icon, primary: bool) -> El {
@@ -81,9 +121,12 @@ fn kind_label(kind: CollectionKind) -> &'static str {
     }
 }
 
-fn track_list(s: &State, id: &str) -> El {
+fn track_list(s: &State, collection: &Collection) -> El {
+    let id = collection.id.as_str();
     let key_id = id.to_owned();
     let build_id = id.to_owned();
+    let kind = collection.kind;
+    let owned = kind == CollectionKind::Playlist && s.collection_owned(id);
     let rows = col()
         .key("collection-list")
         .w_full()
@@ -100,7 +143,9 @@ fn track_list(s: &State, id: &str) -> El {
                 let track = &s.collections.tracks(&build_id)[i];
                 let playing = s.playback.now_playing().is_some_and(|p| p.id == track.id);
                 let play_id = build_id.clone();
-                track::row(s, &theme(), track, playing).on_press(move |s: &mut State| s.play_collection(&play_id, i))
+                let origin = TrackOrigin::Collection { id: build_id.clone(), index: i, kind, owned };
+                track::row_with_origin(s, &theme(), track, playing, origin)
+                    .on_press(move |s: &mut State| s.play_collection(&play_id, i))
             },
         )
         .on_visible_rows(|s: &mut State, rows| {

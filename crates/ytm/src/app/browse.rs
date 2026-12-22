@@ -59,8 +59,6 @@ pub(crate) struct Browse {
     pub(crate) tracks: Arc<Vec<Track>>,
     /// Unique row keys matching `tracks`, so repeated tracks still get distinct rows.
     pub(crate) keys: Arc<Vec<String>>,
-    /// Heading for search results.
-    pub(crate) title: String,
     played_id: Option<String>,
 }
 
@@ -76,7 +74,6 @@ impl Default for Browse {
             results: Arc::default(),
             tracks: Arc::default(),
             keys: Arc::default(),
-            title: String::new(),
             played_id: None,
         }
     }
@@ -131,8 +128,8 @@ impl Browse {
         self.sync_tracks();
     }
 
-    pub(crate) fn set_results(&mut self, tracks: Vec<Track>, title: String) {
-        self.title = title;
+    #[cfg(test)]
+    pub(crate) fn set_results(&mut self, tracks: Vec<Track>, _title: String) {
         self.results = Arc::new(tracks);
         self.sync_tracks();
     }
@@ -293,31 +290,17 @@ impl State {
 
     pub(crate) fn query_changed(&mut self) {
         if !self.browse.has_query() {
-            self.browse.search.cancel();
-            self.browse.searching = false;
+            self.reset_search();
             self.browse.sync_tracks();
             self.enter_current_page();
             return;
         }
-        let Some(client) = self.client() else { return };
-        self.browse.searching = true;
-        self.browse.sync_tracks();
-        let query = self.browse.query.text.trim().to_owned();
-        self.browse.search.request(query, move |q| client.catalog().search(&q).map_err(|e| e.to_string()));
+        self.search_changed(true);
     }
 
     /// Returns whether results arrived.
     pub(super) fn take_search_results(&mut self) -> bool {
-        let Some(found) = self.browse.search.take() else { return false };
-        self.browse.searching = false;
-        match found {
-            Ok(tracks) => {
-                let title = format!("Songs for “{}”", self.browse.query.text.trim());
-                self.browse.set_results(tracks, title);
-            }
-            Err(err) => self.error = Some(err),
-        }
-        true
+        self.take_search_updates()
     }
 }
 
@@ -330,7 +313,9 @@ mod tests {
             id: id.into(),
             title: format!("Title {id}"),
             artists: "Artist".into(),
+            artist_links: Vec::new(),
             album: None,
+            album_id: None,
             duration: Some(180),
             cover: None,
         }
