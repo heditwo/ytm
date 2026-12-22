@@ -34,7 +34,7 @@ url = "2"
 # Platform media controls, so media keys work while another app has focus.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 windows = { version = "0.101", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace.lints.rust]
 # Denied rather than forbidden so one audited Windows console call can opt out.

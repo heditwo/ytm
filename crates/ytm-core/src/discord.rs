@@ -578,9 +578,17 @@ impl IpcStream {
         Ok(Self(stream))
     }
 
+    /// Overlapped, because a reader thread blocks in `ReadFile` for Discord's next message, and
+    /// Windows queues every other call on a synchronous handle behind it, so the handshake and
+    /// later updates would never be written.
     #[cfg(windows)]
     fn open(path: &Path) -> io::Result<Self> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED)
+            .open(path)?;
         Ok(Self(file))
     }
 
@@ -598,18 +606,78 @@ impl IpcStream {
 }
 
 impl Read for IpcStream {
+    #[cfg(unix)]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read(buf)
+    }
+
+    #[cfg(windows)]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        overlapped::transfer(&self.0, buf.as_mut_ptr(), buf.len(), true)
     }
 }
 
 impl Write for IpcStream {
+    #[cfg(unix)]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.write(buf)
     }
 
+    #[cfg(windows)]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        overlapped::transfer(&self.0, buf.as_ptr().cast_mut(), buf.len(), false)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod overlapped {
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::Threading::CreateEventW;
+
+    /// One overlapped read or write on `file`, waiting for it to finish.
+    pub(super) fn transfer(file: &std::fs::File, buf: *mut u8, len: usize, read: bool) -> io::Result<usize> {
+        let handle = file.as_raw_handle();
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        // SAFETY: the event and OVERLAPPED live until GetOverlappedResult has waited for the
+        // operation, and `buf` is valid for `len` bytes for the whole call.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut overlapped: OVERLAPPED = std::mem::zeroed();
+            overlapped.hEvent = event;
+            let started = if read {
+                ReadFile(handle, buf, len, std::ptr::null_mut(), &mut overlapped)
+            } else {
+                WriteFile(handle, buf, len, std::ptr::null_mut(), &mut overlapped)
+            };
+            let result = if started == 0 && GetLastError() != ERROR_IO_PENDING {
+                Err(io::Error::last_os_error())
+            } else {
+                let mut done = 0u32;
+                if GetOverlappedResult(handle, &overlapped, &mut done, 1) == 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(done as usize)
+                }
+            };
+            CloseHandle(event);
+            match result {
+                Err(err) if read && err.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
+                other => other,
+            }
+        }
     }
 }
 
