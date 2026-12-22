@@ -1,12 +1,12 @@
-//! The Settings page: playback, sleep timer, integrations, storage, account and about.
+//! Settings page.
 
 use rune::tok::{Theme, type_};
 use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Link, PaletteSeed, SegmentedControl, Slider, Switch};
 use ytm_core::{AUDIO_CACHE_CAPS, AUDIO_QUALITY_ORDER, AudioQuality, GIB};
 
-use super::{PAGE_TITLE, accent};
-use crate::app::{SleepMode, State};
+use super::{PAGE_TITLE, accent, danger};
+use crate::app::{SleepMode, State, UpdateState};
 
 const SECTION_TITLE: TextStyle = TextStyle::new(15.0, 650.0);
 const CARD_RADIUS: f32 = 12.0;
@@ -14,6 +14,7 @@ const SECTION_GAP: f32 = 22.0;
 const CAP_LABELS: [&str; 4] = ["1 GiB", "2 GiB", "5 GiB", "10 GiB"];
 const REPO_URL: &str = "https://github.com/heditwo/ytm";
 const ISSUES_URL: &str = "https://github.com/heditwo/ytm/issues";
+const RELEASES_URL: &str = "https://github.com/heditwo/ytm/releases";
 
 pub(super) fn page(s: &State, t: &Theme) -> El {
     let k = kit(t);
@@ -26,6 +27,7 @@ pub(super) fn page(s: &State, t: &Theme) -> El {
         .gap(SECTION_GAP)
         .child(text("Settings").key("settings-heading").font(PAGE_TITLE).color(t.text))
         .child(playback_section(s, t, &k))
+        .child(updates_section(s, t, &k))
         .child(sleep_section(s, t, &k))
         .child(integrations_section(s, t, &k))
         .child(storage_section(s, t, &k))
@@ -69,13 +71,12 @@ fn card(key: &'static str, t: &Theme, parts: Vec<El>) -> El {
 }
 
 fn setting_text(title: &str, description: &str, t: &Theme) -> El {
-    col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(title).font(type_::BODY).color(t.text).truncate())
-        .child(text(description).font(type_::LABEL).color(t.text_secondary).wrap())
+    let mut cell =
+        col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(text(title).font(type_::BODY).color(t.text).truncate());
+    if !description.is_empty() {
+        cell = cell.child(text(description).font(type_::LABEL).color(t.text_secondary).wrap());
+    }
+    cell
 }
 
 fn toggle_row(key: &'static str, title: &str, description: &str, switch: El, t: &Theme) -> El {
@@ -107,15 +108,14 @@ fn playback_section(s: &State, t: &Theme, k: &Kit) -> El {
                 .child(text("Crossfade").font(type_::BODY).color(t.text))
                 .child(text(crossfade_value.clone()).font(type_::LABEL).color(t.text_secondary)),
         )
-        .child(text("Blend the end of a track into the next one.").font(type_::LABEL).color(t.text_secondary).wrap())
         .child(
             Slider::new("settings-crossfade-slider", seconds)
                 .range(0.0..=ytm_core::MAX_CROSSFADE_SECONDS)
                 .step(1.0)
                 .keyboard_step(1.0)
-                .label("Crossfade seconds")
+                .label("Crossfade")
                 .hide_label()
-                .value_text(if seconds <= 0.0 { "Off".to_owned() } else { format!("{seconds:.0} seconds") })
+                .value_text(if seconds <= 0.0 { "Off".to_owned() } else { format!("{seconds:.0} s") })
                 .control_size(ControlSize::Small)
                 .width(416.0)
                 .on_change(|s: &mut State, value: f32, done: bool| s.crossfade_slider(value, done))
@@ -131,12 +131,7 @@ fn playback_section(s: &State, t: &Theme, k: &Kit) -> El {
         .py(14.0)
         .gap(10.0)
         .child(text("Audio quality").font(type_::BODY).color(t.text))
-        .child(
-            text("High prefers Premium's 256 kbps stream. Data saver lowers the bitrate.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
+        .child(text("High needs Premium for 256 kbps").font(type_::LABEL).color(t.text_secondary).wrap())
         .child(
             SegmentedControl::new(&quality_labels, Some(quality.index()))
                 .label("Audio quality")
@@ -148,7 +143,7 @@ fn playback_section(s: &State, t: &Theme, k: &Kit) -> El {
     let normalize = toggle_row(
         "setting-normalize",
         "Normalize volume",
-        "Apply YouTube's loudness gain so tracks play at a similar level.",
+        "Same loudness for every track",
         Switch::new(s.playback.normalize_volume)
             .key("normalize-volume-switch")
             .label("Normalize volume")
@@ -161,6 +156,90 @@ fn playback_section(s: &State, t: &Theme, k: &Kit) -> El {
     section("section-playback", "Playback", t, card("card-playback", t, vec![crossfade, quality_row, normalize]))
 }
 
+fn updates_section(s: &State, t: &Theme, k: &Kit) -> El {
+    let state = &s.updates.machine.state;
+    let version_row = row()
+        .key("setting-update-version")
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .items_center()
+        .justify_between()
+        .child(text("Version").font(type_::BODY).color(t.text))
+        .child(
+            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .key("update-current-version")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    let auto = toggle_row(
+        "setting-auto-update",
+        "Auto-update",
+        "",
+        Switch::new(s.settings_page.auto_update)
+            .key("auto-update-switch")
+            .label("Auto-update")
+            .hide_label()
+            .on_toggle(|s: &mut State| {
+                let on = !s.settings_page.auto_update;
+                s.set_auto_update(on);
+            })
+            .build(k),
+        t,
+    );
+    let (status, color) = match state {
+        UpdateState::Idle => ("Up to date".to_owned(), t.text_secondary),
+        UpdateState::Checking => ("Checking…".to_owned(), t.text_secondary),
+        UpdateState::Available(release) => (format!("Version {} available", release.version), accent()),
+        UpdateState::Downloading { pct } => (format!("Downloading… {pct}%"), accent()),
+        UpdateState::Ready(release) => (format!("Version {} ready", release.version), accent()),
+        UpdateState::NotifyOnly(release) => (format!("Version {} available on GitHub", release.version), accent()),
+        UpdateState::Error(message) => (message.clone(), danger()),
+    };
+    let mut status_row =
+        row().key("update-status-row").w_full().gap(10.0).items_center().child(
+            text(status).key("update-status").font(type_::LABEL).color(color).grow(1.0).shrink().min_w(0.0).wrap(),
+        );
+    match state {
+        UpdateState::Ready(_) => {
+            status_row = status_row.child(
+                Button::new("Restart")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .on_press(|s: &mut State| s.restart_for_update())
+                    .build(k)
+                    .key("update-restart-button"),
+            );
+        }
+        UpdateState::Available(_) => {
+            status_row = status_row.child(
+                Button::new("Install")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .on_press(|s: &mut State| s.install_update())
+                    .build(k)
+                    .key("update-install-button"),
+            );
+        }
+        _ => {}
+    }
+    let busy = s.updates.machine.busy();
+    let mut actions = row().key("update-actions").w_full().gap(12.0).items_center().child(
+        Button::new("Check for updates")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .disabled(busy)
+            .on_press(|s: &mut State, tx: &mut Tx| s.check_for_updates_now(tx))
+            .build(k)
+            .key("update-check-now"),
+    );
+    let notes_url =
+        s.updates.machine.release().map_or_else(|| RELEASES_URL.to_owned(), |release| release.notes_url.clone());
+    actions = actions.child(Link::new("Release notes").href(notes_url).build(k).key("update-release-notes"));
+    let body = col().key("setting-updates").w_full().px(16.0).py(14.0).gap(10.0).child(status_row).child(actions);
+    section("section-updates", "Updates", t, card("card-updates", t, vec![version_row, auto, body]))
+}
+
 fn sleep_section(s: &State, t: &Theme, k: &Kit) -> El {
     let mode = s.sleep.timer.mode();
     let mut body = col()
@@ -169,12 +248,7 @@ fn sleep_section(s: &State, t: &Theme, k: &Kit) -> El {
         .px(16.0)
         .py(14.0)
         .gap(10.0)
-        .child(
-            text("Fades the volume out over 10 seconds, then pauses playback.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
+        .child(text("Fades out, then pauses").font(type_::LABEL).color(t.text_secondary).wrap())
         .child(
             SegmentedControl::new(&SleepMode::LABELS, Some(mode.index()))
                 .label("Sleep timer")
@@ -192,11 +266,11 @@ fn sleep_section(s: &State, t: &Theme, k: &Kit) -> El {
 fn integrations_section(s: &State, t: &Theme, k: &Kit) -> El {
     let discord = toggle_row(
         "setting-discord",
-        "Show on Discord",
-        "Show the playing track on your Discord profile.",
+        "Discord status",
+        "",
         Switch::new(s.playback.discord_presence)
             .key("settings-discord-switch")
-            .label("Show on Discord")
+            .label("Discord status")
             .hide_label()
             .on_toggle(|s: &mut State| s.toggle_discord_presence())
             .build(k),
@@ -204,11 +278,11 @@ fn integrations_section(s: &State, t: &Theme, k: &Kit) -> El {
     );
     let history = toggle_row(
         "setting-history",
-        "Report plays to YouTube history",
-        "Add plays to your YouTube Music history on all devices.",
+        "YouTube history",
+        "Save plays to YouTube history",
         Switch::new(s.settings_page.report_history)
             .key("report-history-switch")
-            .label("Report plays to YouTube history")
+            .label("YouTube history")
             .hide_label()
             .on_toggle(|s: &mut State| {
                 let on = !s.settings_page.report_history;
@@ -225,7 +299,7 @@ fn storage_section(s: &State, t: &Theme, k: &Kit) -> El {
     let usage = if s.settings_page.cache_loaded {
         format!("{} of {}", human_bytes(s.settings_page.cache_bytes), human_bytes(limit))
     } else {
-        "Reading…".to_owned()
+        "Loading…".to_owned()
     };
     let selected = AUDIO_CACHE_CAPS.iter().position(|cap| *cap == limit).or_else(|| {
         AUDIO_CACHE_CAPS.iter().enumerate().min_by_key(|(_, cap)| cap.abs_diff(limit)).map(|(index, _)| index)
@@ -263,36 +337,25 @@ fn storage_section(s: &State, t: &Theme, k: &Kit) -> El {
                 .child(text("Audio cache").font(type_::BODY).color(t.text))
                 .child(text(usage).key("cache-usage").font(type_::LABEL).color(t.text_secondary)),
         )
-        .child(
-            text("Downloaded tracks for instant replay. Oldest tracks leave first.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
+        .child(text("Played tracks, oldest removed first").font(type_::LABEL).color(t.text_secondary).wrap())
         .child(
             SegmentedControl::new(&CAP_LABELS, selected)
-                .label("Audio cache limit")
+                .label("Cache limit")
                 .fit()
                 .on_pick(|s: &mut State, index: usize, _: &mut Tx| s.set_cache_limit_index(index))
                 .build(k),
         )
-        .child(actions)
-        .child(
-            text("Clearing removes audio, stream URLs and thumbnails; your session stays.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
+        .child(actions);
     section("section-storage", "Storage", t, card("card-storage", t, vec![body]))
 }
 
 fn account_section(s: &State, t: &Theme, k: &Kit) -> El {
     let (title, description) = if s.account.signed_in {
-        ("Signed in", "Your YouTube Music account is active in this window.")
+        ("Signed in", "")
     } else if s.account.signing_in {
-        ("Signing in…", "Finish signing in in the Google window.")
+        ("Signing in…", "Finish sign-in in the Google window")
     } else {
-        ("Not signed in", "Sign in to see your liked songs and playlists.")
+        ("Not signed in", "Sign in to see liked songs")
     };
     let (label, variant, action_sign_in) = if s.account.signed_in {
         ("Sign out", ButtonVariant::Outline, false)
@@ -329,7 +392,7 @@ fn about_section(t: &Theme, k: &Kit) -> El {
         .key("about-links")
         .gap(16.0)
         .items_center()
-        .child(Link::new("GitHub repository").href(REPO_URL).build(k).key("link-repo"))
+        .child(Link::new("GitHub").href(REPO_URL).build(k).key("link-repo"))
         .child(Link::new("Report an issue").href(ISSUES_URL).build(k).key("link-issues"))
         .child(text("GPL-3.0-only").font(type_::LABEL).color(t.text_secondary));
     let body = col()
@@ -351,12 +414,7 @@ fn about_section(t: &Theme, k: &Kit) -> El {
                         .color(t.text_secondary),
                 ),
         )
-        .child(
-            text("A native YouTube Music client for Linux and Windows, drawn with Rune.")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        )
+        .child(text("Native YouTube Music client").font(type_::LABEL).color(t.text_secondary).wrap())
         .child(links);
     section("section-about", "About", t, card("card-about", t, vec![body]))
 }

@@ -1,5 +1,4 @@
-//! Windows install and uninstall: copy the runtime files to `%LOCALAPPDATA%\\Programs\\ytm`, make a
-//! Start menu shortcut that carries the AppUserModelID, and register an uninstall entry under HKCU.
+//! Windows install and uninstall.
 #![allow(unsafe_code)]
 
 use std::fs;
@@ -35,9 +34,9 @@ pub(crate) fn install(args: &[String]) -> Result<String, String> {
         return Err(format!("{INSTALL_USAGE} (unexpected argument \"{extra}\")"));
     }
     let paths = WindowsPaths::from_env()?;
-    let exe = std::env::current_exe().map_err(|err| format!("cannot find ytm.exe: {err}"))?;
+    let exe = std::env::current_exe().map_err(|err| format!("Couldn't find ytm.exe: {err}"))?;
     install_at(&paths, &exe)?;
-    Ok(format!("Installed {DISPLAY_NAME} in {}. Open it from the Start menu.", paths.install_dir.display()))
+    Ok(format!("Installed to {}.", paths.install_dir.display()))
 }
 
 pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
@@ -57,15 +56,16 @@ pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
         remove_dir_if_exists(&paths.data_dir)?;
     }
     Ok(match (purge, deferred) {
-        (true, true) => "Uninstalled ytm and removed your data. The install folder is removed in a few seconds.".into(),
-        (false, true) => "Uninstalled ytm. Your data is kept. The install folder is removed in a few seconds.".into(),
-        (true, false) => "Uninstalled ytm and removed your data.".into(),
-        (false, false) => "Uninstalled ytm. Your data is kept.".into(),
+        (true, true) => "Uninstalled ytm. Data removed. Install folder is removed shortly.".into(),
+        (false, true) => "Uninstalled ytm. Data kept. Install folder is removed shortly.".into(),
+        (true, false) => "Uninstalled ytm. Data removed.".into(),
+        (false, false) => "Uninstalled ytm. Data kept.".into(),
     })
 }
 
 fn install_at(paths: &WindowsPaths, current_exe: &Path) -> Result<(), String> {
-    let source_dir = current_exe.parent().ok_or_else(|| format!("{} has no parent folder", current_exe.display()))?;
+    let source_dir =
+        current_exe.parent().ok_or_else(|| format!("Couldn't find parent folder of {}", current_exe.display()))?;
     let mut missing = Vec::new();
     for name in RUNTIME_FILES {
         let source = runtime_source(name, source_dir, current_exe);
@@ -74,11 +74,11 @@ fn install_at(paths: &WindowsPaths, current_exe: &Path) -> Result<(), String> {
         }
     }
     if !missing.is_empty() {
-        return Err(format!("cannot install: {} not found in {}", missing.join(", "), source_dir.display()));
+        return Err(format!("Couldn't install: missing {} in {}", missing.join(", "), source_dir.display()));
     }
 
     fs::create_dir_all(&paths.install_dir)
-        .map_err(|err| format!("cannot create {}: {err}", paths.install_dir.display()))?;
+        .map_err(|err| format!("Couldn't create {}: {err}", paths.install_dir.display()))?;
     for name in RUNTIME_FILES {
         let source = runtime_source(name, source_dir, current_exe);
         let dest = paths.install_dir.join(name);
@@ -86,7 +86,7 @@ fn install_at(paths: &WindowsPaths, current_exe: &Path) -> Result<(), String> {
             continue;
         }
         fs::copy(&source, &dest)
-            .map_err(|err| format!("cannot copy {} to {}: {err}", source.display(), dest.display()))?;
+            .map_err(|err| format!("Couldn't copy {} to {}: {err}", source.display(), dest.display()))?;
     }
     let _com = Com::init()?;
     create_shortcut(paths)?;
@@ -99,36 +99,39 @@ fn runtime_source(name: &str, source_dir: &Path, current_exe: &Path) -> PathBuf 
 }
 
 fn create_shortcut(paths: &WindowsPaths) -> Result<(), String> {
-    let parent = paths.shortcut.parent().ok_or_else(|| format!("{} has no parent folder", paths.shortcut.display()))?;
-    fs::create_dir_all(parent).map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    let parent = paths
+        .shortcut
+        .parent()
+        .ok_or_else(|| format!("Couldn't find parent folder of {}", paths.shortcut.display()))?;
+    fs::create_dir_all(parent).map_err(|err| format!("Couldn't create {}: {err}", parent.display()))?;
 
     let link: IShellLinkW =
         unsafe { CoCreateInstance(&ShellLink, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) }
-            .map_err(|err| format!("CoCreateInstance(ShellLink): {err}"))?;
+            .map_err(|err| format!("Couldn't create shortcut: {err}"))?;
     let target = HSTRING::from(paths.exe.as_path());
     let working_dir = HSTRING::from(paths.install_dir.as_path());
     let description = HSTRING::from(DISPLAY_NAME);
     unsafe {
-        link.SetPath(&target).map_err(|err| format!("IShellLinkW::SetPath: {err}"))?;
-        link.SetWorkingDirectory(&working_dir).map_err(|err| format!("IShellLinkW::SetWorkingDirectory: {err}"))?;
-        link.SetDescription(&description).map_err(|err| format!("IShellLinkW::SetDescription: {err}"))?;
-        link.SetIconLocation(&target, 0).map_err(|err| format!("IShellLinkW::SetIconLocation: {err}"))?;
+        link.SetPath(&target).map_err(|err| format!("Couldn't set shortcut target: {err}"))?;
+        link.SetWorkingDirectory(&working_dir).map_err(|err| format!("Couldn't set shortcut folder: {err}"))?;
+        link.SetDescription(&description).map_err(|err| format!("Couldn't set shortcut description: {err}"))?;
+        link.SetIconLocation(&target, 0).map_err(|err| format!("Couldn't set shortcut icon: {err}"))?;
     }
-    let store: IPropertyStore = link.cast().map_err(|err| format!("IShellLinkW -> IPropertyStore: {err}"))?;
+    let store: IPropertyStore = link.cast().map_err(|err| format!("Couldn't read shortcut properties: {err}"))?;
     set_property_string(&store, &PKEY_AppUserModel_ID, APP_ID)?;
-    unsafe { store.Commit() }.map_err(|err| format!("IPropertyStore::Commit: {err}"))?;
-    let file: IPersistFile = link.cast().map_err(|err| format!("IShellLinkW -> IPersistFile: {err}"))?;
+    unsafe { store.Commit() }.map_err(|err| format!("Couldn't save shortcut properties: {err}"))?;
+    let file: IPersistFile = link.cast().map_err(|err| format!("Couldn't write shortcut: {err}"))?;
     let shortcut = HSTRING::from(paths.shortcut.as_path());
-    unsafe { file.Save(&shortcut, true) }.map_err(|err| format!("IPersistFile::Save: {err}"))?;
+    unsafe { file.Save(&shortcut, true) }.map_err(|err| format!("Couldn't write shortcut: {err}"))?;
     Ok(())
 }
 
 fn set_property_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> Result<(), String> {
     let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-    // PROPVARIANT's Drop calls PropVariantClear, which frees the string with CoTaskMemFree.
+    // PROPVARIANT drop calls PropVariantClear, which frees the string.
     let ptr = unsafe { CoTaskMemAlloc(wide.len() * std::mem::size_of::<u16>()) } as *mut u16;
     if ptr.is_null() {
-        return Err("cannot allocate memory for the shortcut property".into());
+        return Err("Couldn't create shortcut: out of memory".into());
     }
     unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len()) };
     let propvar = PROPVARIANT {
@@ -142,7 +145,7 @@ fn set_property_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -
             }),
         },
     };
-    unsafe { store.SetValue(key, &propvar) }.map_err(|err| format!("IPropertyStore::SetValue: {err}"))
+    unsafe { store.SetValue(key, &propvar) }.map_err(|err| format!("Couldn't set shortcut property: {err}"))
 }
 
 fn write_uninstall_entry(paths: &WindowsPaths) -> Result<(), String> {
@@ -162,7 +165,7 @@ fn write_uninstall_entry(paths: &WindowsPaths) -> Result<(), String> {
         )
     };
     if status != ERROR_SUCCESS {
-        return Err(format!("cannot create HKCU\\{}: {:?} (0x{:08X})", paths.registry_key, status, status.0));
+        return Err(format!("Couldn\'t register uninstall entry: {:?} (0x{:08X})", status, status.0));
     }
     let key = RegKey(key);
     let install_location = paths.install_dir.display().to_string();
@@ -185,7 +188,7 @@ fn set_reg_string(key: HKEY, name: &str, value: &str) -> Result<(), String> {
     let bytes = wide_bytes(value);
     let status = unsafe { RegSetValueExW(key, &wide_name, None, REG_SZ, Some(&bytes)) };
     if status != ERROR_SUCCESS {
-        return Err(format!("cannot set registry value {name}: {:?} (0x{:08X})", status, status.0));
+        return Err(format!("Couldn't set uninstall entry {name}: {:?} (0x{:08X})", status, status.0));
     }
     Ok(())
 }
@@ -205,7 +208,7 @@ fn remove_uninstall_entry(paths: &WindowsPaths) -> Result<(), String> {
     if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
         Ok(())
     } else {
-        Err(format!("cannot remove HKCU\\{}: {:?} (0x{:08X})", paths.registry_key, status, status.0))
+        Err(format!("Couldn\'t remove uninstall entry: {:?} (0x{:08X})", status, status.0))
     }
 }
 
@@ -213,12 +216,11 @@ fn remove_shortcut(paths: &WindowsPaths) -> Result<(), String> {
     match fs::remove_file(&paths.shortcut) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("cannot remove {}: {err}", paths.shortcut.display())),
+        Err(err) => Err(format!("Couldn't remove {}: {err}", paths.shortcut.display())),
     }
 }
 
-/// Removes the install folder. When uninstall runs from the installed executable, the executable
-/// itself is locked, so a detached command removes the folder after this process exits.
+/// Removes the install folder; deferred when the running exe locks it.
 fn remove_install_dir(paths: &WindowsPaths, current_exe: Option<&Path>) -> Result<bool, String> {
     if !paths.install_dir.exists() {
         return Ok(false);
@@ -230,7 +232,7 @@ fn remove_install_dir(paths: &WindowsPaths, current_exe: Option<&Path>) -> Resul
 
     if !running_from_install {
         fs::remove_dir_all(&paths.install_dir)
-            .map_err(|err| format!("cannot remove {}: {err}", paths.install_dir.display()))?;
+            .map_err(|err| format!("Couldn't remove {}: {err}", paths.install_dir.display()))?;
         return Ok(false);
     }
 
@@ -262,14 +264,14 @@ fn schedule_rmdir(dir: &Path) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|err| format!("cannot schedule removal of {}: {err}", dir.display()))
+        .map_err(|err| format!("Couldn't schedule removal of {}: {err}", dir.display()))
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("cannot remove {}: {err}", path.display())),
+        Err(err) => Err(format!("Couldn't remove {}: {err}", path.display())),
     }
 }
 
@@ -295,7 +297,7 @@ struct Com;
 impl Com {
     fn init() -> Result<Self, String> {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        hr.ok().map_err(|err| format!("CoInitializeEx: {err}"))?;
+        hr.ok().map_err(|err| format!("Couldn't set up COM: {err}"))?;
         Ok(Self)
     }
 }

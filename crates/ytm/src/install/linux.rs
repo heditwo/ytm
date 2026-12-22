@@ -1,5 +1,4 @@
-//! Linux install and uninstall: copy the executable, desktop entry and icons into the user's
-//! `XDG` folders.
+//! Linux install and uninstall into XDG directories.
 
 use std::fs;
 use std::io;
@@ -21,9 +20,9 @@ pub(crate) fn install(args: &[String]) -> Result<String, String> {
         return Err(format!("{INSTALL_USAGE} (unexpected argument \"{extra}\")"));
     }
     let paths = LinuxPaths::from_env()?;
-    let exe = std::env::current_exe().map_err(|err| format!("cannot find the ytm executable: {err}"))?;
+    let exe = std::env::current_exe().map_err(|err| format!("Couldn't find ytm: {err}"))?;
     install_at(&paths, &exe)?;
-    Ok("Installed ytm. Make sure ~/.local/bin is on PATH.".into())
+    Ok(format!("Installed to {}.\nAdd ~/.local/bin to PATH.", paths.bin.display()))
 }
 
 pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
@@ -36,11 +35,7 @@ pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
     }
     let paths = LinuxPaths::from_env()?;
     uninstall_at(&paths, purge)?;
-    Ok(if purge {
-        "Uninstalled ytm and removed your data.".into()
-    } else {
-        "Uninstalled ytm. Your data is kept.".into()
-    })
+    Ok(if purge { "Uninstalled ytm. Data removed.".into() } else { "Uninstalled ytm. Data kept.".into() })
 }
 
 fn install_at(paths: &LinuxPaths, exe: &Path) -> Result<(), String> {
@@ -69,26 +64,26 @@ fn install_exe(exe: &Path, dest: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| format!("Couldn't create {}: {err}", parent.display()))?;
     }
-    fs::copy(exe, dest).map_err(|err| format!("cannot copy {} to {}: {err}", exe.display(), dest.display()))?;
+    fs::copy(exe, dest).map_err(|err| format!("Couldn't copy {} to {}: {err}", exe.display(), dest.display()))?;
     fs::set_permissions(dest, fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("cannot make {} executable: {err}", dest.display()))?;
+        .map_err(|err| format!("Couldn't make {} executable: {err}", dest.display()))?;
     Ok(())
 }
 
 fn write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| format!("Couldn't create {}: {err}", parent.display()))?;
     }
-    fs::write(path, contents).map_err(|err| format!("cannot write {}: {err}", path.display()))
+    fs::write(path, contents).map_err(|err| format!("Couldn't write {}: {err}", path.display()))
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("cannot remove {}: {err}", path.display())),
+        Err(err) => Err(format!("Couldn't remove {}: {err}", path.display())),
     }
 }
 
@@ -96,7 +91,7 @@ fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("cannot remove {}: {err}", path.display())),
+        Err(err) => Err(format!("Couldn't remove {}: {err}", path.display())),
     }
 }
 

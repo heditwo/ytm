@@ -3,8 +3,7 @@ use ytm_core::{MediaCommand, MediaControls};
 
 use super::State;
 
-/// Keys that reach here had no focused control to take them, so typing in search never
-/// triggers them.
+/// Keys with no focused control; typing in search never triggers them.
 pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Escape => {

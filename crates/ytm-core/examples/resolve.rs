@@ -1,4 +1,4 @@
-//! Prints the stream for each track ID: user agent, then URL, one pair per line.
+//! Prints user agent and stream URL per track ID.
 //! `cargo run --release -p ytm-core --example resolve -- <id>...`
 
 #![allow(clippy::print_stdout)]

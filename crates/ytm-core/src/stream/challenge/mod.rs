@@ -1,18 +1,6 @@
-//! YouTube's JavaScript challenges.
-//!
-//! Stream URLs carry two challenges that only YouTube's player script can answer: `n`, which
-//! YouTube throttles to a crawl when wrong, and `sig`, without which some URLs are refused. The
-//! functions that answer them are hidden in a 3 MB player script that changes every week or two.
-//!
-//! ytm uses yt-dlp's solver scripts (yt-dlp/ejs, vendored in `vendor/ejs`) in two steps:
-//!
-//! 1. Once per player version, [`preprocess`] parses the player and cuts out the two functions.
-//!    That takes a JavaScript parser running in JavaScript, so it runs in the fastest runtime
-//!    available (Deno or Node 0.7 s, QuickJS 4.5 s) and the result is kept on disk.
-//! 2. The [`engine`] keeps those functions loaded in an embedded QuickJS, where each answer
-//!    takes under a millisecond.
-//!
-//! yt-dlp itself repeats step 1 for every track, which is where its seconds per track go.
+//! YouTube's `n` and `sig` challenges, answered with yt-dlp's vendored solver (yt-dlp/ejs).
+//! Once per player version, [`preprocess`] cuts the two functions out of the player script
+//! (cached on disk); the embedded QuickJS [`engine`] answers each challenge in under 1 ms.
 
 mod engine;
 mod preprocess;
@@ -27,20 +15,17 @@ use tokio::runtime::Handle;
 use crate::{Error, Result};
 use engine::Engine;
 
-/// How long to trust the player version before asking YouTube again.
 const PLAYER_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// Preprocessed players to keep on disk, newest first.
+/// Kept preprocessed players, newest first.
 const KEEP_PLAYERS: usize = 3;
-/// Longest a caller waits for another caller's preparation before falling back.
 const PLAYER_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longest the iframe API or player script request may take.
 const PLAYER_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A YouTube player version, ready to answer challenges.
+/// Player version ready to answer challenges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Player {
     pub(crate) id: String,
-    /// The player's signature timestamp, which the player API request must send.
+    /// Signature timestamp the player API request must send.
     pub(crate) sts: u32,
 }
 
@@ -55,8 +40,7 @@ pub(crate) struct Challenges {
     http: reqwest::Client,
     dir: PathBuf,
     engine: Engine,
-    /// The ready player and whether another caller is preparing one. The lock is never held
-    /// across network I/O or preprocessing; waiters sleep on the condvar with a deadline.
+    /// Lock never held across I/O or preprocessing; waiters sleep on the condvar.
     current: Mutex<Current>,
     ready: Condvar,
     wait_timeout: Duration,
@@ -79,8 +63,7 @@ impl Challenges {
         }
     }
 
-    /// The current player, loaded and ready. Slow only when YouTube has shipped a new player
-    /// since the last run.
+    /// Current player, loaded; slow only after YouTube ships a new player.
     pub(crate) fn player(&self) -> Result<Player> {
         self.player_within(self.wait_timeout)
     }
@@ -141,13 +124,11 @@ impl Challenges {
         }
     }
 
-    /// The JavaScript runtimes for yt-dlp's `--js-runtimes`, fastest first, as this machine
-    /// measured them.
+    /// This machine's JS runtimes for yt-dlp, fastest first.
     pub(crate) fn ytdlp_js_runtimes(&self) -> Vec<String> {
         runtimes::chain(&self.dir).iter().map(runtimes::Runtime::ytdlp_spec).collect()
     }
 
-    /// Answers the challenges, in order.
     pub(crate) fn solve(
         &self,
         player: &Player,
@@ -220,7 +201,7 @@ fn challenge_error(message: &str) -> Error {
     Error::Challenge(message.to_owned())
 }
 
-/// The player version YouTube serves now, from the small iframe API script.
+/// Player version YouTube serves now, from the iframe API script.
 async fn current_player_id(http: &reqwest::Client, url: &str) -> Result<String> {
     let script = http.get(url).send().await?.error_for_status()?.text().await?;
     parse_player_id(&script).ok_or_else(|| challenge_error("no player version in iframe_api"))

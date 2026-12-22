@@ -1,5 +1,4 @@
-//! Song lyrics from YouTube Music: time-synced when the Android Music endpoint offers them,
-//! plain text otherwise, cached per track on disk.
+//! Lyrics from YouTube Music: timed when available, plain text otherwise, cached per track.
 
 use std::fs;
 use std::path::PathBuf;
@@ -17,7 +16,7 @@ const TIMED_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricLine {
-    /// Milliseconds from the start of the track. Zero for plain lyrics.
+    /// Milliseconds from track start; 0 for plain lyrics.
     pub start_ms: u32,
     pub text: String,
 }
@@ -25,9 +24,9 @@ pub struct LyricLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lyrics {
     pub lines: Vec<LyricLine>,
-    /// True when `lines` carry timestamps from YouTube Music's timed lyrics model.
+    /// Whether `lines` carry timestamps.
     pub synced: bool,
-    /// Lyrics source, such as "Source: Musixmatch".
+    /// Source line, such as "Source: Musixmatch".
     pub source: String,
 }
 
@@ -41,7 +40,7 @@ impl Lyrics {
         self.lines.iter().all(|line| line.text.trim().is_empty())
     }
 
-    /// The line that contains `position_ms`, or `None` before the first line.
+    /// Line active at `position_ms`, or `None` before the first line.
     pub fn current_line(&self, position_ms: u32) -> Option<usize> {
         if !self.synced {
             return None;
@@ -50,13 +49,13 @@ impl Lyrics {
     }
 }
 
-/// Index of the last synced line that started at or before `position_ms`.
+/// Index of the last line starting at or before `position_ms`.
 pub fn current_line(lines: &[LyricLine], position_ms: u32) -> Option<usize> {
     let next = lines.partition_point(|line| line.start_ms <= position_ms);
     next.checked_sub(1)
 }
 
-/// Fetches lyrics and caches them as one small JSON file per track.
+/// Fetches lyrics, one JSON cache file per track.
 pub struct LyricsService {
     rt: Handle,
     rp: RustyPipe,
@@ -69,14 +68,13 @@ impl LyricsService {
         Self { rt, rp, http, cache_dir }
     }
 
-    /// Returns lyrics from the disk cache when present, timestamped with the cache entry.
+    /// Cached lyrics, if present.
     pub fn cached(&self, video_id: &str) -> Option<Option<Lyrics>> {
         let raw = fs::read_to_string(self.cache_file(video_id)).ok()?;
         let value: Value = serde_json::from_str(&raw).ok()?;
         lyrics_from_cached(&value)
     }
 
-    /// Fetches lyrics for a track, reading or writing the disk cache.
     pub fn get(&self, video_id: &str) -> Result<Option<Lyrics>> {
         if let Some(cached) = self.cached(video_id) {
             return Ok(cached);
@@ -157,12 +155,12 @@ impl LyricsService {
             paths::write_private(&self.cache_file(video_id), &raw)
         })();
         if let Err(err) = result {
-            eprintln!("ytm: could not cache lyrics: {err}");
+            eprintln!("ytm: cache lyrics: {err}");
         }
     }
 }
 
-/// The timed lyrics model in a browse response for the Android Music client.
+/// Timed lyrics from the Android Music browse response.
 fn parse_timed_response(response: &Value) -> Option<Lyrics> {
     let data = response
         .pointer("/contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData")?;
@@ -188,7 +186,7 @@ fn milliseconds(value: &Value) -> Option<u32> {
     value.as_str()?.parse::<f64>().ok().map(|ms| ms.max(0.0).min(f64::from(u32::MAX)) as u32)
 }
 
-/// The plain description shelf in a browse response for the web Music client.
+/// Plain lyrics from the web Music browse response.
 #[cfg(test)]
 fn parse_plain_response(response: &Value) -> Option<Lyrics> {
     let shelf = response

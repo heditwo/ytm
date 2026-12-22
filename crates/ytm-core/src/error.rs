@@ -4,9 +4,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("YouTube request failed: {0}")]
+    #[error("youtube request: {0}")]
     YouTube(#[from] rustypipe::error::Error),
-    #[error("HTTP request failed: {0}")]
+    #[error("http request: {0}")]
     Http(#[from] reqwest::Error),
     #[error("library database: {0}")]
     Database(#[from] rusqlite::Error),
@@ -16,14 +16,16 @@ pub enum Error {
     YtDlp(String),
     #[error("no playable audio: {0}")]
     NoStream(String),
-    #[error("YouTube JavaScript challenge: {0}")]
+    #[error("challenge: {0}")]
     Challenge(String),
     #[error("sign-in: {0}")]
     SignIn(String),
-    #[error("YouTube no longer accepts the saved session; sign in again")]
+    #[error("session expired; sign in again")]
     SessionExpired,
-    #[error("system media controls: {0}")]
+    #[error("media controls: {0}")]
     MediaControls(String),
+    #[error("update: {0}")]
+    Update(String),
     #[error("{0}")]
     Action(String),
     #[error("no {0} directory")]
@@ -33,7 +35,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// Whether the failure looks like no network connection, rather than YouTube refusing.
+    /// Whether the failure looks like no network connection.
     pub fn is_offline(&self) -> bool {
         match self {
             Self::Http(err) => err.is_connect() || err.is_timeout() || offline_text(&err.to_string()),
@@ -74,13 +76,13 @@ impl From<libmpv2::Error> for Error {
 
 impl From<tungstenite::Error> for Error {
     fn from(err: tungstenite::Error) -> Self {
-        Self::SignIn(format!("browser DevTools connection: {err}"))
+        Self::SignIn(format!("devtools connection: {err}"))
     }
 }
 
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
-        Self::SignIn(format!("browser DevTools reply: {err}"))
+        Self::SignIn(format!("devtools reply: {err}"))
     }
 }
 

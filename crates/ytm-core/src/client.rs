@@ -17,16 +17,15 @@ use crate::lyrics::LyricsService;
 use crate::paths::Paths;
 use crate::settings::Settings;
 use crate::stream::Streams;
+use crate::update::Updates;
 use crate::user_library::UserLibrary;
 
-/// Time to reach a server before a request fails.
+/// Connect timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest silence between bytes of a response. Streaming downloads stay alive as long as data
-/// arrives, while a stalled server fails instead of keeping a task blocked.
+/// Longest silence between response bytes; streaming downloads stay alive while data arrives.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The shared HTTP client: bounded connect and per-read idle time, with no total timeout so
-/// audio streaming and downloads can finish.
+/// Shared HTTP client: bounded connect and idle time, no total timeout for audio streaming.
 pub(crate) fn http_client() -> reqwest::Client {
     http_client_with(CONNECT_TIMEOUT, READ_TIMEOUT)
 }
@@ -39,10 +38,8 @@ pub(crate) fn http_client_with(connect: Duration, read: Duration) -> reqwest::Cl
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// The services behind ytm, sharing one async runtime and one YouTube client.
-///
-/// Every method blocks. Sign-in and sign-out go through `Client` rather than an `Auth`
-/// service because they also invalidate stream URLs resolved for the previous session.
+/// Services behind ytm, sharing one runtime and YouTube client. All methods block.
+/// Sign-in goes through `Client` because it invalidates resolved stream URLs.
 pub struct Client {
     catalog: Catalog,
     discover: Discover,
@@ -56,7 +53,8 @@ pub struct Client {
     artwork: Artwork,
     auth: Auth,
     paths: Paths,
-    // Declared last so it drops after the services that hold its handle.
+    updates: Updates,
+    // Declared last: drops after the services holding its handle.
     _runtime: Arc<Runtime>,
 }
 
@@ -75,6 +73,7 @@ impl Client {
         };
         let rt = runtime.handle().clone();
         let http = http_client();
+        let updates = Updates::with_http(http.clone());
         let library = Arc::new(Library::open(&paths.library_db())?);
         let streams = Arc::new(Streams::new(
             rt.clone(),
@@ -104,6 +103,7 @@ impl Client {
             artwork: Artwork::new(rt.clone(), http, paths.thumbnails(), paths.downloads_covers()),
             auth: Auth::new(rt, rustypipe, paths.clone()),
             paths,
+            updates,
             _runtime: runtime,
         })
     }
@@ -148,19 +148,22 @@ impl Client {
         &self.artwork
     }
 
+    pub fn updates(&self) -> &Updates {
+        &self.updates
+    }
+
     pub fn is_signed_in(&self) -> bool {
         self.auth.is_signed_in()
     }
 
-    /// Opens Google's sign-in page in a browser window that ytm owns and waits until the user
-    /// finishes. This is how ytm signs in on every platform; see [`crate::auth`] for why.
+    /// Signs in through the browser window; see `crate::auth`.
     pub fn sign_in_with_window(&self) -> Result<()> {
         self.auth.sign_in_with_window()?;
         self.streams.invalidate();
         Ok(())
     }
 
-    /// For machines without a browser: a Netscape cookies.txt file exported elsewhere.
+    /// Signs in with a Netscape cookies.txt file exported from a browser.
     pub fn sign_in_with_cookies_txt(&self, cookies_txt: &str) -> Result<()> {
         self.auth.sign_in_with_cookies_txt(cookies_txt)?;
         self.streams.invalidate();
@@ -173,12 +176,12 @@ impl Client {
         Ok(())
     }
 
-    /// The data folder: library, settings and the signed-in session.
+    /// Data folder: library, settings and session.
     pub fn data_dir(&self) -> &std::path::Path {
         self.paths.data()
     }
 
-    /// Clears cached audio, stream URLs and thumbnails. The session and library stay.
+    /// Clears cached audio, stream URLs and thumbnails; keeps session and library.
     pub fn clear_cache(&self) -> Result<()> {
         self.streams.clear_caches();
         self.paths.clear_cache()

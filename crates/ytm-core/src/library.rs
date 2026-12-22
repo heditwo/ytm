@@ -36,8 +36,7 @@ const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS reported_plays_by_track ON reported_plays(track_id, reported_at);
 ";
 
-/// The local play history, in SQLite. It works signed out and needs no network, so the app can
-/// show something the moment it opens.
+/// Local play history in SQLite; works signed out and offline.
 pub struct Library {
     db: Mutex<Connection>,
 }
@@ -65,7 +64,7 @@ impl Library {
         Ok(())
     }
 
-    /// Records that ytm sent a play report to YouTube for `track_id` from this machine.
+    /// Records a play report sent from this machine for `track_id`.
     pub fn record_reported(&self, track_id: &str) -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         self.record_reported_at(track_id, now)
@@ -80,8 +79,7 @@ impl Library {
         Ok(())
     }
 
-    /// Track ids ytm reported from this machine at or after `since` (Unix seconds), with each
-    /// track's latest report time.
+    /// Reported track IDs since `since` (Unix seconds) with latest report time.
     pub fn reported_since(&self, since: i64) -> Result<HashMap<String, i64>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare_cached(
@@ -93,7 +91,7 @@ impl Library {
         rows.collect::<rusqlite::Result<HashMap<_, _>>>().map_err(Into::into)
     }
 
-    /// Each played track once, most recently played first.
+    /// Played tracks once each, most recent first.
     pub fn recent(&self, limit: usize) -> Result<Vec<Track>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare_cached(
@@ -108,7 +106,7 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Replaces the saved liked list with `tracks`, preserving order.
+    /// Replaces the liked list, preserving order.
     pub fn save_liked(&self, tracks: &[Track]) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -124,7 +122,7 @@ impl Library {
         Ok(())
     }
 
-    /// The saved liked songs, in their original order.
+    /// Liked songs in original order.
     pub fn liked(&self) -> Result<Vec<Track>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare_cached(

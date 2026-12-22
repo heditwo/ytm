@@ -9,18 +9,18 @@ use tokio::runtime::Handle;
 
 use crate::{Error, Result};
 
-/// The largest cached thumbnail folder may grow to.
+/// Max size of the thumbnail cache folder.
 const THUMBS_LIMIT_BYTES: u64 = 200 * 1024 * 1024;
-/// A trim brings the folder down to this size, so it does not rescan on every write.
+/// Trim target after the limit, to avoid rescanning on every write.
 const THUMBS_TRIM_BYTES: u64 = 160 * 1024 * 1024;
-/// The largest artwork response body accepted.
+/// Artwork response size limit.
 const MAX_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 struct ThumbsState {
     bytes: Option<u64>,
 }
 
-/// Album art, cached on disk so a list shows its covers without the network after the first time.
+/// Album art cached on disk for offline lists.
 pub struct Artwork {
     rt: Handle,
     http: reqwest::Client,
@@ -34,7 +34,6 @@ impl Artwork {
         Self { rt, http, dir, offline_dir, thumbs: Mutex::new(ThumbsState { bytes: None }) }
     }
 
-    /// The encoded image at `url`.
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         let key = cache_key(url);
         if let Ok(bytes) = std::fs::read(self.offline_dir.join(&key)) {

@@ -1,4 +1,4 @@
-//! Likes, playlist dialogs and playlist edits, with toasts for each outcome.
+//! Likes, playlist dialogs and playlist edits.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -139,7 +139,6 @@ impl State {
         self.playback.now_playing().is_some_and(|track| self.is_liked(&track.id))
     }
 
-    /// Toggles the like state of the track in the player bar.
     #[allow(dead_code)]
     pub(crate) fn toggle_like_current(&mut self) {
         if let Some(track) = self.playback.now_playing().cloned() {
@@ -243,23 +242,22 @@ impl State {
             handle.update(move |s, _| match result {
                 Ok(()) => {
                     match rating {
-                        Rating::Like => s.show_toast("Added to liked songs"),
+                        Rating::Like => s.show_toast("Liked"),
                         Rating::Dislike => s.show_toast(format!("Disliked “{title}”")),
-                        Rating::None => s.show_toast("Removed from liked songs"),
+                        Rating::None => s.show_toast("Like removed"),
                     }
                     s.schedule_liked_refresh();
                 }
                 Err(err) => {
                     s.rollback_rating(&rated_track, snapshot);
                     s.library.liked_sync.forget(&id, expected_liked);
-                    s.show_error_toast("Could not update your liked songs", Some(err));
+                    s.show_error_toast("Couldn't update liked songs", Some(err));
                 }
             });
         });
     }
 
-    /// Schedules one delayed liked-list reconciliation after the edits settle. Further ratings
-    /// before it runs join the same refresh.
+    /// Debounces liked-list refresh; further ratings join it.
     fn schedule_liked_refresh(&mut self) {
         if !self.account.signed_in {
             return;
@@ -275,8 +273,7 @@ impl State {
         });
     }
 
-    /// Fetches the liked list. The scheduled refresh asks only for the first page (the newest
-    /// 100 tracks) and falls back to the full list only when an edit is not reflected there.
+    /// Refreshes liked songs, fetching only the first page when possible.
     fn start_liked_refresh(&mut self, first_page_only: bool) {
         if !self.account.signed_in {
             return;
@@ -301,12 +298,12 @@ impl State {
                 Ok(LikedRefresh::Page(page)) => {
                     let merged = merge_liked_first_page(&base, page);
                     if let Err(err) = client.library().save_liked(&merged) {
-                        eprintln!("ytm: could not save liked songs: {err}");
+                        eprintln!("ytm: couldn't save liked songs: {err}");
                     }
                 }
                 Ok(LikedRefresh::Full(tracks)) => {
                     if let Err(err) = client.library().save_liked(tracks) {
-                        eprintln!("ytm: could not save liked songs: {err}");
+                        eprintln!("ytm: couldn't save liked songs: {err}");
                     }
                 }
                 Err(_) => {}
@@ -325,7 +322,7 @@ impl State {
                         s.set_liked_tracks(&tracks);
                         s.browse.set_liked_cache(tracks);
                     }
-                    Err(err) => s.show_error_toast("Could not refresh liked songs", Some(err)),
+                    Err(err) => s.show_error_toast("Couldn't refresh liked songs", Some(err)),
                 }
             });
         });
@@ -345,7 +342,6 @@ impl State {
         self.library.liked_sync.clear();
     }
 
-    /// Re-reads playlists and the open collection after YouTube has had a moment to apply an edit.
     fn refresh_after_edit(&self, open_collection: Option<String>) {
         let handle = self.handle.clone();
         let _ = rune::task::spawn_after("ytm-edit-refresh", Duration::from_millis(900), move || {
@@ -364,7 +360,7 @@ impl State {
 
     pub(crate) fn open_new_playlist_dialog(&mut self, track: Option<Track>) {
         if !self.account.signed_in {
-            self.show_error_toast("Sign in to create playlists", None);
+            self.show_error_toast("Sign in to edit playlists", None);
             return;
         }
         self.library.dialog = Some(PlaylistDialog::New { name: TextEdit::new(""), track });
@@ -372,7 +368,7 @@ impl State {
 
     pub(crate) fn open_rename_playlist_dialog(&mut self, id: &str, title: &str) {
         if !self.account.signed_in {
-            self.show_error_toast("Sign in to rename playlists", None);
+            self.show_error_toast("Sign in to edit playlists", None);
             return;
         }
         self.library.dialog =
@@ -381,7 +377,7 @@ impl State {
 
     pub(crate) fn open_delete_playlist_dialog(&mut self, id: &str, title: &str) {
         if !self.account.signed_in {
-            self.show_error_toast("Sign in to delete playlists", None);
+            self.show_error_toast("Sign in to edit playlists", None);
             return;
         }
         self.library.dialog = Some(PlaylistDialog::Delete { id: id.to_owned(), title: title.to_owned() });
@@ -398,12 +394,12 @@ impl State {
                 let title = name.text.trim().to_owned();
                 if title.is_empty() {
                     self.library.dialog = Some(PlaylistDialog::New { name, track });
-                    self.show_error_toast("Playlist name cannot be empty", None);
+                    self.show_error_toast("Enter a playlist name", None);
                     return;
                 }
                 if !valid_playlist_title(&title) {
                     self.library.dialog = Some(PlaylistDialog::New { name, track });
-                    self.show_error_toast("Playlist name cannot contain < or >", None);
+                    self.show_error_toast("Name can't contain < or >", None);
                     return;
                 }
                 self.create_playlist(title, track);
@@ -412,15 +408,15 @@ impl State {
                 let new_title = name.text.trim().to_owned();
                 if new_title.is_empty() {
                     self.library.dialog = Some(PlaylistDialog::Rename { id, title, name });
-                    self.show_error_toast("Playlist name cannot be empty", None);
+                    self.show_error_toast("Enter a playlist name", None);
                     return;
                 }
                 if !valid_playlist_title(&new_title) {
                     self.library.dialog = Some(PlaylistDialog::Rename { id, title, name });
-                    self.show_error_toast("Playlist name cannot contain < or >", None);
+                    self.show_error_toast("Name can't contain < or >", None);
                     return;
                 }
-                self.rename_playlist(id, title, new_title);
+                self.rename_playlist(id, new_title);
             }
             PlaylistDialog::Delete { id, title } => self.delete_playlist(id, title),
         }
@@ -437,7 +433,7 @@ impl State {
             let had_track = !video_ids.is_empty();
             handle.update(move |s, _| match result {
                 Ok(id) => {
-                    s.show_toast(format!("Created playlist “{created_title}”"));
+                    s.show_toast(format!("Created “{created_title}”"));
                     if !had_track {
                         s.open_collection(Collection {
                             id,
@@ -449,12 +445,12 @@ impl State {
                     }
                     s.refresh_after_edit(None);
                 }
-                Err(err) => s.show_error_toast("Could not create playlist", Some(err)),
+                Err(err) => s.show_error_toast("Couldn't create playlist", Some(err)),
             });
         });
     }
 
-    fn rename_playlist(&mut self, id: String, old_title: String, title: String) {
+    fn rename_playlist(&mut self, id: String, title: String) {
         let Some(client) = self.client() else { return };
         let handle = self.handle.clone();
         let new_title = title.clone();
@@ -463,10 +459,10 @@ impl State {
             handle.update(move |s, _| match result {
                 Ok(()) => {
                     s.apply_playlist_title(&id, &new_title);
-                    s.show_toast(format!("Renamed “{old_title}” to “{new_title}”"));
+                    s.show_toast(format!("Renamed to “{new_title}”"));
                     s.refresh_after_edit(None);
                 }
-                Err(err) => s.show_error_toast("Could not rename playlist", Some(err)),
+                Err(err) => s.show_error_toast("Couldn't rename playlist", Some(err)),
             });
         });
     }
@@ -482,10 +478,10 @@ impl State {
                     if matches!(&s.nav.page, Page::Collection(collection) if collection.id == id) {
                         s.leave_deleted_collection(&id);
                     }
-                    s.show_toast(format!("Deleted playlist “{title}”"));
+                    s.show_toast(format!("Deleted “{title}”"));
                     s.refresh_after_edit(None);
                 }
-                Err(err) => s.show_error_toast("Could not delete playlist", Some(err)),
+                Err(err) => s.show_error_toast("Couldn't delete playlist", Some(err)),
             });
         });
     }
@@ -505,7 +501,7 @@ impl State {
                     s.show_toast(format!("Added to “{title}”"));
                     s.refresh_after_edit(Some(id));
                 }
-                Err(err) => s.show_error_toast("Could not add to playlist", Some(err)),
+                Err(err) => s.show_error_toast("Couldn't add to playlist", Some(err)),
             });
         });
     }
@@ -521,7 +517,7 @@ impl State {
             .playlist_meta(playlist_id)
             .and_then(|meta| meta.set_video_ids.get(index).cloned().flatten())
         else {
-            self.show_error_toast("Could not remove this track from the playlist", None);
+            self.show_error_toast("Couldn't remove track from playlist", None);
             return;
         };
         let title = self.collection_title(playlist_id);
@@ -537,7 +533,7 @@ impl State {
                     s.show_toast(format!("Removed from “{title}”"));
                     s.refresh_after_edit(Some(id));
                 }
-                Err(err) => s.show_error_toast("Could not remove from playlist", Some(err)),
+                Err(err) => s.show_error_toast("Couldn't remove from playlist", Some(err)),
             });
         });
     }

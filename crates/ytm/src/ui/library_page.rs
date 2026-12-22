@@ -20,7 +20,7 @@ pub(super) fn library_page(s: &State, t: &Theme) -> El {
     } else if s.library_page.has_data() || s.is_ready() {
         section_body(s, t)
     } else {
-        placeholder(t, "library-starting", "Loading your library…")
+        placeholder(t, "library-starting", "Loading…")
     };
     col().key("library-page").w_full().grow(1.0).min_h(0.0).child(header(s, t)).child(body)
 }
@@ -231,13 +231,13 @@ fn track_at(s: &State, kind: TrackListKind, index: usize) -> Option<&Track> {
 
 fn empty_hint(s: &State, section: LibrarySection) -> &'static str {
     if s.library_page.is_loading() && !s.library_page.has_data() {
-        return "Loading your library…";
+        return "Loading…";
     }
     match section {
-        LibrarySection::Playlists => "No saved playlists yet",
-        LibrarySection::Albums => "No saved albums yet",
-        LibrarySection::Songs => "No saved songs yet",
-        LibrarySection::Artists => "No subscribed artists yet",
+        LibrarySection::Playlists => "No playlists yet",
+        LibrarySection::Albums => "No albums yet",
+        LibrarySection::Songs => "No songs yet",
+        LibrarySection::Artists => "No artists yet",
         LibrarySection::Podcasts => "No podcasts yet",
         LibrarySection::Uploads => "No uploads yet",
     }

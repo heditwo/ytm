@@ -1,11 +1,5 @@
-//! Prints the account's YouTube Music history, checks play reporting, and removes entries.
-//!
-//! `cargo run --example history` prints the last played track and history entries
-//! (`YTM_HISTORY_COUNT`, default 5).
-//! `cargo run --example history -- --report <track_id> [seconds]` resolves a track, sends its
-//! playback and watchtime pings, and checks that it moves to the top of the history.
-//! `cargo run --example history -- --remove <track_id>` prints the history before and after
-//! removing the newest entry for that track.
+//! Prints or edits YouTube Music history (`YTM_HISTORY_COUNT`, default 5).
+//! `cargo run --example history` | `-- --report <track_id> [seconds]` | `-- --remove <track_id>`
 
 #![allow(clippy::print_stdout)]
 

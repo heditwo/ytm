@@ -1,9 +1,5 @@
-//! Everything ytm does that is not UI: the YouTube Music catalog, audio stream resolution,
-//! sign-in, playback through libmpv, system media controls and the local play history.
-//!
-//! [`Client`] is the entry point. Its calls block on network or disk, so run them on worker
-//! threads, never on a UI thread. [`Player`] and [`MediaControls`] are separate because they
-//! run on their own threads and never block.
+//! Non-UI parts of ytm: catalog, stream resolution, sign-in, playback, media controls and history.
+//! [`Client`] calls block on network or disk; run them on worker threads, never the UI thread.
 
 mod artist;
 mod artwork;
@@ -27,6 +23,7 @@ mod player;
 mod process;
 mod settings;
 mod stream;
+mod update;
 mod user_library;
 
 pub use artist::{AlbumPage, ArtistPage, ArtistSummary, format_subscribers};
@@ -57,4 +54,5 @@ pub use settings::{
     RepeatMode, Settings, clamp_audio_cache_limit, clamp_crossfade, clamp_volume,
 };
 pub use stream::{Stream, StreamSource, Streams};
+pub use update::{InstallMode, Release, Updates, cleanup_old_files, current_version, install_mode, restart};
 pub use user_library::{LibraryData, UserLibrary};

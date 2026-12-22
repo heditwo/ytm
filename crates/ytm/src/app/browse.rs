@@ -17,7 +17,6 @@ pub(crate) enum LibraryTab {
     Liked,
 }
 
-/// The track lists that can be on screen.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TrackList {
     Browse,
@@ -28,11 +27,11 @@ pub(crate) enum TrackList {
 #[derive(Default)]
 struct TabData {
     tracks: Arc<Vec<Track>>,
-    /// `None` until a network refresh finishes, so data loaded from SQLite is refreshed too.
+    /// `None` until a network refresh, so cached data still refreshes.
     refreshed_at: Option<Instant>,
     generation: u64,
     loading: bool,
-    /// The in-flight refresh has no cached list, so its pages show as they arrive.
+    /// Pages stream in when there is no cached list.
     streaming: bool,
 }
 
@@ -45,19 +44,15 @@ impl TabData {
     }
 }
 
-/// Search results and the two library lists.
 pub(crate) struct Browse {
     pub(crate) query: TextEdit,
     search: Latest<Result<Vec<Track>, String>>,
     pub(crate) searching: bool,
-    /// The library tab shown when there is no query.
     pub(crate) tab: Option<LibraryTab>,
     recent: TabData,
     liked: TabData,
     results: Arc<Vec<Track>>,
-    /// Tracks of the active list: search results, or the active library tab.
     pub(crate) tracks: Arc<Vec<Track>>,
-    /// Unique row keys matching `tracks`, so repeated tracks still get distinct rows.
     pub(crate) keys: Arc<Vec<String>>,
     played_id: Option<String>,
 }
@@ -115,7 +110,6 @@ impl Browse {
         self.tracks = tracks;
     }
 
-    /// Shows the cached list for `tab` at once, or clears the list for pages without one.
     pub(crate) fn select_tab(&mut self, tab: Option<LibraryTab>) {
         self.tab = tab;
         self.sync_tracks();
@@ -162,7 +156,7 @@ impl Browse {
         if self.liked.generation != generation || !self.liked.loading {
             return;
         }
-        // With a cached list, pages accumulate off-screen so the refresh replaces it at once.
+        // Cached list stays until the full refresh replaces it.
         if !self.liked.streaming {
             return;
         }
@@ -219,7 +213,7 @@ impl Browse {
 }
 
 impl State {
-    /// Shows a library tab from its cache at once, and refreshes it in the background if stale.
+    /// Shows cached data, then refreshes in the background.
     pub(crate) fn show_library(&mut self, tab: LibraryTab) {
         let page = match tab {
             LibraryTab::Recent => super::Page::Recent,
@@ -248,7 +242,7 @@ impl State {
                 let result = match result {
                     Ok(()) => {
                         if let Err(err) = client.library().save_liked(&all) {
-                            eprintln!("ytm: could not save liked songs: {err}");
+                            eprintln!("ytm: couldn't save liked songs: {err}");
                         }
                         Ok(all)
                     }
@@ -261,17 +255,17 @@ impl State {
 
     fn finish_library(&mut self, tab: LibraryTab, generation: u64, result: Result<Vec<Track>, String>) {
         if let Some(err) = self.browse.finish_refresh(tab, generation, result, Instant::now()) {
-            self.error = Some(err);
+            self.error = Some(format!("Couldn't load songs: {err}"));
         }
     }
 
-    /// Marks Recently played stale once the current track's play has been saved.
+    /// Refreshes Recently played when a new track plays.
     pub(crate) fn sync_played(&mut self) -> bool {
         let id = self.playback.now_playing().map(|t| t.id.as_str());
         if id == self.browse.played_id.as_deref() {
             return false;
         }
-        // `record_play` runs right after mpv loads; wait until the stream is open or failed.
+        // `record_play` runs after mpv loads; wait until the stream is open or failed.
         if id.is_some() && self.playback.buffering {
             return false;
         }
@@ -298,7 +292,6 @@ impl State {
         self.search_changed(true);
     }
 
-    /// Returns whether results arrived.
     pub(super) fn take_search_results(&mut self) -> bool {
         self.take_search_updates()
     }

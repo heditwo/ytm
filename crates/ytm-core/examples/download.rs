@@ -1,5 +1,5 @@
-//! Downloads one short track, verifies it plays from its pinned file with mpv muted, then
-//! removes the test download. `cargo run -p ytm-core --example download -- [id] [title]`
+//! Downloads one short track, checks it plays muted from the pin, then removes it.
+//! `cargo run -p ytm-core --example download -- [id] [title]`
 
 #![allow(clippy::print_stdout)]
 
@@ -25,7 +25,6 @@ fn main() -> ytm_core::Result<()> {
     };
     let client = Client::open()?;
     let downloads = client.downloads();
-    // Start from a clean slate for this fixed test track.
     downloads.remove_track(&id)?;
 
     let events = downloads.subscribe();

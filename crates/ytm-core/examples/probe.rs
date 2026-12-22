@@ -1,5 +1,5 @@
-//! Exercises the network and playback paths without the UI:
-//! `cargo run -p ytm-core --example probe -- "query"`. Plays muted.
+//! Exercises search, artwork, challenge, stream resolution and muted playback.
+//! `cargo run -p ytm-core --example probe -- "query"`
 
 #![allow(clippy::print_stdout)]
 

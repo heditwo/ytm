@@ -10,7 +10,7 @@ use crate::{ArtistLink, Result, Track};
 const ARTIST_HEADER_PX: u32 = 320;
 const VIDEO_LIMIT: usize = 12;
 
-/// An artist card shown in search results and on other artist pages.
+/// Artist card in search results and artist pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistSummary {
     pub id: String,
@@ -19,7 +19,7 @@ pub struct ArtistSummary {
     pub subscribers: Option<u64>,
 }
 
-/// A full artist page: header, top songs and shelves.
+/// Artist header, top songs and shelves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistPage {
     pub id: String,
@@ -35,7 +35,7 @@ pub struct ArtistPage {
     pub similar: Vec<ArtistSummary>,
 }
 
-/// An album page with its metadata and all tracks.
+/// Album metadata and tracks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumPage {
     pub id: String,
@@ -174,7 +174,7 @@ fn artist_names(artists: &[ArtistId]) -> String {
     artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// `12.3M subscribers`, in the compact form YouTube Music uses.
+/// Compact subscriber count as YouTube Music shows it.
 pub fn format_subscribers(count: u64) -> String {
     const UNITS: &[(u64, &str)] = &[(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")];
     for &(scale, suffix) in UNITS {

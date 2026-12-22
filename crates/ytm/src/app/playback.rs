@@ -9,54 +9,87 @@ use ytm_core::{PlayerEvent, RepeatMode, Settings, StreamSource, Track, clamp_cro
 use super::{State, spawn};
 
 pub(super) const SEEK_STEP_SECONDS: f64 = 10.0;
-/// Step when the seek slider has keyboard focus.
 const SLIDER_KEY_STEP_SECONDS: f64 = 5.0;
 
-/// The queue and what mpv is doing with it.
+/// Seek bar hover state; the knob updates from mpv's thread.
+pub(crate) struct SeekHover {
+    pub(crate) active: bool,
+    pub(crate) pointer: Live<[f32; 2]>,
+    pub(crate) pointer_fraction: Live<f32>,
+    pub(crate) time: LiveText,
+    pub(crate) knob: Live<[f32; 2]>,
+    width: Arc<AtomicU32>,
+}
+
+impl Default for SeekHover {
+    fn default() -> Self {
+        Self {
+            active: false,
+            pointer: Live::new([0.0, 0.0]),
+            pointer_fraction: Live::new(0.0),
+            time: LiveText::new(""),
+            knob: Live::new([0.0, 0.0]),
+            width: Arc::default(),
+        }
+    }
+}
+
+impl SeekHover {
+    fn knob_mover(&self) -> impl Fn(f32) + Send + 'static {
+        let (knob, width) = (self.knob.clone(), Arc::clone(&self.width));
+        move |fraction| {
+            knob.set([fraction * f32::from_bits(width.load(Ordering::Relaxed)), 0.0]);
+        }
+    }
+
+    fn set_width(&self, width: f32) {
+        self.width.store(width.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
 pub(crate) struct Playback {
     pub(crate) queue: Vec<Track>,
     pub(crate) current: Option<usize>,
     pub(crate) paused: bool,
-    /// A track picked up from the phone, shown but not loaded into mpv until Play.
+    /// Phone track shown until Play loads it.
     pub(crate) pending: bool,
-    /// Between a click and mpv reporting the stream's duration.
+    /// Waiting for mpv to report duration.
     pub(crate) buffering: bool,
     /// Seconds; 0 until known.
     pub(crate) duration: f64,
-    /// 0 to 1. Written from mpv's thread, drawn without running `view`.
+    /// 0 to 1; written from mpv's thread.
     pub(crate) progress: Live<f32>,
     pub(crate) elapsed: LiveText,
-    /// Slider position, 0 to 100 percent.
+    pub(crate) seek_hover: SeekHover,
+    /// 0 to 100 percent.
     pub(crate) volume: f32,
     pub(crate) muted: bool,
-    /// Leftover fractional notches from precise trackpad scrolling.
+    /// Fractional scroll remainder for trackpads.
     pub(crate) wheel_remainder: f32,
     pub(crate) shuffle: bool,
     pub(crate) repeat: RepeatMode,
     /// Seconds; 0 turns crossfade off.
     pub(crate) crossfade_seconds: f32,
-    /// Whether to show the current track on Discord.
     pub(crate) discord_presence: bool,
-    /// Apply YouTube's loudness gain to streams; off plays them at their own level.
+    /// Apply YouTube's loudness gain.
     pub(crate) normalize_volume: bool,
     /// Original order while shuffle is on.
     pub(super) shuffle_original: Option<Vec<Track>>,
-    /// Next track index and track while a crossfade is pending or fading.
+    /// Target while a crossfade is pending or fading.
     crossfade_target: Option<(usize, Track)>,
-    /// Invalidates an in-flight crossfade resolve or fade when the user takes over.
+    /// Invalidates an in-flight crossfade on user action.
     crossfade_token: Arc<AtomicU64>,
-    /// Seconds, as `f64` bits. Written from mpv's thread; read for system media controls.
+    /// Seconds as `f64` bits, written from mpv's thread.
     position: Arc<AtomicU64>,
-    /// Incremented by each play request, so a slow one that a newer one replaced can tell.
+    /// Bumped per play request to discard stale ones.
     request: Arc<AtomicU64>,
-    /// Serializes `player.load` and `player.stop` with the request check, so an older load
-    /// cannot land after a newer request started.
+    /// Keeps an older load from landing after a newer request.
     load_lock: Arc<Mutex<()>>,
-    /// True while the seek bar is dragged, so mpv positions do not overwrite the preview.
+    /// True while dragging the seek bar.
     seeking: Arc<AtomicBool>,
     /// Crossfade seconds shared with the mpv event thread.
     crossfade_bits: Arc<AtomicU32>,
-    /// The track whose started ping was reported, until it ends, is skipped or stops.
+    /// Started track not yet reported as stopped.
     started: Option<String>,
 }
 
@@ -71,6 +104,7 @@ impl Default for Playback {
             duration: 0.0,
             progress: Live::new(0.0),
             elapsed: LiveText::new(""),
+            seek_hover: SeekHover::default(),
             volume: Settings::default().volume,
             muted: false,
             wheel_remainder: 0.0,
@@ -93,6 +127,10 @@ impl Default for Playback {
 }
 
 impl Playback {
+    pub(crate) fn is_seeking(&self) -> bool {
+        self.seeking.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn now_playing(&self) -> Option<&Track> {
         self.queue.get(self.current?)
     }
@@ -127,7 +165,7 @@ impl Playback {
         latest.load(Ordering::SeqCst) == request
     }
 
-    /// Shows a track in the player bar without loading it into mpv, waiting for Play.
+    /// Shows a track without loading it until Play.
     pub(super) fn set_pending(&mut self, track: &Track) {
         self.queue = vec![track.clone()];
         self.current = Some(0);
@@ -146,7 +184,7 @@ impl Playback {
         self.begin_request();
     }
 
-    /// Returns the pending track's index and clears the pending flag, on Play.
+    /// Returns the pending track and clears the pending flag.
     pub(crate) fn pending_start(&mut self) -> Option<usize> {
         if !self.pending {
             return None;
@@ -193,7 +231,6 @@ impl Playback {
         }
     }
 
-    /// Next index for an automatic transition at track end: honors repeat all.
     fn crossfade_next_index(&self) -> Option<usize> {
         let current = self.current?;
         let len = self.queue.len();
@@ -211,10 +248,10 @@ impl Playback {
 }
 
 impl State {
-    /// mpv reports the position about 15 times a second. Writing it into `Live` values redraws
-    /// only the progress bar and the time.
+    /// Writes mpv's position into `Live` values so only the bar redraws.
     pub(super) fn player_events(&self) -> impl FnMut(PlayerEvent) + Send + 'static {
         let (progress, elapsed) = (self.playback.progress.clone(), self.playback.elapsed.clone());
+        let move_knob = self.playback.seek_hover.knob_mover();
         let position = Arc::clone(&self.playback.position);
         let request = Arc::clone(&self.playback.request);
         let seeking = Arc::clone(&self.playback.seeking);
@@ -237,7 +274,9 @@ impl State {
                 }
                 position.store(t.to_bits(), Ordering::Relaxed);
                 if duration > 0.0 {
-                    progress.set((t / duration).clamp(0.0, 1.0) as f32);
+                    let fraction = (t / duration).clamp(0.0, 1.0) as f32;
+                    progress.set(fraction);
+                    move_knob(fraction);
                 }
                 let second = t as u32;
                 if second != shown_second {
@@ -280,7 +319,7 @@ impl State {
                 s.report_current_stopped(false);
                 s.playback.buffering = false;
                 s.playback.crossfade_target = None;
-                s.error = Some("mpv could not play this track".into());
+                s.error = Some("Couldn't play track".into());
             }),
             PlayerEvent::Switched => {
                 duration = 0.0;
@@ -299,7 +338,7 @@ impl State {
         spawn("ytm-report", move || client.streams().report_stopped(&track_id, seconds));
     }
 
-    /// Plays a track from the main list the way YouTube Music does: the track, then its radio.
+    /// Plays a track followed by its radio.
     pub(crate) fn play_from_browse(&mut self, index: usize) {
         let Some(track) = self.browse.tracks.get(index).cloned() else { return };
         self.play_tracks(vec![track], 0, true);
@@ -309,8 +348,7 @@ impl State {
         self.play_tracks(vec![track], 0, true);
     }
 
-    /// Plays `tracks` starting at `index`. With `with_radio`, the queue holds that track and its
-    /// radio appends after it; otherwise the queue is exactly `tracks`.
+    /// Plays `tracks` from `index`; `with_radio` appends the track's radio.
     pub(crate) fn play_tracks(&mut self, tracks: Vec<Track>, index: usize, with_radio: bool) {
         let Some(track) = tracks.get(index).cloned() else { return };
         self.handoff.user_picked = true;
@@ -344,8 +382,7 @@ impl State {
         });
     }
 
-    /// Adds radio tracks to the queue, shuffled when shuffle is on, and keeps the original order
-    /// for when shuffle turns off.
+    /// Appends radio tracks, keeping the shuffle restore order.
     fn append_radio(&mut self, tracks: Vec<Track>) {
         if tracks.is_empty() {
             return;
@@ -456,7 +493,7 @@ impl State {
                         if offline {
                             s.offline = true;
                         }
-                        s.error = Some(format!("Could not play {title}: {err}"));
+                        s.error = Some(format!("Couldn't play {title}: {err}"));
                         true
                     });
                 }
@@ -464,8 +501,7 @@ impl State {
         });
     }
 
-    /// Plays the next track in the queue. At the end, repeat all wraps to the first track and
-    /// repeat one still moves on for a manual skip.
+    /// Next track; repeat all wraps, repeat one still skips.
     pub(crate) fn next(&mut self) {
         self.handoff.user_picked = true;
         self.advance(false);
@@ -484,8 +520,7 @@ impl State {
         }
     }
 
-    /// Called once when the current track reaches its crossfade point. Skipped for repeat one,
-    /// the same track, or the next track of the same album, which plays gapless instead.
+    /// Starts crossfade; skipped for repeat one, same track, or same album.
     fn maybe_start_crossfade(&mut self) {
         if self.playback.crossfade_target.is_some() || self.playback.pending {
             return;
@@ -527,7 +562,7 @@ impl State {
                 Ok(())
             });
             if let Err(err) = loaded {
-                eprintln!("ytm: could not crossfade to {title}: {err}");
+                eprintln!("ytm: couldn't crossfade to {title}: {err}");
                 handle.update(move |s, _| {
                     if tokens.load(Ordering::SeqCst) == token
                         && s.playback.crossfade_target.as_ref().is_some_and(|(_, t)| t.id == track_id)
@@ -539,8 +574,7 @@ impl State {
         });
     }
 
-    /// The crossfader swapped to the incoming track: move the queue pointer, report the old
-    /// track as finished and the new one as started.
+    /// Crossfade finished: move queue pointer and report tracks.
     fn finish_crossfade(&mut self) {
         let Some((stored_index, track)) = self.playback.crossfade_target.take() else { return };
         self.report_current_stopped(true);
@@ -577,7 +611,7 @@ impl State {
         self.prefetch_next();
     }
 
-    /// Stops playback and keeps the queue.
+    /// Stops playback, keeps the queue.
     pub(crate) fn stop(&mut self) {
         self.report_current_stopped(false);
         self.stop_player();
@@ -652,11 +686,11 @@ impl State {
         let duration = if self.playback.duration > 0.0 { self.playback.duration } else { f64::MAX };
         let target = seconds.clamp(0.0, duration);
         if player.seek(target).is_ok() {
-            // mpv reports the new position on its next tick; tell media widgets now.
+            // Update media widgets before mpv's next tick.
             self.playback.set_position(target);
             if self.playback.duration > 0.0 {
                 let fraction = (target / self.playback.duration).clamp(0.0, 1.0) as f32;
-                self.playback.progress.set(fraction);
+                self.set_progress(fraction);
                 self.playback.elapsed.set(format_duration(target as u32).as_str());
             }
             self.publish_playback();
@@ -664,12 +698,47 @@ impl State {
         }
     }
 
-    /// Dragging the seek bar previews the target position in the Live values without a view
-    /// rebuild, and seeks on release.
+    /// Previews seek target in Live values without a view rebuild.
+    fn set_progress(&self, fraction: f32) {
+        self.playback.progress.set(fraction);
+        (self.playback.seek_hover.knob_mover())(fraction);
+    }
+
+    pub(crate) fn set_scene_seek_hover(&mut self, x: f32, width: f32) {
+        self.playback.seek_hover.active = true;
+        let hover = &self.playback.seek_hover;
+        hover.set_width(width);
+        let fraction = (x / width).clamp(0.0, 1.0);
+        hover.pointer.set([x, 0.0]);
+        hover.pointer_fraction.set(fraction);
+        hover.time.set(format_duration((f64::from(fraction) * self.playback.duration) as u32).as_str());
+        self.set_progress(self.playback.progress.get());
+    }
+
+    pub(crate) fn seek_hover_change(&mut self, inside: bool) {
+        self.playback.seek_hover.active = inside;
+    }
+
+    /// Updates the hover marker without running `view`.
+    pub(crate) fn seek_hover_move(&mut self, x: f32, width: f32, tx: &mut Tx) {
+        let hover = &self.playback.seek_hover;
+        hover.set_width(width);
+        let fraction = if width > 0.0 { (x / width).clamp(0.0, 1.0) } else { 0.0 };
+        hover.pointer.set([fraction * width, 0.0]);
+        hover.pointer_fraction.set(fraction);
+        let duration = self.playback.duration;
+        let label =
+            if duration > 0.0 { format_duration((f64::from(fraction) * duration) as u32) } else { String::new() };
+        hover.time.set(label.as_str());
+        self.set_progress(self.playback.progress.get());
+        tx.live_only();
+    }
+
     pub(crate) fn seek_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
         if self.playback.now_playing().is_none() {
             return;
         }
+        self.playback.seek_hover.set_width(drag.w);
         let duration = self.playback.duration;
         let usable = duration > 0.0 && drag.w > 0.0;
         let fraction = if usable { (drag.x / drag.w).clamp(0.0, 1.0) } else { 0.0 };
@@ -679,7 +748,7 @@ impl State {
                     return;
                 }
                 self.playback.seeking.store(true, Ordering::Relaxed);
-                self.playback.progress.set(fraction);
+                self.set_progress(fraction);
                 let preview = f64::from(fraction) * duration;
                 self.playback.elapsed.set(format_duration(preview as u32).as_str());
                 tx.live_only();
@@ -689,14 +758,14 @@ impl State {
                 if drag.cancelled() || !usable {
                     if duration > 0.0 {
                         let position = self.playback.position().clamp(0.0, duration);
-                        self.playback.progress.set((position / duration) as f32);
+                        self.set_progress((position / duration) as f32);
                         self.playback.elapsed.set(format_duration(position as u32).as_str());
                     }
                     tx.live_only();
                     return;
                 }
                 let target = f64::from(fraction) * duration;
-                self.playback.progress.set(fraction);
+                self.set_progress(fraction);
                 self.playback.elapsed.set(format_duration(target as u32).as_str());
                 self.seek_to(target);
                 tx.live_only();
@@ -704,7 +773,6 @@ impl State {
         }
     }
 
-    /// Keys when the seek slider has focus.
     pub(crate) fn seek_key(&mut self, ev: &KeyEvent) -> bool {
         let step = if ev.mods.shift { 30.0 } else { SLIDER_KEY_STEP_SECONDS };
         match ev.key {
@@ -719,7 +787,7 @@ impl State {
         true
     }
 
-    /// Assistive technology setting the slider to a fraction from 0 to 1.
+    /// Sets the slider from assistive technology, 0 to 1.
     pub(crate) fn seek_fraction(&mut self, fraction: f64) {
         if self.playback.duration > 0.0 && fraction.is_finite() {
             self.seek_to(fraction.clamp(0.0, 1.0) * self.playback.duration);
@@ -733,8 +801,7 @@ impl State {
         }
     }
 
-    /// Turns shuffle on or off. Shuffling keeps the current track and shuffles the upcoming
-    /// part; turning it off restores the original order and follows the current track.
+    /// Toggles shuffle; current track stays, off restores original order.
     pub(crate) fn toggle_shuffle(&mut self) {
         let on = !self.playback.shuffle;
         if on {
@@ -755,7 +822,6 @@ impl State {
         self.prefetch_next();
     }
 
-    /// Cycles repeat: off -> all -> one -> off.
     pub(crate) fn cycle_repeat(&mut self) {
         self.set_repeat_mode(self.playback.repeat.next());
     }
@@ -790,7 +856,7 @@ impl State {
         settings.crossfade_seconds = self.playback.crossfade_seconds;
         settings.discord_presence = self.playback.discord_presence;
         if let Err(err) = settings.save() {
-            eprintln!("ytm: could not save settings: {err}");
+            eprintln!("ytm: couldn't save settings: {err}");
         }
     }
 }
@@ -804,7 +870,7 @@ fn seed() -> u64 {
     nanos ^ (std::process::id() as u64).rotate_left(17)
 }
 
-/// Fisher-Yates shuffle of the tracks after `current`, keeping the current track in place.
+/// Shuffles tracks after `current`, leaving current in place.
 fn shuffle_upcoming(queue: &mut [Track], current: Option<usize>, seed: u64) {
     match current {
         Some(index) if index + 1 < queue.len() => shuffle_tracks(&mut queue[index + 1..], seed),
@@ -822,8 +888,7 @@ fn shuffle_tracks(tracks: &mut [Track], seed: u64) {
     }
 }
 
-/// Restores the saved order. New tracks added while shuffled keep their relative order after the
-/// restored tracks; the current track stays current.
+/// Restores saved order; new tracks follow, current stays current.
 pub(super) fn restore_order(queue: &mut Vec<Track>, current: Option<usize>, original: Vec<Track>) -> Option<usize> {
     let playing_id = current.and_then(|i| queue.get(i).map(|t| t.id.clone()));
     if same_track_multiset(queue, &original) {

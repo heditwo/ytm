@@ -1,4 +1,4 @@
-//! `ytm install` and `ytm uninstall`: add ytm to the user's app launcher and remove it again.
+//! Install and uninstall commands.
 
 mod plan;
 
@@ -30,11 +30,11 @@ pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn install(args: &[String]) -> Result<String, String> {
     let _ = args;
-    Err("ytm install is not supported on this platform".into())
+    Err("Couldn't install: not supported on this platform".into())
 }
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn uninstall(args: &[String]) -> Result<String, String> {
     let _ = args;
-    Err("ytm uninstall is not supported on this platform".into())
+    Err("Couldn't uninstall: not supported on this platform".into())
 }

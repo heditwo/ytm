@@ -10,7 +10,7 @@ const SHELF_GAP: f32 = 28.0;
 
 pub(super) fn home(s: &State, t: &Theme) -> El {
     if s.home.shelves.is_empty() {
-        let hint = if s.home.is_loading() || !s.is_ready() { "Loading your home page…" } else { "Nothing here yet" };
+        let hint = if s.home.is_loading() || !s.is_ready() { "Loading…" } else { "Nothing here yet" };
         return col()
             .key("home-empty")
             .w_full()

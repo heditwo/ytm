@@ -6,9 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, Result};
 
-/// Where ytm keeps its files: `~/.local/share/ytm` and `~/.cache/ytm` on Linux,
-/// `%LOCALAPPDATA%\ytm` on Windows. Local, not roaming, because the session must not follow
-/// the user to other machines.
+/// ytm paths: `~/.local/share/ytm` and `~/.cache/ytm` on Linux, `%LOCALAPPDATA%\ytm` on
+/// Windows (local, not roaming).
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
     /// Long-lived state: the library database, the session, rustypipe's cache.
@@ -43,22 +42,22 @@ impl Paths {
         self.data.join("library.db")
     }
 
-    /// Volume, mute and other user preferences.
+    /// User preferences.
     pub(crate) fn settings(&self) -> PathBuf {
         self.data.join("settings.json")
     }
 
-    /// rustypipe writes its cache, including the session cookie, here.
+    /// rustypipe cache and session cookie.
     pub(crate) fn rustypipe_cache(&self) -> PathBuf {
         self.data.join("rustypipe_cache.json")
     }
 
-    /// The session as cookies.txt, for yt-dlp.
+    /// Session for yt-dlp.
     pub(crate) fn cookies_txt(&self) -> PathBuf {
         self.data.join("cookies.txt")
     }
 
-    /// The private browser profile of the sign-in window.
+    /// Private profile of the sign-in browser.
     pub(crate) fn sign_in_profile(&self) -> PathBuf {
         self.data.join("sign-in-browser")
     }
@@ -67,65 +66,66 @@ impl Paths {
         self.cache.join("thumbs")
     }
 
-    /// YouTube players, preprocessed for the challenge engine.
+    /// Preprocessed YouTube players.
     pub(crate) fn challenges(&self) -> PathBuf {
         self.cache.join("players")
     }
 
-    /// Resolved stream URLs persisted until YouTube expires them.
+    /// Resolved stream URLs.
     pub(crate) fn stream_cache(&self) -> PathBuf {
         self.cache.join("streams")
     }
 
-    /// Downloaded audio files played without the network.
+    /// Downloaded audio files.
     pub(crate) fn audio_cache(&self) -> PathBuf {
         self.cache.join("audio")
     }
 
-    /// The last home page and saved collections, for an instant first paint.
+    /// Last home page and saved collections, for instant first paint.
     pub(crate) fn discover_cache(&self) -> PathBuf {
         self.cache.join("discover")
     }
 
-    /// The Explore and genre pages, for an instant first paint.
+    /// Last Explore and genre pages, for instant first paint.
     pub(crate) fn explore_cache(&self) -> PathBuf {
         self.cache.join("explore")
     }
 
-    /// The Library page's sections, for an instant first paint.
+    /// Last Library sections, for instant first paint.
     pub(crate) fn library_cache(&self) -> PathBuf {
         self.cache.join("library")
     }
 
-    /// Lyrics text per track.
     pub(crate) fn lyrics_cache(&self) -> PathBuf {
         self.cache.join("lyrics")
     }
 
-    /// Pinned downloads and their metadata, kept until removed.
+    pub(crate) fn updates_cache(&self) -> PathBuf {
+        self.cache.join("updates")
+    }
+
+    /// Pinned downloads and metadata, kept until removed.
     pub(crate) fn downloads(&self) -> PathBuf {
         self.data.join("downloads")
     }
 
-    /// Cover art kept with pinned downloads for offline display.
+    /// Cover art for pinned downloads, for offline display.
     pub(crate) fn downloads_covers(&self) -> PathBuf {
         self.downloads().join("covers")
     }
 
-    /// Removes cached audio, stream URLs and thumbnails. The session, settings and library stay.
+    /// Clears cached audio, stream URLs and thumbnails; keeps session, settings and library.
     pub(crate) fn clear_cache(&self) -> Result<()> {
         clear_cache_subdirs(&self.cache)
     }
 
-    /// Files from earlier versions: a browser profile to take the session from at each start,
-    /// and the snapshot of a PO token generator.
+    /// Legacy files from earlier versions.
     fn remove_legacy_files(&self) {
         remove_if_exists(&self.data.join("sign-in-browser.txt")).ok();
         remove_if_exists(&self.cache.join("botguard-snapshot.bin")).ok();
     }
 
-    /// Tightens permissions on files written by earlier versions: owner-only data files and
-    /// directories, and owner-only trees for personalised caches and download metadata.
+    /// Tightens permissions on files written by earlier versions.
     fn restrict_existing(&self) -> Result<()> {
         for path in [self.library_db(), self.settings(), self.rustypipe_cache(), self.cookies_txt()] {
             restrict_to_owner(&path)?;
@@ -151,7 +151,7 @@ impl Paths {
     }
 }
 
-/// Runs the full permission sweep once per process; later path lookups stay cheap.
+/// Permission sweep once per process, so later lookups stay cheap.
 fn restrict_existing_once(paths: &Paths) -> Result<()> {
     static SWEPT: OnceLock<()> = OnceLock::new();
     if SWEPT.get().is_none() {
@@ -161,8 +161,7 @@ fn restrict_existing_once(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-/// Empties the cache subfolders the Settings page's Clear cache button owns. Other caches and
-/// every file in the data folder, including the session, are left alone.
+/// Empties only the cache subfolders the Settings Clear cache button owns.
 pub(crate) fn clear_cache_subdirs(cache: &Path) -> Result<()> {
     for name in ["audio", "streams", "thumbs"] {
         remove_children(&cache.join(name))?;
@@ -189,7 +188,7 @@ fn remove_children(dir: &Path) -> Result<()> {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Creates a directory and makes it owner-only (0700) on Unix.
+/// Creates a directory, mode 0700 on Unix.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -200,9 +199,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes a file that only the owner can read, atomically. On Unix it is created with mode 600,
-/// so it is never readable by others; on Windows the per-user app data folder already restricts
-/// it.
+/// Writes a file atomically, mode 600 on Unix; Windows app data is already per-user.
 pub(crate) fn write_private(path: &Path, contents: &str) -> Result<()> {
     write_atomic_impl(path, contents, true)
 }
@@ -242,7 +239,7 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.tmp-{}-{counter}", std::process::id()))
 }
 
-/// Makes an existing file owner-only on Unix. A no-op on Windows; see [`write_private`].
+/// Makes an existing file owner-only on Unix; no-op on Windows.
 pub(crate) fn restrict_to_owner(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -261,7 +258,7 @@ pub(crate) fn restrict_to_owner(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Makes a directory tree owner-only: directories 0700, files 0600. Symlinks are skipped.
+/// Directory tree owner-only (0700 dirs, 0600 files); skips symlinks.
 pub(crate) fn restrict_tree_to_owner(dir: &Path) -> Result<()> {
     let meta = match fs::symlink_metadata(dir) {
         Ok(meta) => meta,

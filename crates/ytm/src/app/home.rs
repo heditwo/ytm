@@ -44,8 +44,7 @@ impl Home {
         self.loading = false;
         match result {
             Ok(shelves) => {
-                // The shelves stay on screen through a refresh, so Rune does not report them
-                // visible again: keep what is visible, minus shelves that no longer exist.
+                // Keep visible shelves through refresh; drop removed ones.
                 self.visible.retain(|&shelf| shelf < shelves.len());
                 self.ranges.retain(|&shelf, _| shelf < shelves.len());
                 self.shelves = Arc::new(shelves);
@@ -56,8 +55,7 @@ impl Home {
         }
     }
 
-    /// The account changed: the shelves on screen belong to the old one, so the next
-    /// `ensure_home` fetches again and any refresh in flight is dropped.
+    /// Drops the current shelves and any refresh in flight.
     pub(crate) fn invalidate(&mut self) {
         self.refreshed_at = None;
         self.loading = false;
@@ -94,7 +92,7 @@ impl State {
                 if expired {
                     s.home.loading = false;
                     s.account.signed_in = false;
-                    s.error = Some("Your YouTube session has expired. Sign in again to see your music.".into());
+                    s.error = Some("Session expired. Sign in again.".into());
                     return;
                 }
                 let offline = result.as_ref().err().is_some_and(|(_, offline)| *offline);
@@ -104,7 +102,7 @@ impl State {
                         if offline {
                             s.offline = true;
                         }
-                        s.error = Some(format!("Could not load home: {err}"));
+                        s.error = Some(format!("Couldn't load home: {err}"));
                     }
                     None => {
                         s.offline = false;
@@ -138,7 +136,7 @@ impl State {
         }
     }
 
-    /// New shelves can put new cards where the old ones were, so ask for what is on screen.
+    /// Re-requests covers because new shelves can move cards.
     fn fetch_visible_home_covers(&mut self) {
         let visible: Vec<usize> = self.home.visible.iter().copied().collect();
         for shelf in visible {

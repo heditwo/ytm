@@ -1,6 +1,4 @@
-//! Stream prefetching: the next track in the queue and the row under the pointer.
-//!
-//! `Streams::resolve` caches successful URLs, so resolving ahead of a click makes it instant.
+//! Prefetches streams for the next track and hovered rows.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -10,18 +8,15 @@ use ytm_core::Client;
 
 use super::{State, spawn};
 
-/// How long the pointer must rest on a row before its stream resolves.
 pub(crate) const HOVER_DELAY: Duration = Duration::from_millis(150);
 const MAX_HOVER_RESOLVES: usize = 2;
 const RESOLVED_MEMORY: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct Prefetch {
-    /// Tracks with a resolve request running now.
     in_flight: HashSet<String>,
-    /// Hover resolves counted against [`MAX_HOVER_RESOLVES`].
     hover_in_flight: HashSet<String>,
-    /// Recently resolved tracks, newest last, so another hover skips them.
+    /// Newest last; hover skips these.
     resolved: VecDeque<String>,
 }
 
@@ -60,8 +55,7 @@ impl Prefetch {
 }
 
 impl State {
-    /// Resolves the stream for the row under the pointer after it has rested there. Rune's
-    /// `hover_delays` cancels a pass that leaves before the delay.
+    /// Resolves the hovered row after Rune's hover delay.
     pub(crate) fn hovered(&mut self, track_id: &str) {
         let Some(client) = self.client() else { return };
         if !self.prefetch.begin_hover(track_id) {
@@ -70,7 +64,7 @@ impl State {
         self.resolve_in_background(client, track_id.to_owned());
     }
 
-    /// Resolving a stream can take seconds, so resolve the next track while this one plays.
+    /// Resolves the next queued track while the current one plays.
     pub(crate) fn prefetch_next(&mut self) {
         let next = self.playback.current.and_then(|i| self.playback.queue.get(i + 1));
         let (Some(client), Some(next)) = (self.client(), next) else { return };

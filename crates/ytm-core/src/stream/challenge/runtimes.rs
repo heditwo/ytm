@@ -199,8 +199,7 @@ fn available() -> &'static [Runtime] {
 
 type Times = BTreeMap<String, u64>;
 
-/// The available runtimes, fastest known first. Unmeasured runtimes follow in the default
-/// order.
+/// Available runtimes, fastest known first; unmeasured ones follow in default order.
 pub(super) fn chain(cache_dir: &Path) -> Vec<Runtime> {
     ordered(available().to_vec(), &load_stats(cache_dir))
 }

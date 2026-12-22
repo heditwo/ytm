@@ -1,4 +1,4 @@
-//! Prints the number of items in each Library section from the signed-in account:
+//! Prints item counts in each signed-in Library section.
 //! `cargo run -p ytm-core --example library_live`
 
 #![allow(clippy::print_stdout)]

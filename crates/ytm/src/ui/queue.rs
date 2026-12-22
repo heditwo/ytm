@@ -37,7 +37,7 @@ fn header(s: &State, t: &Theme) -> El {
             row()
                 .key("queue-clear")
                 .role("button")
-                .label("Clear queue")
+                .label("Clear")
                 .h(28.0)
                 .px(10.0)
                 .items_center()

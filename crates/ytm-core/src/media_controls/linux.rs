@@ -1,8 +1,6 @@
-//! MPRIS over D-Bus, as `org.mpris.MediaPlayer2.ytm`.
-//!
-//! The zbus blocking connection and the service loop run on a thread of their own. App calls send
-//! updates to that thread, which changes the shared state and emits `PropertiesChanged`; the
-//! D-Bus interfaces read that same state and send commands back through the callback.
+//! MPRIS over D-Bus, as `org.mpris.MediaPlayer2.ytm`. The zbus connection and service loop run
+//! on their own thread; app calls send updates there, interfaces read the shared state and send
+//! commands back through the callback.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -24,7 +22,7 @@ const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 const ART_PX: u32 = 512;
 
-/// A jump at least this large while the playback status stays the same is a seek.
+/// Position jump this large in the same playback state counts as a seek.
 const POSITION_JUMP_SECONDS: f64 = 0.25;
 
 pub(super) struct Controls {
@@ -65,17 +63,17 @@ impl Controls {
                     }
                 }
             })
-            .map_err(|err| Error::MediaControls(format!("MPRIS: could not start thread: {err}")))?;
+            .map_err(|err| Error::MediaControls(format!("mpris thread: {err}")))?;
 
         match init_rx.recv() {
             Ok(Ok(())) => Ok(Self { tx, thread: Some(thread) }),
             Ok(Err(err)) => {
                 let _ = thread.join();
-                Err(Error::MediaControls(format!("MPRIS: {err}")))
+                Err(Error::MediaControls(format!("mpris: {err}")))
             }
             Err(_) => {
                 let _ = thread.join();
-                Err(Error::MediaControls("MPRIS: service thread stopped".into()))
+                Err(Error::MediaControls("mpris thread stopped".into()))
             }
         }
     }
@@ -104,8 +102,8 @@ impl Controls {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
             .send(WorkerMsg::Update { update, reply: reply_tx })
-            .map_err(|_| Error::MediaControls("MPRIS: service thread stopped".into()))?;
-        reply_rx.recv().map_err(|_| Error::MediaControls("MPRIS: service thread stopped".into()))?
+            .map_err(|_| Error::MediaControls("mpris thread stopped".into()))?;
+        reply_rx.recv().map_err(|_| Error::MediaControls("mpris thread stopped".into()))?
     }
 }
 
@@ -262,7 +260,7 @@ fn owned(value: Value<'_>) -> OwnedValue {
 }
 
 fn zbus_error(err: zbus::Error) -> Error {
-    Error::MediaControls(format!("MPRIS: {err}"))
+    Error::MediaControls(format!("mpris: {err}"))
 }
 
 struct RootInterface {
@@ -416,7 +414,7 @@ impl PlayerInterface {
     #[zbus(property)]
     fn set_loop_status(&self, value: &str) -> zbus::fdo::Result<()> {
         let Some(repeat) = repeat_from_mpris(value) else {
-            return Err(zbus::fdo::Error::InvalidArgs(format!("invalid LoopStatus: {value}")));
+            return Err(zbus::fdo::Error::InvalidArgs(format!("bad LoopStatus: {value}")));
         };
         self.state.lock().unwrap().repeat = repeat;
         self.send(MediaCommand::SetRepeat(repeat));

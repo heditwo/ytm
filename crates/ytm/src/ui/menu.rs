@@ -1,4 +1,4 @@
-//! Overlays above the main view: the track context menu, playlist dialogs and toasts.
+//! Overlays: track menu, playlist dialogs and toasts.
 
 use rune::tok::Theme;
 use rune::{El, Tx};
@@ -55,7 +55,7 @@ fn track_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
     menu = menu.separator();
 
     let liked = s.is_liked(&track.id);
-    let like_label = if liked { "Remove like" } else { "Like" };
+    let like_label = if liked { "Unlike" } else { "Like" };
     let like_track = track.clone();
     menu = menu.item(MenuItem::new(like_label).key("track-like").on_select(move |s: &mut State| {
         s.close_track_menu();
@@ -205,7 +205,7 @@ fn playlist_submenu(s: &State, track: &Track) -> Vec<MenuEntry> {
         entries.push(MenuEntry::Separator);
     }
     let new_track = track.clone();
-    entries.push(MenuEntry::item(MenuItem::new("New playlist…").key("track-new-playlist").on_select_tx(
+    entries.push(MenuEntry::item(MenuItem::new("New playlist").key("track-new-playlist").on_select_tx(
         move |s: &mut State, tx: &mut Tx| {
             s.close_track_menu();
             s.open_new_playlist_dialog(Some(new_track.clone()));
@@ -237,7 +237,7 @@ fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 .child(field)
                 .child(actions);
             if let Some(track) = track {
-                panel = panel.description(format!("Adds “{}” to the new playlist.", track.title));
+                panel = panel.description(format!("Adds “{}” to the playlist.", track.title));
             }
             panel.build(k, layer);
         }
@@ -263,7 +263,7 @@ fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         PlaylistDialog::Delete { title, .. } => {
             let actions = row_actions(k, "Delete", ButtonVariant::Danger);
             Dialog::alert("playlist-delete", "Delete playlist?")
-                .description(format!("“{title}” will be deleted. This cannot be undone."))
+                .description(format!("“{title}” will be deleted for good."))
                 .width(420.0)
                 .fit()
                 .body_padded(true)

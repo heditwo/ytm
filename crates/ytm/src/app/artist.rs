@@ -24,7 +24,6 @@ struct AlbumEntry {
 const MAX_ARTIST_PAGES: usize = 32;
 const MAX_ALBUM_PAGES: usize = 32;
 
-/// Cached artist and album pages, loaded on demand.
 #[derive(Default)]
 pub(crate) struct ArtistState {
     artists: HashMap<String, ArtistEntry>,
@@ -176,7 +175,7 @@ impl State {
                     entry.loading = false;
                     entry.failed = true;
                 }
-                self.error = Some(format!("Could not load artist: {err}"));
+                self.error = Some(format!("Couldn't load artist: {err}"));
                 return;
             }
         };
@@ -217,7 +216,7 @@ impl State {
                     entry.loading = false;
                     entry.failed = true;
                 }
-                self.error = Some(format!("Could not load album: {err}"));
+                self.error = Some(format!("Couldn't load album: {err}"));
                 return;
             }
         };

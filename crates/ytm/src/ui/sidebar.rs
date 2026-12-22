@@ -96,10 +96,10 @@ fn divider(t: &Theme) -> El {
 
 fn playlists(s: &State, t: &Theme) -> El {
     if !s.account.signed_in {
-        return hint(t, "Sign in to see your playlists");
+        return hint(t, "Sign in to see playlists");
     }
     if s.collections.saved.is_empty() {
-        return hint(t, "No saved playlists yet");
+        return hint(t, "No playlists yet");
     }
     let rows = col()
         .key("saved-list")

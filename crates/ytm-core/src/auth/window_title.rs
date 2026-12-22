@@ -1,10 +1,7 @@
-//! The sign-in window's title, as a sign that the sign-in finished.
-//!
-//! On Windows, Chrome and Edge lock their History database while they run, so ytm cannot see
-//! the visit to music.youtube.com there. An `--app` window's title is its page's title, though:
-//! "Sign in - Google Accounts" during sign-in, "YouTube Music" after it.
+//! Sign-in completion from the window title: Windows Chrome and Edge lock their History
+//! database while running, but an `--app` window's title is its page title.
 
-/// Whether a visible top-level window of process `pid` shows YouTube Music.
+/// Whether process `pid` has a visible window titled YouTube Music.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub(super) fn shows_youtube_music(pid: u32) -> bool {
@@ -19,11 +16,10 @@ pub(super) fn shows_youtube_music(pid: u32) -> bool {
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
-        // SAFETY: lparam is the `Search` that `shows_youtube_music` passed to EnumWindows, which
-        // outlives the enumeration and is only used on this thread.
+        // SAFETY: lparam is the `Search` passed to EnumWindows; valid for this enumeration.
         let search = unsafe { &mut *(lparam as *mut Search) };
         let mut owner = 0;
-        // SAFETY: hwnd comes from EnumWindows; the out-pointer and buffer are valid for the call.
+        // SAFETY: hwnd from EnumWindows; out-pointer and buffer are valid for the call.
         let title = unsafe {
             GetWindowThreadProcessId(hwnd, &mut owner);
             if owner != search.pid || IsWindowVisible(hwnd) == 0 {
@@ -46,7 +42,7 @@ pub(super) fn shows_youtube_music(pid: u32) -> bool {
     search.found
 }
 
-/// Linux reads the visit from History instead, which the browser does not lock there.
+/// Linux reads History, which is not locked.
 #[cfg(not(windows))]
 pub(super) fn shows_youtube_music(_pid: u32) -> bool {
     false

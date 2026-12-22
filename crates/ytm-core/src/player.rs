@@ -10,27 +10,22 @@ use crate::{Result, Stream};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlayerEvent {
-    /// Seconds into the track, about 15 times a second while playing.
+    /// Seconds into the track, about 15 Hz while playing.
     Position(f64),
-    /// Seconds, once the stream is open.
+    /// Track length in seconds, once open.
     Duration(f64),
     Paused(bool),
-    /// The track played to its end.
+    /// Track played to the end.
     Ended,
     /// mpv could not open or decode the stream.
     Failed,
-    /// A crossfade finished and the incoming track is now the active track. The duration and
-    /// position of the new track follow.
+    /// Crossfade finished; the incoming track is active and its duration and position follow.
     Switched,
 }
 
-/// Audio playback through two libmpv instances. They let the player crossfade from one track to
-/// the next: the incoming track starts muted on the idle instance while both volumes follow an
-/// equal-power curve, then the roles swap. A manual load takes over at once and fades the old
-/// track out over 150 ms to avoid clicks.
-///
-/// mpv handles HTTP range requests, demuxing, caching and seeking on its own threads, so every
-/// method returns at once and progress arrives as [`PlayerEvent`]s from the audible track.
+/// Playback through two libmpv instances, so tracks can crossfade: the next starts muted on
+/// the idle instance while volumes follow an equal-power curve, then roles swap. Methods return
+/// at once; progress arrives as [`PlayerEvent`]s from the audible track.
 #[derive(Clone)]
 pub struct Player {
     shared: Arc<Shared>,
@@ -42,18 +37,18 @@ impl std::fmt::Debug for Player {
     }
 }
 
-/// A snapshot of an active crossfade, for diagnostics and the live example.
+/// Active crossfade gains and volumes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrossfadeSnapshot {
     pub active_slot: usize,
     pub progress: f64,
-    /// Equal-power gain of the outgoing track, 1 to 0.
+    /// Outgoing gain, 1 to 0.
     pub outgoing_gain: f64,
-    /// Equal-power gain of the incoming track, 0 to 1.
+    /// Incoming gain, 0 to 1.
     pub incoming_gain: f64,
-    /// Volume sent to the outgoing mpv instance, in percent.
+    /// Volume sent to the outgoing mpv, in percent.
     pub outgoing_volume: f64,
-    /// Volume sent to the incoming mpv instance, in percent.
+    /// Volume sent to the incoming mpv, in percent.
     pub incoming_volume: f64,
 }
 
@@ -99,8 +94,7 @@ impl Default for State {
 struct Shared {
     slots: OnceLock<[Arc<Mpv>; 2]>,
     state: Mutex<State>,
-    /// Serializes app callbacks so events stay in order across both mpv event threads and the
-    /// crossfade timer.
+    /// Keeps callbacks in order across mpv event threads and the timer.
     dispatch: Mutex<()>,
     on_event: Mutex<Box<dyn FnMut(PlayerEvent) + Send>>,
 }
@@ -147,7 +141,7 @@ impl Shared {
 }
 
 impl Player {
-    /// Starts both mpv instances. `on_event` runs on mpv's event and crossfade timer threads.
+    /// Starts both mpv instances; `on_event` runs on mpv's and the timer's threads.
     pub fn new(on_event: impl FnMut(PlayerEvent) + Send + 'static) -> Result<Self> {
         let shared = Arc::new(Shared {
             slots: OnceLock::new(),
@@ -161,8 +155,7 @@ impl Player {
         Ok(Self { shared })
     }
 
-    /// Replaces the current track and plays. A playing track fades out over 150 ms while the new
-    /// track starts at once on the idle instance.
+    /// Plays a new track; a playing track fades out over 150 ms on the other instance.
     pub fn load(&self, stream: &Stream) -> Result<()> {
         let timer = {
             let _dispatch = self.shared.dispatch.lock().unwrap();
@@ -217,9 +210,7 @@ impl Player {
         }
     }
 
-    /// Starts the incoming track on the idle instance at volume 0 and ramps both tracks with an
-    /// equal-power curve over `seconds`, then swaps the active role and emits
-    /// [`PlayerEvent::Switched`]. A non-positive duration falls back to [`Self::load`].
+    /// Crossfades to a new track over `seconds`, then emits [`PlayerEvent::Switched`].
     pub fn crossfade_to(&self, stream: &Stream, seconds: f64) -> Result<()> {
         if !seconds.is_finite() || seconds <= 0.0 {
             return self.load(stream);
@@ -312,7 +303,7 @@ impl Player {
         self.shared.apply_volumes(&state)
     }
 
-    /// Current crossfade progress and gains, or `None` when no crossfade is running.
+    /// Active crossfade snapshot, if any.
     pub fn crossfade_snapshot(&self) -> Option<CrossfadeSnapshot> {
         let state = self.shared.state.lock().unwrap();
         let Phase::Crossfade { start, duration, .. } = state.phase else { return None };
@@ -556,7 +547,7 @@ fn run_timer(shared: Arc<Shared>, generation: u64) {
     }
 }
 
-/// mpv's soft-volume property already applies a cubic gain curve, so the slider maps linearly to it.
+/// mpv's soft-volume already applies a cubic curve, so the slider maps linearly.
 fn mpv_volume(percent: f64) -> f64 {
     if percent.is_finite() { percent.clamp(0.0, 100.0) } else { 0.0 }
 }

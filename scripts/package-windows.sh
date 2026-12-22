@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compiles ytm for Windows from Linux and packages it with its runtime files:
-#   dist/ytm-windows-x86_64.zip  →  ytm.exe, libmpv-2.dll, yt-dlp.exe, qjs.exe, README.txt
-#
-# Needs: rustup with the x86_64-pc-windows-msvc target, cargo-xwin, gh, bsdtar, llvm-readobj,
-# llvm-dlltool and zip. ytm uses helpers from its own folder first, so the zip needs nothing
-# installed.
+# Cross-compiles ytm for Windows from Linux into dist/ytm-windows-x86_64.zip.
+# Needs: x86_64-pc-windows-msvc target, cargo-xwin, gh, bsdtar, llvm-readobj, llvm-dlltool, zip.
 set -euo pipefail
 
 target=x86_64-pc-windows-msvc
@@ -47,10 +43,9 @@ cp "$root/target/$target/release/ytm.exe" "$work/libmpv-2.dll" "$work/yt-dlp.exe
 printf '%s\r\n' \
     "YouTube Music for Windows" \
     "" \
-    "Run ytm.exe, or \`ytm.exe install\` to add it to the Start menu." \
-    "" \
-    "To uninstall, run \`ytm.exe uninstall\` in a terminal. Add \`--purge\` to" \
-    "also remove your saved data." > "$stage/README.txt"
+    "Run ytm.exe." \
+    "\`ytm.exe install\` adds a Start menu entry." \
+    "\`ytm.exe uninstall\` removes ytm; \`--purge\` also removes your data." > "$stage/README.txt"
 rm -f "$dist/ytm-windows-x86_64.zip"
 (cd "$stage" && zip -q -9 "$dist/ytm-windows-x86_64.zip" ./*)
 echo "$dist/ytm-windows-x86_64.zip"

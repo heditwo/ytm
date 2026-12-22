@@ -1,8 +1,5 @@
-//! A loopback HTTP server that mpv reads from instead of googlevideo directly.
-//!
-//! Each request is independent and closed after its response. Ranges come from the track's disk
-//! file, its in-memory head, or hedged upstream fetches streamed to the client as they arrive.
-//! A sequential read from byte 0 is written through to the audio cache.
+//! Loopback HTTP server mpv reads from. Ranges come from the disk file, the in-memory head, or
+//! hedged upstream fetches; sequential reads from byte 0 are written through to the audio cache.
 
 use std::collections::hash_map::RandomState;
 use std::fs::File;
@@ -285,7 +282,7 @@ async fn serve_connection(
         Ok(total) => total,
         Err(err) => {
             if !is_client_gone(&err) {
-                eprintln!("ytm: proxy could not open {track_id}: {err}");
+                eprintln!("ytm: proxy open {track_id}: {err}");
             }
             let _ = send_error(socket, "502 Bad Gateway", None);
             return;
@@ -310,7 +307,7 @@ async fn serve_connection(
         Ok(()) => sink.finish_ok(),
         Err(err) => {
             if !is_client_gone(&err) {
-                eprintln!("ytm: proxy stream failed for {track_id}: {err}");
+                eprintln!("ytm: proxy stream {track_id}: {err}");
             }
             sink.fail();
         }
@@ -334,7 +331,7 @@ impl ResponseSink<'_> {
         if let Some(active) = self.writer.as_mut()
             && let Err(err) = active.write(offset, data)
         {
-            eprintln!("ytm: audio cache write failed: {err}");
+            eprintln!("ytm: audio cache write: {err}");
             self.writer = None;
         }
         Ok(())
@@ -499,7 +496,7 @@ impl Lookahead {
             Err(err) if err.is_cancelled() => {
                 Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "prefetch cancelled").into())
             }
-            Err(err) => Err(Error::NoStream(format!("upstream prefetch failed: {err}"))),
+            Err(err) => Err(Error::NoStream(format!("prefetch failed: {err}"))),
         }
     }
 }
@@ -659,8 +656,7 @@ fn send_error(socket: &mut TcpStream, status: &str, extra: Option<&str>) -> Resu
     Ok(())
 }
 
-/// Sends an error and drains a bounded amount of the request before closing, so the client can
-/// read the response instead of getting a connection reset.
+/// Sends an error and drains a bounded amount, so the client sees it instead of a reset.
 fn reject_request(socket: &mut TcpStream, status: &str) -> Result<()> {
     let result = send_error(socket, status, None);
     let _ = socket.shutdown(std::net::Shutdown::Write);

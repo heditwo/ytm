@@ -1,9 +1,4 @@
-//! Picking up what the user played on their phone.
-//!
-//! The account's YouTube Music history has the last track played on any app. When ytm is idle
-//! and signed in, it shows a phone track paused in the player bar with its radio queued, and loads
-//! nothing until Play. Tracks the user picked here are never replaced, and playback is never
-//! interrupted.
+//! Picks up what the user played on their phone when ytm is idle.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,7 +17,7 @@ const HISTORY_LOOKBACK: usize = 10;
 
 #[derive(Default)]
 pub(crate) struct Handoff {
-    /// The user chose a track in this window; never replace it with a phone track.
+    /// Set when the user picks a track here.
     pub(crate) user_picked: bool,
     window_focused: bool,
     request_in_flight: bool,
@@ -30,13 +25,11 @@ pub(crate) struct Handoff {
 }
 
 impl Handoff {
-    /// Clears pending handoff state when the account signs out.
     pub(crate) fn cancel(&mut self) {
         *self = Self::default();
     }
 
-    /// Clears the in-flight flag for a completion that belongs to the current account generation.
-    /// Stale completions return false and leave newer request state untouched.
+    /// Ignores completions from an older account or sign-out.
     fn finish_result(&mut self, request_generation: u64, account_generation: u64, signed_in: bool) -> bool {
         if !signed_in || request_generation != account_generation {
             return false;
@@ -51,7 +44,7 @@ struct Checked {
     local_newest: Option<Track>,
 }
 
-/// The pause between idle history polls: faster while the window can be seen or has focus.
+/// Poll interval; shorter while visible or focused.
 pub(crate) fn idle_poll_interval(focused: bool, visible: bool) -> Duration {
     if focused || visible { IDLE_RECHECK_ACTIVE } else { IDLE_RECHECK_IDLE }
 }
@@ -74,11 +67,7 @@ pub(crate) fn own_play_cutoff(now: i64) -> i64 {
     now.saturating_sub(OWN_PLAY_WINDOW.as_secs() as i64)
 }
 
-/// The phone track to hand off, from history newest first. Returns `None` when the newest entry
-/// is a play ytm reported from this machine inside the window. YouTube history keeps one entry per
-/// track, so a newer phone replay of the same track cannot be told apart from our own play. Entries
-/// below it are older than our desktop play, and choosing one would hand back an old phone track;
-/// so the check waits for the window to expire or for another phone track to reach the top.
+/// Newest history track, unless it is a play ytm reported from this machine.
 pub(crate) fn pick_remote(history: &[Track], own_reports: &HashMap<String, i64>, now: i64) -> Option<Track> {
     let cutoff = own_play_cutoff(now);
     let newest = history.first()?;
@@ -86,7 +75,6 @@ pub(crate) fn pick_remote(history: &[Track], own_reports: &HashMap<String, i64>,
     if own { None } else { Some(newest.clone()) }
 }
 
-/// Whether YouTube's last track should replace what the player bar shows.
 pub(crate) fn should_pick_up(
     remote: &Track,
     local_newest: Option<&Track>,
@@ -111,8 +99,7 @@ pub(crate) fn should_pick_up(
 }
 
 impl State {
-    /// Arms the next idle recheck with Rune's keyed timer wake, only while handoff can poll.
-    /// Called from `poll` and after a check finishes, so idle windows get no timer updates.
+    /// Arms the idle recheck timer only while handoff can poll.
     pub(crate) fn schedule_handoff(&mut self, tx: &mut Tx) {
         if self.wants_handoff() {
             self.request_handoff();
@@ -125,7 +112,6 @@ impl State {
         }
     }
 
-    /// Called when the window regains focus.
     pub(crate) fn on_window_focus_gained(&mut self) {
         self.on_window_focus(true);
     }
@@ -141,7 +127,6 @@ impl State {
         }
     }
 
-    /// Checks once now, such as at startup or after sign-in.
     pub(crate) fn check_handoff(&mut self) {
         if self.wants_handoff() {
             self.request_handoff();
@@ -254,7 +239,7 @@ fn fetch_last_played(client: &Client) -> Option<Checked> {
     let history = match client.catalog().recently_played(HISTORY_LOOKBACK) {
         Ok(history) => history,
         Err(err) => {
-            eprintln!("ytm: could not read YouTube history: {err}");
+            eprintln!("ytm: couldn't read YouTube history: {err}");
             return None;
         }
     };
@@ -262,7 +247,7 @@ fn fetch_last_played(client: &Client) -> Option<Checked> {
     let own_reports = match client.library().reported_since(own_play_cutoff(now)) {
         Ok(reports) => reports,
         Err(err) => {
-            eprintln!("ytm: could not read reported plays: {err}");
+            eprintln!("ytm: couldn't read reported plays: {err}");
             return None;
         }
     };

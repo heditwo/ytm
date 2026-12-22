@@ -1,5 +1,5 @@
 use rune::tok::{Theme, type_};
-use rune::{Align, Color, Drag, El, Icon, KeyEvent, Tx, WheelEvent, col, el, icon, row, text};
+use rune::{Align, Color, Drag, El, Icon, KeyEvent, PointerEvent, Tx, WheelEvent, col, el, icon, row, text};
 use rune_kit::{ControlSize, Kit, PaletteSeed, Slider};
 use ytm_core::{RepeatMode, format_duration};
 
@@ -9,6 +9,9 @@ use crate::app::{State, volume::VOLUME_STEP};
 const SIDE_WIDTH: f32 = 300.0;
 const COVER: f32 = 52.0;
 const TIME_WIDTH: f32 = 52.0;
+const SEEK_HEIGHT: f32 = 22.0;
+const KNOB: f32 = 12.0;
+const HOVER_LABEL_WIDTH: f32 = 48.0;
 
 pub(super) fn player_bar(s: &State, t: &Theme) -> El {
     row()
@@ -73,20 +76,27 @@ fn now_playing(s: &State, t: &Theme) -> El {
     let track = s.playback.now_playing();
     let (title, artists) = track.map_or(("Not playing", ""), |t| (t.title.as_str(), t.artists.as_str()));
     let info = row().key("now").w(SIDE_WIDTH).gap(12.0).items_center().child(track::cover(s, t, track, COVER)).child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(2.0)
-            .child(text(title).key("now-title").font(type_::BODY).color(t.text).truncate())
-            .child(text(artists).key("now-artists").font(type_::LABEL).color(t.text_secondary).truncate()),
+        col().grow(1.0).shrink().gap(2.0).child(now_title(t, track, title).key("now-title")).child(match track {
+            Some(track) => track::credits(t, track, false).key("now-artists"),
+            None => text(artists).key("now-artists").font(type_::LABEL).color(t.text_secondary).truncate(),
+        }),
     );
     if track.is_some() && s.account.signed_in { info.child(like_button(s, t)) } else { info }
+}
+
+/// The title links to its album.
+fn now_title(t: &Theme, track: Option<&ytm_core::Track>, title: &str) -> El {
+    let links = match track.and_then(|track| track.album_id.as_deref()) {
+        Some(album) => vec![(0..title.len(), format!("album:{album}"))],
+        None => Vec::new(),
+    };
+    track::linked_text(t, title.to_owned(), links, type_::BODY, t.text)
 }
 
 fn like_button(s: &State, t: &Theme) -> El {
     let liked = s.is_current_liked();
     let (glyph, label, ink) =
-        if liked { (&icons::HEART_FILLED, "Remove like", accent()) } else { (&icons::HEART, "Like", t.text_secondary) };
+        if liked { (&icons::HEART_FILLED, "Unlike", accent()) } else { (&icons::HEART, "Like", t.text_secondary) };
     el().key("like")
         .role("button")
         .label(label)
@@ -150,11 +160,14 @@ fn progress(s: &State, t: &Theme) -> El {
     let elapsed = if s.playback.buffering { text("Loading…") } else { text("").live_text(&s.playback.elapsed) };
     let total = if s.playback.duration > 0.0 { format_duration(s.playback.duration as u32) } else { String::new() };
     let fraction = s.playback.progress.get().clamp(0.0, 1.0);
-    let bar = el()
+    let hover = &s.playback.seek_hover;
+    let lifted = hover.active || s.playback.is_seeking();
+    let track_h = if lifted { 6.0 } else { 4.0 };
+    let mut bar = el()
         .key("seek")
         .grow(1.0)
         .shrink()
-        .h(22.0)
+        .h(SEEK_HEIGHT)
         .items_center()
         .role("slider")
         .label("Seek")
@@ -167,17 +180,56 @@ fn progress(s: &State, t: &Theme) -> El {
         .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| s.seek_key(ev))
         .on_step(|s: &mut State, direction: i32, _: &mut Tx| s.seek_step_fraction(direction))
         .on_set_value(|s: &mut State, value: f64, _: &mut Tx| s.seek_fraction(value))
-        .child(
-            el().key("track").w_full().h(4.0).radius(2.0).fill(t.control_track).child(
+        .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| s.seek_hover_change(inside))
+        .on_pointer_move_local(|s: &mut State, ev: PointerEvent, tx: &mut Tx| s.seek_hover_move(ev.x, ev.w, tx))
+        .child({
+            let mut track = el().key("track").w_full().h(track_h).radius(track_h / 2.0).fill(t.control_track).clip_x();
+            if hover.active {
+                track = track.child(
+                    el().key("hover-fill")
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .fill(t.text.alpha(0.28))
+                        .origin(0.0, 0.5)
+                        .live_w_frac(&hover.pointer_fraction),
+                );
+            }
+            track.child(
                 el().key("fill")
+                    .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
-                    .radius(2.0)
+                    .radius(track_h / 2.0)
                     .fill(accent())
                     .origin(0.0, 0.5)
                     .live_w_frac(&s.playback.progress),
-            ),
+            )
+        });
+    if lifted && s.playback.duration > 0.0 {
+        let top = (SEEK_HEIGHT - KNOB) / 2.0;
+        bar = bar.child(
+            el().key("knob")
+                .absolute(-KNOB / 2.0, top)
+                .size(KNOB, KNOB)
+                .radius(KNOB / 2.0)
+                .fill(t.text)
+                .live_offset(&hover.knob),
         );
+    }
+    if hover.active && s.playback.duration > 0.0 {
+        bar = bar.child(
+            el().key("hover-time")
+                .absolute(-HOVER_LABEL_WIDTH / 2.0, -21.0)
+                .w(HOVER_LABEL_WIDTH)
+                .h(20.0)
+                .radius(5.0)
+                .fill(t.text)
+                .center()
+                .live_offset(&hover.pointer)
+                .child(text(hover.time.get().to_string()).live_text(&hover.time).font(type_::LABEL.mono()).color(t.bg)),
+        );
+    }
     row()
         .key("progress")
         .w_full()

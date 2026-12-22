@@ -8,7 +8,7 @@ use crate::app::State;
 pub(super) const CARD_WIDTH: f32 = 176.0;
 pub(super) const CARD_HEIGHT: f32 = 220.0;
 pub(super) const CARD_GAP: f32 = 16.0;
-/// Smallest column for the responsive library grid: 3 columns at 1120 px, 5 at 1600 px.
+/// Smallest library grid column: 3 columns at 1120 px, 5 at 1600 px.
 pub(super) const CARD_GRID_MIN_WIDTH: f32 = 150.0;
 const CARD_COVER: f32 = 160.0;
 const CARD_TITLE: TextStyle = TextStyle::new(13.5, 550.0);
@@ -145,7 +145,7 @@ fn placeholder_color(seed: &str) -> Color {
     oklch(lightness, 0.075, hue)
 }
 
-/// A horizontally scrolling row of cards. `build` gets the item index in the current state.
+/// A horizontally scrolling row of cards.
 pub(super) fn strip(key: String, count: usize, build: impl Fn(&State, usize) -> El + 'static) -> El {
     let key_closure = key.clone();
     let cols = row().key(format!("{key}-cols")).h_full().gap(CARD_GAP).virtual_cols(

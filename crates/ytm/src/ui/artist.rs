@@ -11,7 +11,7 @@ const DISPLAY: TextStyle = TextStyle::new(34.0, 700.0);
 
 pub(super) fn artist_page(s: &State, t: &Theme, id: &str) -> El {
     let Some(page) = s.artist.artist(id) else {
-        let hint = if s.artist.artist_failed(id) { "Could not load this artist" } else { "Loading artist…" };
+        let hint = if s.artist.artist_failed(id) { "Couldn’t load artist" } else { "Loading artist…" };
         return placeholder(t, "artist-page", hint);
     };
     let content = col()
@@ -161,7 +161,7 @@ fn section(t: &Theme, key: &str, title: &str, body: El) -> El {
 
 pub(super) fn album_page(s: &State, t: &Theme, id: &str) -> El {
     let Some(page) = s.artist.album(id) else {
-        let hint = if s.artist.album_failed(id) { "Could not load this album" } else { "Loading album…" };
+        let hint = if s.artist.album_failed(id) { "Couldn’t load album" } else { "Loading album…" };
         return placeholder(t, "album-page", hint);
     };
     let list = if page.tracks.is_empty() {
@@ -170,7 +170,7 @@ pub(super) fn album_page(s: &State, t: &Theme, id: &str) -> El {
             .w_full()
             .grow(1.0)
             .center()
-            .child(text("No tracks in this album").font(type_::BODY).color(t.text_secondary))
+            .child(text("No tracks").font(type_::BODY).color(t.text_secondary))
     } else {
         album_track_list(id, page.tracks.len())
     };

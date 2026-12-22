@@ -10,7 +10,6 @@ use super::State;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 const SUGGESTION_DEBOUNCE: Duration = Duration::from_millis(120);
 
-/// Search results, the active filter and the search box suggestions.
 pub(crate) struct Search {
     pub(crate) filter: SearchFilter,
     pub(crate) results: Arc<SearchResults>,
@@ -47,7 +46,6 @@ impl Search {
         self.suggestions_channel.set_waker(waker);
     }
 
-    /// The track list a filtered tab shows, or the top results' songs.
     pub(crate) fn visible_tracks(&self) -> &[Track] {
         match self.filter {
             SearchFilter::Videos => &self.results.videos,
@@ -185,7 +183,7 @@ impl State {
         self.fetch_artwork(covers);
     }
 
-    /// Takes finished search and suggestion answers; returns whether anything changed.
+    /// Returns whether search or suggestions changed.
     pub(super) fn take_search_updates(&mut self) -> bool {
         let mut changed = false;
         if let Some(found) = self.search.results_channel.take() {
@@ -204,7 +202,7 @@ impl State {
                 Err(err) => {
                     self.search.loading = false;
                     self.browse.searching = false;
-                    self.error = Some(err);
+                    self.error = Some(format!("Couldn't search: {err}"));
                 }
             }
         }

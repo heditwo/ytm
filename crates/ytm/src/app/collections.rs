@@ -253,7 +253,7 @@ impl State {
             let result = client.discover().saved_collections().map_err(|err| err.to_string());
             handle.update(move |s, _| {
                 if let Some(err) = s.collections.finish_saved_refresh(generation, result, Instant::now()) {
-                    s.error = Some(format!("Could not load playlists: {err}"));
+                    s.error = Some(format!("Couldn't load playlists: {err}"));
                 }
             });
         });
@@ -304,7 +304,7 @@ impl State {
                 .map_err(|err| err.to_string());
             handle.update(move |s, _| {
                 if let Some(err) = s.collections.finish_collection(&play_id, generation, result) {
-                    s.error = Some(format!("Could not load {}: {err}", coll.title));
+                    s.error = Some(format!("Couldn't load {}: {err}", coll.title));
                 }
             });
         });
@@ -335,7 +335,6 @@ impl State {
     }
 }
 
-/// The queue and start index for playing a collection from `index`, in collection order.
 pub(crate) fn collection_start(tracks: &[Track], index: usize) -> Option<(Vec<Track>, usize)> {
     (index < tracks.len()).then(|| (tracks.to_vec(), index))
 }

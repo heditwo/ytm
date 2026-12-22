@@ -1,5 +1,4 @@
-//! Path planning for `ytm install` and `ytm uninstall`, kept free of OS calls so it can be tested
-//! on every platform.
+//! Install paths without OS calls, so tests run on every platform.
 
 use std::path::{Path, PathBuf};
 
@@ -9,11 +8,11 @@ pub(crate) const DISPLAY_NAME: &str = "YouTube Music";
 pub(crate) const PUBLISHER: &str = "heditwo";
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Files the Windows zip holds and the installer copies next to the installed executable.
+/// Files the installer copies next to the executable.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const RUNTIME_FILES: [&str; 4] = ["ytm.exe", "libmpv-2.dll", "yt-dlp.exe", "qjs.exe"];
 
-/// `HKCU` subkey for the Programs and Features entry.
+/// HKCU subkey for Programs and Features.
 pub(crate) const WINDOWS_UNINSTALL_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.heditwo.ytm";
 
@@ -86,18 +85,18 @@ impl WindowsPaths {
         Ok(Self::new(&local, &roaming, VERSION))
     }
 
-    /// The value written to `UninstallString`: the installed executable with its subcommand.
+    /// Written to `UninstallString`.
     pub(crate) fn uninstall_string(&self) -> String {
         format!("\"{}\" uninstall", self.exe.display())
     }
 
-    /// The value written to `DisplayIcon`: the executable's icon resource, index 0.
+    /// Written to `DisplayIcon`, icon resource 0.
     pub(crate) fn display_icon(&self) -> String {
         format!("\"{}\",0", self.exe.display())
     }
 }
 
-/// Command line for `cmd.exe /C` that removes `dir` after uninstall exits.
+/// `cmd.exe /C` command that removes `dir` after uninstall exits.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn delayed_rmdir_command(dir: &Path) -> String {
     format!("ping -n 3 127.0.0.1 >NUL & rmdir /S /Q \"{}\"", dir.display())

@@ -1,4 +1,4 @@
-//! Prints how long liked songs take to show the first page and the full list:
+//! Prints timings for the first and full liked-songs list.
 //! `cargo run -p ytm-core --example liked_pages`
 
 #![allow(clippy::print_stdout)]

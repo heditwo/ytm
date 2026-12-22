@@ -1,6 +1,6 @@
 //! YouTube cookies and the Netscape cookies.txt format that yt-dlp and rustypipe read.
 
-/// youtube.com sets this when a Google sign-in hands over to YouTube.
+/// Set when a Google sign-in hands over to YouTube.
 pub(super) const LOGIN_COOKIE: &str = "LOGIN_INFO";
 
 const HEADER: &str = "# Netscape HTTP Cookie File\n";
@@ -31,8 +31,7 @@ pub(super) fn to_netscape(cookies: &[Cookie]) -> String {
     out
 }
 
-/// Keeps only the youtube.com lines of a cookies.txt file, so ytm never stores other sites'
-/// cookies.
+/// Keeps only youtube.com lines, so other sites' cookies are never stored.
 pub(super) fn youtube_only(cookies_txt: &str) -> String {
     let mut out = String::from(HEADER);
     for line in cookies_txt.lines() {

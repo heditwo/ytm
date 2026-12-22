@@ -1,5 +1,4 @@
-//! The signed-in user's Library: saved playlists, albums, songs, subscribed artists, podcasts
-//! and uploads, with a disk cache for an instant first paint.
+//! Signed-in Library sections (playlists, albums, songs, artists, podcasts, uploads), cached on disk.
 
 use std::fs;
 use std::io;
@@ -21,7 +20,7 @@ const PODCASTS_BROWSE: &str = "FEmusic_library_non_music_audio_list";
 const UPLOADS_TRACKS_BROWSE: &str = "FEmusic_library_privately_owned_tracks";
 const UPLOADS_RELEASES_BROWSE: &str = "FEmusic_library_privately_owned_releases";
 
-/// Everything the Library page shows, in YouTube Music's order (most recently added first).
+/// Library sections in YouTube Music order (newest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryData {
     pub playlists: Vec<Collection>,
@@ -33,7 +32,7 @@ pub struct LibraryData {
     pub upload_albums: Vec<Collection>,
 }
 
-/// Fetches the Library sections and keeps the last good copy on disk.
+/// Fetches Library sections and caches the last good copy.
 pub struct UserLibrary {
     rt: Handle,
     rp: RustyPipe,
@@ -45,12 +44,11 @@ impl UserLibrary {
         Self { rt, rp, cache_dir }
     }
 
-    /// Loads every section. Saved lists are required; podcasts and uploads fall back to empty
-    /// when YouTube does not expose them for this account.
+    /// Saved lists are required; podcasts and uploads may be missing for some accounts.
     pub fn library(&self) -> Result<LibraryData> {
         let query = self.rp.query();
         if !query.auth_enabled(ClientType::DesktopMusic) {
-            return Err(Error::Action("Sign in to see your library".into()));
+            return Err(Error::Action("sign in to see library".into()));
         }
         let query = query.authenticated();
         let (playlists, albums, songs, artists, podcasts, upload_tracks, upload_albums) = self.rt.block_on(async {
@@ -70,15 +68,15 @@ impl UserLibrary {
             songs: songs?,
             artists: artists?,
             podcasts: podcasts.unwrap_or_else(|err| {
-                eprintln!("ytm: could not load library podcasts: {err}");
+                eprintln!("ytm: load library podcasts: {err}");
                 Vec::new()
             }),
             upload_tracks: upload_tracks.unwrap_or_else(|err| {
-                eprintln!("ytm: could not load library uploads: {err}");
+                eprintln!("ytm: load library uploads: {err}");
                 Vec::new()
             }),
             upload_albums: upload_albums.unwrap_or_else(|err| {
-                eprintln!("ytm: could not load library upload albums: {err}");
+                eprintln!("ytm: load library upload albums: {err}");
                 Vec::new()
             }),
         };
@@ -86,7 +84,7 @@ impl UserLibrary {
         Ok(data)
     }
 
-    /// The last Library loaded from disk, for an instant first paint.
+    /// Cached Library, for instant first paint.
     pub fn cached(&self) -> Option<LibraryData> {
         let raw = fs::read_to_string(self.cache_file()).ok()?;
         let value: Value = serde_json::from_str(&raw).ok()?;
@@ -105,7 +103,7 @@ impl UserLibrary {
             paths::write_private(path, &raw)
         })();
         if let Err(err) = result {
-            eprintln!("ytm: could not write {}: {err}", path.display());
+            eprintln!("ytm: write {}: {err}", path.display());
         }
     }
 }
@@ -236,7 +234,7 @@ fn saved_artist(artist: &ArtistItem) -> ArtistSummary {
     artist_summary(artist)
 }
 
-/// The music shelf or grid renderer of a library response, including continuations.
+/// Shelf or grid renderer of a library response, including continuations.
 fn library_body(response: &Value) -> Option<&Value> {
     if let Some(continuation) = response.get("continuationContents") {
         if let Some(shelf) = continuation.get("musicShelfContinuation") {

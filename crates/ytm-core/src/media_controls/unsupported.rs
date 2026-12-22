@@ -2,7 +2,7 @@ use super::{CommandHandler, NowPlaying, PlaybackState};
 use crate::Result;
 use crate::settings::RepeatMode;
 
-/// No system media controls on this platform yet: media keys work only while ytm has focus.
+/// No media controls on this platform; media keys work only with focus.
 pub(super) struct Controls;
 
 impl Controls {

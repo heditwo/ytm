@@ -1,6 +1,4 @@
-//! Plays two radio tracks muted (volume 0), starts a 5 s crossfade near the end of the first
-//! track and logs the equal-power volume ramps, the applied volumes and the swap.
-//!
+//! Plays two radio tracks muted and logs the 5 s crossfade gains, volumes and swap.
 //! `cargo run -p ytm-core --example crossfade`
 
 #![allow(clippy::print_stdout)]

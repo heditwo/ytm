@@ -2,7 +2,7 @@
 Type=Application
 Name=YouTube Music
 GenericName=Music Player
-Comment=Native YouTube Music client
+Comment=YouTube Music client
 Exec=ytm
 Icon=io.github.heditwo.ytm
 Terminal=false

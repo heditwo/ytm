@@ -1,8 +1,6 @@
-//! Disk caches for resolved stream URLs and downloaded audio.
-//!
-//! Stream URLs live in `<cache>/streams/urls.json` until YouTube expires them. Downloaded audio
-//! lives in `<cache>/audio/<id>.<ext>`, with the stream's gain in `<id>.json`. A local file
-//! replaces the network URL on later resolves and is evicted least recently used above the cap.
+//! Disk caches: stream URLs in `<cache>/streams/urls.json` until expiry, and downloaded audio in
+//! `<cache>/audio/<id>.<ext>` with gain in `<id>.json`. Local files replace network URLs and
+//! evict LRU above the cap.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -21,11 +19,11 @@ use crate::paths;
 use crate::settings::DEFAULT_AUDIO_CACHE_LIMIT;
 use crate::{Error, Result};
 
-/// Bounds each HTTP request; googlevideo can refuse unbounded requests.
+/// Request chunk size; googlevideo can refuse unbounded requests.
 const CHUNK_SIZE: u64 = 10 * 1024 * 1024;
 const LOCAL_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 const AUDIO_EXTENSIONS: [&str; 2] = ["webm", "m4a"];
-/// Startup removes `.part` files older than this (a fresh download never survives a restart).
+/// Startup removes `.part` files older than this.
 const PART_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) struct DiskCache {
@@ -298,13 +296,13 @@ impl AudioCache {
         let final_path = self.dir.join(format!("{name}.{ext}"));
         let sidecar = self.dir.join(format!("{name}.json"));
         if let Err(err) = fs::create_dir_all(&self.dir) {
-            eprintln!("ytm: could not create audio cache directory: {err}");
+            eprintln!("ytm: audio cache dir: {err}");
             return None;
         }
         let file = match File::create(&part) {
             Ok(file) => file,
             Err(err) => {
-                eprintln!("ytm: could not create audio cache file for {track_id}: {err}");
+                eprintln!("ytm: audio cache file for {track_id}: {err}");
                 return None;
             }
         };
@@ -344,7 +342,7 @@ impl AudioCache {
             let result =
                 download_audio(&http, &dir, &name, &url, user_agent.as_deref(), ext, gain_db, &evict, &limit).await;
             if let Err(err) = result {
-                eprintln!("ytm: could not cache audio for {track}: {err}");
+                eprintln!("ytm: cache audio for {track}: {err}");
             }
         });
     }
@@ -377,7 +375,7 @@ impl AudioWriter {
         if end > self.total {
             return Err(invalid_data("audio cache write past the end"));
         }
-        let file = self.file.as_mut().ok_or_else(|| invalid_data("audio cache writer already finished"))?;
+        let file = self.file.as_mut().ok_or_else(|| invalid_data("audio cache writer finished"))?;
         file.write_all(data)?;
         self.written = end;
         if self.written == self.total {

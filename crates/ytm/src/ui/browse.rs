@@ -4,7 +4,7 @@ use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 use super::{PAGE_TITLE, artist, collection, downloads, home, search, theme, track};
 use crate::app::{Page, State, TrackList};
 
-/// The main area: search results while there is a query, otherwise the current page.
+/// Search results while there is a query, otherwise the current page.
 pub(super) fn main(s: &State, t: &Theme) -> El {
     let content = if s.browse.has_query() {
         search::page(s, t)
@@ -18,7 +18,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
             Page::Liked => {
                 let hint = match (s.is_ready(), s.account.signed_in) {
                     (false, _) => "",
-                    (true, false) => "Sign in to see your liked songs",
+                    (true, false) => "Sign in to see liked songs",
                     (true, true) => "No liked songs yet",
                 };
                 track_page(s, t, "Liked songs", hint)

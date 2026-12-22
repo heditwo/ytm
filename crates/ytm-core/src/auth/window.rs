@@ -1,17 +1,6 @@
-//! Sign-in through Google's own pages, in a Chromium window that ytm owns.
-//!
-//! Google refuses sign-in from automated browsers, and Chromium reports itself as automated
-//! (`navigator.webdriver`) whenever its DevTools port is open. So the sign-in window is a plain
-//! browser with a private profile, and ytm watches it from outside:
-//!
-//! 1. The window opens Google's sign-in page, which continues to music.youtube.com.
-//! 2. ytm watches for the window reaching music.youtube.com, then closes the browser cleanly so
-//!    it writes its cookies to disk. On Linux it reads the visit from the profile's History
-//!    database (URLs are stored in plain text). On Windows the browser locks that database, so
-//!    ytm reads the window's title instead (see `window_title`).
-//! 3. ytm starts the same profile headless with DevTools, where no Google page runs, and asks
-//!    the browser for its YouTube cookies. The browser decrypts them itself, which also works
-//!    where only the browser can (Chrome's app-bound encryption on Windows).
+//! Sign-in in a Chromium window ytm owns. An open DevTools port sets `navigator.webdriver`,
+//! which Google blocks, so the window runs plain; ytm watches History (Linux) or the title
+//! (Windows), closes it to flush cookies, then reads cookies headless through DevTools.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
@@ -26,7 +15,7 @@ use super::browser;
 use super::cookies::{Cookie, LOGIN_COOKIE, is_youtube};
 use crate::{Error, Result, process};
 
-/// The URL YouTube Music's own "Sign in" button opens.
+/// YouTube Music's sign-in URL.
 const SIGN_IN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true\
     &continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
 const SIGNED_IN_URL: &str = "https://music.youtube.com/%";
@@ -43,11 +32,10 @@ const UNIX_EPOCH_IN_CHROMIUM_SECONDS: u64 = 11_644_473_600;
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
-/// Opens the sign-in window and blocks until the user has signed in, then returns the YouTube
-/// cookies.
+/// Opens the sign-in window and returns the YouTube cookies once signed in.
 pub(super) fn sign_in(profile: &Path) -> Result<Vec<Cookie>> {
     let opened = SystemTime::now();
-    // --class names the window for Linux window managers; other platforms ignore it.
+    // --class names the window for Linux window managers.
     let mut window =
         Window::launch(profile, &["--window-size=500,720", "--class=ytm-sign-in", &format!("--app={SIGN_IN_URL}")])?;
     wait_for_youtube_music(&mut window, profile, opened)?;
@@ -55,11 +43,11 @@ pub(super) fn sign_in(profile: &Path) -> Result<Vec<Cookie>> {
     if cookies.iter().any(|c| c.name == LOGIN_COOKIE) {
         Ok(cookies)
     } else {
-        Err(Error::SignIn("the window closed before you signed in".into()))
+        Err(Error::SignIn("window closed before finishing".into()))
     }
 }
 
-/// Returns once the window reached music.youtube.com (and is closed) or the user closed it.
+/// Waits for music.youtube.com to load, then closes the window.
 fn wait_for_youtube_music(window: &mut Window, profile: &Path, since: SystemTime) -> Result<()> {
     let deadline = Instant::now() + GIVE_UP_AFTER;
     loop {
@@ -78,8 +66,7 @@ fn wait_for_youtube_music(window: &mut Window, profile: &Path, since: SystemTime
     }
 }
 
-/// Whether the profile's History has a visit to a URL matching `pattern` (SQL `LIKE`) since
-/// `since`. Any read problem, such as a locked or half-written file, counts as no.
+/// History visit matching `pattern` (SQL LIKE) since `since`; read errors count as no.
 fn visited_since(profile: &Path, pattern: &str, since: SystemTime) -> bool {
     let history = profile.join("Default").join("History");
     let Ok(db) = Connection::open_with_flags(
@@ -97,7 +84,7 @@ fn visited_since(profile: &Path, pattern: &str, since: SystemTime) -> bool {
     .is_ok()
 }
 
-/// Starts the profile headless with DevTools and asks the browser for its YouTube cookies.
+/// Reads YouTube cookies through headless DevTools.
 fn read_cookies(profile: &Path) -> Result<Vec<Cookie>> {
     let mut browser = Window::launch(profile, &["--headless=new", "--remote-debugging-port=0", "about:blank"])?;
     let mut devtools = browser.devtools(profile)?;
@@ -107,7 +94,7 @@ fn read_cookies(profile: &Path) -> Result<Vec<Cookie>> {
     cookies
 }
 
-/// A browser process that is killed if ytm lets go of it before it exits.
+/// Browser process, killed on drop.
 struct Window {
     child: Child,
 }
@@ -119,8 +106,7 @@ impl Window {
         crate::paths::ensure_private_dir(profile)?;
         std::fs::remove_file(profile.join("DevToolsActivePort")).ok();
         let mut command = Command::new(&browser);
-        // Edge can relaunch itself and exit the process we monitor. Keep the
-        // original child for both the sign-in window and the headless step.
+        // Edge can relaunch itself, so keep the original child to monitor.
         #[cfg(windows)]
         if browser.file_name().is_some_and(|name| name.eq_ignore_ascii_case("msedge.exe")) {
             command.arg("--edge-skip-compat-layer-relaunch");
@@ -136,7 +122,6 @@ impl Window {
         Ok(Self { child })
     }
 
-    /// Connects to a browser started with `--remote-debugging-port=0`.
     fn devtools(&mut self, profile: &Path) -> Result<Socket> {
         let port_file = profile.join("DevToolsActivePort");
         let (addr, url) = self.wait_for(|| read_devtools_url(&port_file), DEVTOOLS_TIMEOUT)?;
@@ -159,8 +144,7 @@ impl Window {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Asks the browser to quit the way a user would, so it writes cookies and History to disk
-    /// and Google remembers the account for the next sign-in. Kills it if it does not quit.
+    /// Requests a clean quit so cookies and History flush; kills if it hangs.
     fn close(&mut self) {
         let pid = self.child.id().to_string();
         #[cfg(windows)]
@@ -192,7 +176,6 @@ impl Window {
         }
     }
 
-    /// Polls `ready` until it returns a value, the browser exits or `limit` passes.
     fn wait_for<T>(&mut self, mut ready: impl FnMut() -> Option<T>, limit: Duration) -> Result<T> {
         let deadline = Instant::now() + limit;
         loop {
@@ -219,7 +202,7 @@ impl Drop for Window {
     }
 }
 
-/// Once DevTools listens, Chromium writes its port and browser target path to this file.
+/// Chromium writes its DevTools port and browser target path here.
 fn read_devtools_url(file: &Path) -> Option<(SocketAddr, String)> {
     let contents = std::fs::read_to_string(file).ok()?;
     let mut lines = contents.lines();
@@ -274,9 +257,7 @@ mod tests {
     use super::*;
     use crate::auth::cookies::to_netscape;
 
-    /// The whole flow without Google: a browser with no DevTools visits music.youtube.com, ytm
-    /// sees the visit in History, closes the browser, and reads the cookies headless. Needs
-    /// Chromium and the network: `cargo test -p ytm-core -- --ignored`.
+    /// End-to-end sign-in flow; needs Chromium and network.
     #[test]
     #[ignore = "starts a browser and uses the network"]
     fn sees_the_visit_closes_the_browser_and_reads_its_cookies() {
@@ -342,10 +323,7 @@ mod tests {
         }
     }
 
-    /// The real Windows sign-in window with Edge on a logged-in desktop: whether Edge keeps the
-    /// process ytm launched alive, whether the title reaches "YouTube Music" and whether the
-    /// cookies come back afterwards. Run with `--ignored --nocapture edge_window`, also with
-    /// `__COMPAT_LAYER=RunAsInvoker` or `Installer` set.
+    /// Edge sign-in diagnostics; run with `--ignored --nocapture edge_window`.
     #[cfg(windows)]
     #[test]
     #[ignore = "starts Edge on a Windows desktop"]

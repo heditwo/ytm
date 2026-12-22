@@ -1,8 +1,5 @@
-//! Ranged upstream requests that race copies of themselves.
-//!
-//! googlevideo's edge cache sometimes holds a request for seconds. A second copy a quarter of a
-//! second later usually lands on another server and answers at once, so the first response to
-//! arrive wins and the rest are aborted.
+//! Ranged upstream requests that race copies of themselves: googlevideo's edge cache sometimes
+//! holds a request for seconds, and a copy 250 ms later usually lands on another server.
 
 use std::time::Duration;
 
@@ -13,11 +10,10 @@ use tokio::time::Instant;
 use crate::{Error, Result};
 
 const HEDGE_DELAYS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(600)];
-/// Bounds the wait for response headers only; the body can stream for as long as it needs.
+/// Bounds response-header wait only; the body can stream as long as needed.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Sends a ranged GET, hedging until one attempt answers with a partial or full response.
-/// Returns the winning response and its final URL after redirects.
+/// Ranged GET with hedged attempts; returns the winner and its final URL.
 pub(crate) async fn open_range(
     http: &reqwest::Client,
     url: &str,
@@ -60,7 +56,7 @@ pub(crate) async fn open_range(
             None => {}
         }
     }
-    Err(Error::NoStream(format!("upstream range request failed: {last_error}")))
+    Err(Error::NoStream(format!("range request failed: {last_error}")))
 }
 
 fn spawn_attempt(

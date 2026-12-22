@@ -1,10 +1,6 @@
-//! Offline downloads: pinned tracks and collections kept in `<data>/downloads/`.
-//!
-//! Downloads are resumable (`.part` files with HTTP Range requests), run through a bounded pool
-//! of two workers, and are queued on disk so they continue after a restart. Each finished track
-//! keeps a metadata sidecar with its loudness gain, cover URL and collection links, and cover art
-//! is cached for offline display. `Streams::resolve` checks this store before the evictable play
-//! cache or the network, so pinned tracks play from disk and are never evicted.
+//! Offline downloads in `<data>/downloads/`: resumable with Range requests, two workers, queue
+//! persisted on disk. Finished tracks have a metadata sidecar and cached cover; `Streams::resolve`
+//! checks pins before the evictable cache.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -28,7 +24,7 @@ const CHUNK_SIZE: u64 = 4 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const AUDIO_EXTENSIONS: [&str; 2] = ["webm", "m4a"];
 
-/// What `Streams::resolve` reads to serve a pinned download before anything else.
+/// Pins served by `Streams::resolve` before anything else.
 #[derive(Debug, Clone)]
 pub(crate) struct Pins {
     dir: PathBuf,
@@ -49,7 +45,7 @@ impl Pins {
     }
 }
 
-/// A track kept in the downloads store.
+/// Track kept in the downloads store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedTrack {
     pub track: Track,
@@ -58,7 +54,7 @@ pub struct DownloadedTrack {
     pub individual: bool,
 }
 
-/// A downloaded collection and how many of its tracks are on disk.
+/// Downloaded collection and its on-disk track count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedCollection {
     pub collection: Collection,
@@ -73,7 +69,7 @@ pub enum ActiveDownloadState {
     Failed(String),
 }
 
-/// A track queued, downloading or failed in the current session.
+/// Queued, active or failed download this session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveDownload {
     pub track: Track,
@@ -83,7 +79,7 @@ pub struct ActiveDownload {
     pub state: ActiveDownloadState,
 }
 
-/// Everything the Downloads page draws, read from disk-backed state.
+/// What the Downloads page shows, from disk state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownloadsSnapshot {
     pub tracks: Vec<DownloadedTrack>,
@@ -97,7 +93,7 @@ impl DownloadsSnapshot {
         self.tracks.iter().find(|entry| entry.track.id == id)
     }
 
-    /// The downloaded tracks of a collection, in collection order.
+    /// Downloaded tracks of a collection, in order.
     pub fn collection_tracks(&self, collection_id: &str) -> Vec<Track> {
         let Some(collection) = self.collections.iter().find(|entry| entry.collection.id == collection_id) else {
             return Vec::new();
@@ -111,7 +107,7 @@ impl DownloadsSnapshot {
     }
 }
 
-/// The state of one track as shown in menus and lists.
+/// Track download state for menus and lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackDownloadStatus {
     NotDownloaded,
@@ -127,7 +123,7 @@ impl TrackDownloadStatus {
     }
 }
 
-/// Progress notifications, for the UI to refresh its snapshot without polling.
+/// Progress events for refreshing the snapshot without polling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadEvent {
     Changed,
@@ -158,7 +154,6 @@ impl Downloads {
         Self { inner }
     }
 
-    /// Pins a single track for offline play.
     pub fn download_track(&self, track: &Track) -> Result<()> {
         let request = {
             let mut store = self.inner.store.lock().unwrap();
@@ -171,7 +166,6 @@ impl Downloads {
         Ok(())
     }
 
-    /// Pins every track of a collection for offline play.
     pub fn download_collection(&self, collection: &Collection, tracks: &[Track]) -> Result<()> {
         let request = {
             let mut store = self.inner.store.lock().unwrap();
@@ -187,7 +181,7 @@ impl Downloads {
         Ok(())
     }
 
-    /// Removes one track's download, including from any collections it was pinned with.
+    /// Removes a track download and its collection membership.
     pub fn remove_track(&self, track_id: &str) -> Result<()> {
         {
             let mut store = self.inner.store.lock().unwrap();
@@ -201,7 +195,7 @@ impl Downloads {
         Ok(())
     }
 
-    /// Removes a collection's collection record and every track that only belonged to it.
+    /// Removes a collection and tracks that belonged only to it.
     pub fn remove_collection(&self, collection_id: &str) -> Result<()> {
         {
             let mut store = self.inner.store.lock().unwrap();
@@ -212,7 +206,6 @@ impl Downloads {
         Ok(())
     }
 
-    /// The current downloads, queue and total size.
     pub fn snapshot(&self) -> DownloadsSnapshot {
         self.inner.store.lock().unwrap().snapshot()
     }
@@ -221,7 +214,6 @@ impl Downloads {
         self.inner.store.lock().unwrap().track_status(track_id)
     }
 
-    /// The audio file of a downloaded track, when it exists on disk.
     pub fn local_file(&self, track_id: &str) -> Option<PathBuf> {
         let store = self.inner.store.lock().unwrap();
         store.tracks.get(track_id)?;
@@ -232,7 +224,6 @@ impl Downloads {
             .find(|path| path.is_file())
     }
 
-    /// Subscribes to queue, progress and completion events.
     pub fn subscribe(&self) -> Receiver<DownloadEvent> {
         let (tx, rx) = mpsc::channel();
         self.inner.subscribers.lock().unwrap().push(tx);
@@ -306,11 +297,11 @@ async fn run_download(inner: &Arc<Inner>, job: &Job) -> Result<CompletedAudio> {
     let track_id = job.track.id.clone();
     let stream = tokio::task::spawn_blocking(move || streams.resolve(&track_id))
         .await
-        .map_err(|err| Error::Action(format!("download resolve task: {err}")))??;
+        .map_err(|err| Error::Action(format!("resolve task: {err}")))??;
     if let Some(cover) = job.track.cover.as_deref()
         && let Err(err) = download_cover(&inner.http, &inner.dir.join("covers"), cover).await
     {
-        eprintln!("ytm: could not download cover for {}: {err}", job.track.id);
+        eprintln!("ytm: cover for {}: {err}", job.track.id);
     }
     if stream.url.starts_with("http://") || stream.url.starts_with("https://") {
         download_from_url(inner, job, &stream).await
@@ -322,11 +313,11 @@ async fn run_download(inner: &Arc<Inner>, job: &Job) -> Result<CompletedAudio> {
 async fn copy_local_audio(inner: &Arc<Inner>, job: &Job, stream: &Stream) -> Result<CompletedAudio> {
     let source_path = PathBuf::from(&stream.url);
     if !source_path.is_file() {
-        return Err(Error::NoStream(format!("cached audio for {} is missing", job.track.id)));
+        return Err(Error::NoStream(format!("cached audio missing for {}", job.track.id)));
     }
     let size = fs::metadata(&source_path)?.len();
     if size == 0 {
-        return Err(Error::NoStream(format!("cached audio for {} is empty", job.track.id)));
+        return Err(Error::NoStream(format!("cached audio empty for {}", job.track.id)));
     }
     let ext = source_path
         .extension()
@@ -382,8 +373,7 @@ fn update_progress(inner: &Inner, track_id: &str, bytes: u64, total: Option<u64>
     }
 }
 
-/// Downloads the source into `part_path`, resuming at its current length with an HTTP Range
-/// request. Partial bytes stay on disk when a request fails, so a later attempt continues.
+/// Downloads into `part_path`, resuming from its length with an HTTP Range request.
 async fn fetch_ranges_to_part(
     http: &reqwest::Client,
     source: &Arc<TrackSource>,
@@ -479,7 +469,7 @@ fn spawn_cover_download(inner: &Arc<Inner>, url: String) {
     let rt = task_inner.rt.clone();
     rt.spawn(async move {
         if let Err(err) = download_cover(&task_inner.http, &task_inner.dir.join("covers"), &url).await {
-            eprintln!("ytm: could not download cover {url}: {err}");
+            eprintln!("ytm: cover {url}: {err}");
         } else {
             emit(&task_inner, DownloadEvent::Changed);
         }
@@ -845,7 +835,7 @@ impl Store {
         changed
     }
 
-    /// Finalizes a completed part file. Returns `Ok(false)` when the job was cancelled meanwhile.
+    /// Finalizes a completed part; `Ok(false)` if the job was cancelled.
     fn finish_job(&mut self, track_id: &str, gain_db: f64, ext: &str, size: u64) -> Result<bool> {
         let Some(index) = self.queue.iter().position(|job| job.track.id == track_id) else {
             self.running.remove(track_id);

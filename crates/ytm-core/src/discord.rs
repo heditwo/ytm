@@ -1,8 +1,6 @@
-//! Discord Rich Presence over Discord's local IPC socket, so a profile shows what ytm plays.
-//!
-//! The service owns one background thread: it connects lazily when there is something to show,
-//! reconnects with backoff, answers pings, coalesces updates, keeps the latest pending while
-//! Discord's rate limit window is full, and clears the activity after a pause or on shutdown.
+//! Discord Rich Presence over Discord's local IPC socket, on one background thread that connects
+//! lazily, reconnects with backoff, answers pings, coalesces updates and clears after a pause
+//! or on shutdown.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -16,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::model::{self, Track};
 
-/// The Discord application "YouTube Music".
+/// Discord application ID for "YouTube Music".
 pub const CLIENT_ID: &str = "1584758671970406483";
 const COVER_PX: u32 = 512;
 const MAX_FRAME_LEN: usize = 1 << 20;
@@ -37,7 +35,7 @@ const OP_CLOSE: u32 = 2;
 const OP_PING: u32 = 3;
 const OP_PONG: u32 = 4;
 
-/// What Discord should show: the track, where it is and whether playback is paused.
+/// What Discord shows: track, position, duration and paused state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscordNowPlaying {
     pub track: Track,
@@ -57,7 +55,7 @@ enum Event {
     Shutdown,
 }
 
-/// The background Discord Rich Presence service. Dropping it clears the activity.
+/// Background Rich Presence service; dropping clears the activity.
 pub struct DiscordPresence {
     tx: Sender<Event>,
     join: Option<JoinHandle<()>>,
@@ -82,7 +80,7 @@ impl DiscordPresence {
         Self { tx, join }
     }
 
-    /// Reports the current track, or `None` when playback stopped.
+    /// Sets the current track, or `None` when playback stops.
     pub fn set_now_playing(&self, now: Option<&DiscordNowPlaying>) {
         let _ = self.tx.send(Event::Update(now.cloned()));
     }
@@ -294,7 +292,7 @@ fn earliest(a: Option<Instant>, b: Instant) -> Option<Instant> {
     Some(a.map_or(b, |a| a.min(b)))
 }
 
-/// Applies a new app update, starting the pause-clear timer when playing turns paused.
+/// Applies an update; starts the pause-clear timer when playing pauses.
 fn update_schedule(
     desired: &mut Option<DiscordNowPlaying>,
     pause_deadline: &mut Option<Instant>,
@@ -321,8 +319,7 @@ fn update_schedule(
     *desired = next;
 }
 
-/// The activity that should be visible now. While paused, the current activity stays up for the
-/// grace period and then clears, as Spotify does.
+/// Visible activity now; paused stays up for a grace period then clears, like Spotify.
 fn wanted_presence(
     desired: &Option<DiscordNowPlaying>,
     visible: &Option<DiscordNowPlaying>,
@@ -351,7 +348,7 @@ impl RateLimiter {
         Self { max, window, sent: VecDeque::new() }
     }
 
-    /// How long to wait before the next send is allowed, or `None` when it is allowed now.
+    /// Delay before the next send is allowed, or `None` now.
     fn delay(&self, now: Instant) -> Option<Duration> {
         let active: Vec<Instant> = self.sent.iter().copied().filter(|sent| now < *sent + self.window).collect();
         if active.len() < self.max { None } else { Some((active[0] + self.window).saturating_duration_since(now)) }
@@ -382,7 +379,7 @@ fn make_nonce(counter: u64) -> String {
     format!("{:x}-{:x}-{:x}", std::process::id(), counter, nanos)
 }
 
-/// Builds the Discord activity JSON for a playing track, from the shared wall clock `now_ms`.
+/// Builds the activity JSON from the shared wall clock `now_ms`.
 fn build_activity(now: &DiscordNowPlaying, now_ms: u64) -> Value {
     let track = &now.track;
     let watch_url = truncate_url(&format!("https://music.youtube.com/watch?v={}", track.id));
@@ -438,8 +435,7 @@ fn file_seconds(seconds: f64, fallback: i64) -> i64 {
     if seconds.is_finite() && seconds > 0.0 { (seconds * 1000.0).round() as i64 } else { fallback }
 }
 
-/// Fits text into Discord's length limits: pads short strings to `min` characters and truncates
-/// long ones on character boundaries.
+/// Pads short text to `min` chars and truncates long text to `max` chars.
 fn fit_text(text: &str, min: usize, max: usize) -> String {
     let mut fitted: String = text.trim().chars().take(max).collect();
     while fitted.chars().count() < min {
@@ -465,7 +461,6 @@ fn encode_json_frame(op: u32, value: &Value) -> io::Result<Vec<u8>> {
     Ok(encode_frame(op, &payload))
 }
 
-/// Takes the first complete frame from `buffer`, if one is ready.
 fn take_frame(buffer: &mut Vec<u8>) -> Option<(u32, Vec<u8>)> {
     if buffer.len() < 8 {
         return None;
@@ -578,9 +573,7 @@ impl IpcStream {
         Ok(Self(stream))
     }
 
-    /// Overlapped, because a reader thread blocks in `ReadFile` for Discord's next message, and
-    /// Windows queues every other call on a synchronous handle behind it, so the handshake and
-    /// later updates would never be written.
+    /// Overlapped I/O: a blocked `ReadFile` would queue every write on a synchronous handle.
     #[cfg(windows)]
     fn open(path: &Path) -> io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
@@ -644,12 +637,11 @@ mod overlapped {
     use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Threading::CreateEventW;
 
-    /// One overlapped read or write on `file`, waiting for it to finish.
+    /// One overlapped read or write, waiting for completion.
     pub(super) fn transfer(file: &std::fs::File, buf: *mut u8, len: usize, read: bool) -> io::Result<usize> {
         let handle = file.as_raw_handle();
         let len = u32::try_from(len).unwrap_or(u32::MAX);
-        // SAFETY: the event and OVERLAPPED live until GetOverlappedResult has waited for the
-        // operation, and `buf` is valid for `len` bytes for the whole call.
+        // SAFETY: event and OVERLAPPED live until GetOverlappedResult returns; `buf` is valid for `len` bytes.
         unsafe {
             let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
             if event.is_null() {

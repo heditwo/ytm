@@ -1,4 +1,4 @@
-//! Queue edits: play next, add, remove, reorder and clear, keeping the playing track marked.
+//! Queue edits that keep the playing track marked.
 
 use rune_kit::SortableState;
 use ytm_core::Track;
@@ -10,14 +10,13 @@ pub(crate) struct QueueUi {
     pub(crate) sortable: SortableState,
 }
 
-/// Stable id for a queue row: the video id plus an occurrence suffix for repeated tracks.
+/// Row id with an occurrence suffix for repeated tracks.
 pub(crate) fn row_id(queue: &[Track], index: usize) -> String {
     let track = &queue[index];
     let occurrence = queue[..index].iter().filter(|other| other.id == track.id).count();
     if occurrence == 0 { track.id.clone() } else { format!("{}#{}", track.id, occurrence + 1) }
 }
 
-/// Where "Play next" inserts: after the playing track, or at the front when nothing plays.
 pub(crate) fn play_next_index(queue: &[Track], current: Option<usize>) -> usize {
     match current {
         Some(index) if index < queue.len() => index + 1,
@@ -36,8 +35,7 @@ pub(crate) fn append(queue: &mut Vec<Track>, track: Track) -> usize {
     queue.len() - 1
 }
 
-/// Removes the row at `index` and returns false when it is out of range. Removing the playing
-/// track clears `current`; removing an earlier track shifts `current` down with its track.
+/// Removes a row and shifts `current`.
 pub(crate) fn remove(queue: &mut Vec<Track>, current: &mut Option<usize>, index: usize) -> bool {
     if index >= queue.len() {
         return false;
@@ -68,7 +66,6 @@ fn occurrence_excluding(queue: &[Track], index: usize, skip: usize) -> usize {
     queue[..end].iter().enumerate().filter(|(position, track)| *position != skip && track.id == *id).count()
 }
 
-/// Inserts after the playing track and keeps the shuffle restore order in step.
 pub(crate) fn insert_next_with_shuffle(
     queue: &mut Vec<Track>,
     current: Option<usize>,
@@ -92,7 +89,6 @@ pub(crate) fn insert_next_with_shuffle(
     at
 }
 
-/// Appends a track and adds it to the end of the shuffle restore order.
 pub(crate) fn append_with_shuffle(queue: &mut Vec<Track>, original: &mut Option<Vec<Track>>, track: Track) -> usize {
     let original_track = track.clone();
     let at = append(queue, track);
@@ -102,7 +98,6 @@ pub(crate) fn append_with_shuffle(queue: &mut Vec<Track>, original: &mut Option<
     at
 }
 
-/// Removes a row and the matching occurrence from the shuffle restore order.
 pub(crate) fn remove_with_shuffle(
     queue: &mut Vec<Track>,
     current: &mut Option<usize>,
@@ -127,8 +122,7 @@ pub(crate) fn remove_with_shuffle(
     true
 }
 
-/// Moves a row and moves the same track relative to its new queue neighbours in the shuffle
-/// restore order.
+/// Moves the same track in the shuffle restore order.
 pub(crate) fn move_item_with_shuffle(
     queue: &mut Vec<Track>,
     current: &mut Option<usize>,
@@ -172,8 +166,7 @@ pub(crate) fn move_item_with_shuffle(
     true
 }
 
-/// Moves the row at `from` to the post-removal insertion index `to`, keeping `current` on the
-/// same track.
+/// Moves a row, keeping `current` on the same track.
 pub(crate) fn move_item(queue: &mut Vec<Track>, current: &mut Option<usize>, from: usize, to: usize) -> bool {
     if from >= queue.len() || from == to {
         return false;
@@ -320,20 +313,17 @@ mod tests {
     fn moving_keeps_current_on_the_playing_track() {
         let mut q = queue(&["a", "b", "c", "d"]);
 
-        // Move the playing track down.
         let mut current = Some(1);
         assert!(move_item(&mut q, &mut current, 1, 3));
         assert_eq!(ids(&q), ["a", "c", "d", "b"]);
         assert_eq!(current, Some(3));
         assert_eq!(playing_id(&q, current), Some("b"));
 
-        // Move the playing track up.
         assert!(move_item(&mut q, &mut current, 3, 0));
         assert_eq!(ids(&q), ["b", "a", "c", "d"]);
         assert_eq!(current, Some(0));
         assert_eq!(playing_id(&q, current), Some("b"));
 
-        // Move a row across the playing row in both directions.
         assert!(move_item(&mut q, &mut current, 2, 0));
         assert_eq!(ids(&q), ["c", "b", "a", "d"]);
         assert_eq!(current, Some(1));
@@ -355,36 +345,30 @@ mod tests {
         let mut original = Some(base);
         let mut current = Some(0);
 
-        // Moving a track in the shuffled view keeps that order in the restore order.
         assert!(move_item_with_shuffle(&mut q, &mut current, &mut original, 4, 1));
         assert_eq!(ids(&q), ["a", "e", "b", "c", "d"]);
         assert_eq!(ids(original.as_ref().unwrap()), ["a", "e", "b", "c", "d"]);
         assert_eq!(playing_id(&q, current), Some("a"));
 
-        // Play next inserts after the playing track in both orders.
         let at = insert_next_with_shuffle(&mut q, current, &mut original, track("x"));
         assert_eq!(at, 1);
         assert_eq!(ids(&q), ["a", "x", "e", "b", "c", "d"]);
         assert_eq!(ids(original.as_ref().unwrap()), ["a", "x", "e", "b", "c", "d"]);
 
-        // Appending adds the track to the end of both orders.
         append_with_shuffle(&mut q, &mut original, track("f"));
         assert_eq!(ids(original.as_ref().unwrap()), ["a", "x", "e", "b", "c", "d", "f"]);
 
-        // Removing a row removes the same track from the restore order.
         let remove_at = q.iter().position(|track| track.id == "c").unwrap();
         assert!(remove_with_shuffle(&mut q, &mut current, &mut original, remove_at));
         assert_eq!(ids(&q), ["a", "x", "e", "b", "d", "f"]);
         assert_eq!(ids(original.as_ref().unwrap()), ["a", "x", "e", "b", "d", "f"]);
 
-        // Moving an upcoming row to the front keeps its new neighbour order on restore.
         let from = q.iter().position(|track| track.id == "e").unwrap();
         assert!(move_item_with_shuffle(&mut q, &mut current, &mut original, from, 0));
         assert_eq!(ids(&q), ["e", "a", "x", "b", "d", "f"]);
         assert_eq!(ids(original.as_ref().unwrap()), ["e", "a", "x", "b", "d", "f"]);
         assert_eq!(playing_id(&q, current), Some("a"));
 
-        // Turning shuffle off restores the edited original order and follows the current track.
         let mut restored_queue = q.clone();
         let original = original.take().unwrap();
         let restored = super::super::playback::restore_order(&mut restored_queue, current, original.clone());

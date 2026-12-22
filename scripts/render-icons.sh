@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Renders the app icon from assets/icon/*.svg into the files builds use, so builds need no SVG
-# tools. Run it after changing an SVG. Needs rsvg-convert and ImageMagick (magick).
-#   ytm.ico      Windows executable icon: 16 and 24 px from ytm-small.svg (a simpler drawing
-#                that stays readable at that size), 32-128 px from ytm.svg, and 256 px as PNG.
-#   ytm-256.png  Linux window icon and desktop entry icon.
+# Renders assets/icon/*.svg into ytm.ico (16-24 px from ytm-small.svg, 32-128 px from ytm.svg,
+# 256 px PNG) and ytm-256.png. Run after changing an SVG. Needs rsvg-convert and ImageMagick.
 set -euo pipefail
 
 icons=$(cd "$(dirname "$0")/../assets/icon" && pwd)

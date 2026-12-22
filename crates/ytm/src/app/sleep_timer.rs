@@ -1,4 +1,4 @@
-//! Sleep timer: pauses playback after a set time or at the end of the current track.
+//! Sleep timer: pauses after a set time or track end.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,9 +9,7 @@ use rune::{AppHandle, LiveText};
 
 use super::State;
 
-/// How often the ticker checks the timer and steps the fade.
 pub(crate) const TICK: Duration = Duration::from_millis(100);
-/// Seconds the volume fades out before playback pauses.
 pub(crate) const FADE_SECONDS: f64 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,7 +83,7 @@ impl SleepTimer {
         };
     }
 
-    /// Snapshot helper: sets a countdown whose remaining time is exactly the given duration.
+    /// Snapshot helper: sets an exact remaining time.
     pub(crate) fn set_remaining(&mut self, mode: SleepMode, now: Instant, remaining: Duration) {
         self.set(mode, now);
         if matches!(mode, SleepMode::Minutes(_)) {
@@ -108,17 +106,17 @@ impl SleepTimer {
             SleepMode::Off => String::new(),
             SleepMode::Minutes(_) => {
                 if self.is_fading() {
-                    "Sleep timer: fading out…".into()
+                    "Fading out…".into()
                 } else {
                     let remaining = self.remaining(now).unwrap_or_default();
-                    format!("Sleep in {}", format_remaining(remaining))
+                    format!("Pauses in {}", format_remaining(remaining))
                 }
             }
             SleepMode::EndOfTrack => {
                 if self.is_fading() {
-                    "Sleep timer: fading out…".into()
+                    "Fading out…".into()
                 } else {
-                    "Sleep timer: end of track".into()
+                    "Pauses after this track".into()
                 }
             }
         }
@@ -154,8 +152,7 @@ impl SleepTimer {
         }
     }
 
-    /// Called while a track plays with the time left in it. Starts the fade during the last
-    /// FADE_SECONDS of the track.
+    /// Starts the fade in the last FADE_SECONDS of the track.
     pub(crate) fn end_of_track_position(&mut self, remaining: Option<f64>, now: Instant) -> SleepAction {
         if self.mode != SleepMode::EndOfTrack {
             return SleepAction::Idle;
@@ -180,7 +177,6 @@ impl SleepTimer {
     }
 }
 
-/// Volume percent during the sleep fade, from the user's volume down to zero.
 pub(crate) fn fade_volume(base: f32, elapsed_secs: f64) -> f32 {
     if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
         return base;
@@ -198,7 +194,7 @@ pub(crate) struct SleepUi {
     pub(crate) timer: SleepTimer,
     pub(crate) status: LiveText,
     ticking: Arc<AtomicBool>,
-    /// The ticker thread parks while no timer runs, so an idle app gets no wakeups.
+    /// Ticker thread parks while no timer runs.
     ticker: std::sync::OnceLock<thread::Thread>,
     fade_from: f32,
     last_status: String,
@@ -260,7 +256,7 @@ impl State {
         self.publish_sleep_status(now);
     }
 
-    /// Snapshot scene: shows a timer with a fixed remaining time and no ticking.
+    /// Snapshot scene with a fixed remaining time.
     pub(crate) fn set_scene_sleep(&mut self, mode: SleepMode, remaining: Duration) {
         let now = Instant::now();
         self.sleep.timer.set_remaining(mode, now, remaining);
@@ -322,7 +318,7 @@ impl State {
             self.sleep.timer.fade_started.map_or(0.0, |start| now.saturating_duration_since(start).as_secs_f64());
         let volume = fade_volume(self.sleep.fade_from, elapsed);
         if let Err(err) = player.set_volume(f64::from(volume)) {
-            eprintln!("ytm: could not fade volume for sleep timer: {err}");
+            eprintln!("ytm: couldn't fade volume for sleep timer: {err}");
         }
     }
 
@@ -330,7 +326,7 @@ impl State {
         if let Some(player) = self.player().cloned() {
             if self.playback.now_playing().is_some() && !self.playback.paused && !self.playback.pending {
                 if let Err(err) = player.toggle_pause() {
-                    eprintln!("ytm: could not pause for sleep timer: {err}");
+                    eprintln!("ytm: couldn't pause for sleep timer: {err}");
                 }
                 self.playback.paused = true;
             }
@@ -343,8 +339,7 @@ impl State {
         self.publish_discord();
     }
 
-    /// Called when mpv reports the current track ended. Returns true when the end-of-track
-    /// sleep timer took the stop instead of advancing to the next track.
+    /// True if the end-of-track timer stopped playback.
     pub(crate) fn sleep_end_of_track(&mut self) -> bool {
         if self.sleep.timer.mode() != SleepMode::EndOfTrack {
             return false;
@@ -373,13 +368,13 @@ mod tests {
         timer.set(SleepMode::Minutes(15), base);
         assert_eq!(timer.mode(), SleepMode::Minutes(15));
         assert_eq!(timer.remaining(at(base, 0.0)), Some(Duration::from_secs(900)));
-        assert_eq!(timer.status_text(base), "Sleep in 15:00");
+        assert_eq!(timer.status_text(base), "Pauses in 15:00");
         assert_eq!(timer.tick(at(base, 899.0), true), SleepAction::Idle);
 
         let deadline = at(base, 900.0);
         assert_eq!(timer.tick(deadline, true), SleepAction::StartFade);
         assert!(timer.is_fading());
-        assert_eq!(timer.status_text(at(deadline, 1.0)), "Sleep timer: fading out…");
+        assert_eq!(timer.status_text(at(deadline, 1.0)), "Fading out…");
         assert_eq!(timer.tick(at(deadline, 5.0), true), SleepAction::Fade);
         assert_eq!(timer.tick(at(deadline, 9.9), true), SleepAction::Fade);
         assert_eq!(timer.tick(at(deadline, 10.0), true), SleepAction::Finish);
@@ -402,7 +397,7 @@ mod tests {
         let base = Instant::now();
         let mut timer = SleepTimer::default();
         timer.set(SleepMode::EndOfTrack, base);
-        assert_eq!(timer.status_text(base), "Sleep timer: end of track");
+        assert_eq!(timer.status_text(base), "Pauses after this track");
         assert_eq!(timer.end_of_track_position(Some(120.0), base), SleepAction::Idle);
         assert_eq!(timer.end_of_track_position(Some(10.0), at(base, 110.0)), SleepAction::StartFade);
         assert_eq!(timer.end_of_track_position(Some(4.0), at(base, 116.0)), SleepAction::Fade);

@@ -43,12 +43,7 @@ pub(super) fn downloads(s: &State, t: &Theme) -> El {
                 .py(80.0)
                 .center()
                 .gap(6.0)
-                .child(text("No downloads yet").font(type_::BODY).color(t.text))
-                .child(
-                    text("Use Download on a track or collection to keep it offline.")
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
+                .child(text("No downloads yet").font(type_::BODY).color(t.text)),
         );
     }
     let body = col()
@@ -154,7 +149,7 @@ fn progress_bar(t: &Theme, fraction: f32) -> El {
 
 fn progress_label(bytes: u64, total: Option<u64>) -> String {
     match total {
-        Some(total) if total > 0 => format!("{} of {}", format_bytes(bytes), format_bytes(total)),
+        Some(total) if total > 0 => format!("{} / {}", format_bytes(bytes), format_bytes(total)),
         _ if bytes > 0 => format!("{} downloaded", format_bytes(bytes)),
         _ => "Starting…".to_owned(),
     }
@@ -165,7 +160,7 @@ fn collection_row(s: &State, t: &Theme, entry: &DownloadedCollection) -> El {
     let play_id = collection.id.clone();
     let remove = collection.clone();
     let subtitle =
-        format!("{} • {} of {} downloaded", collection_kind_label(collection), entry.downloaded, entry.track_ids.len());
+        format!("{} • {}/{} downloaded", collection_kind_label(collection), entry.downloaded, entry.track_ids.len());
     row()
         .key(format!("download-collection-{}", collection.id))
         .w_full()

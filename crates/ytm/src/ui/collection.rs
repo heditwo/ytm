@@ -11,7 +11,7 @@ const DISPLAY: TextStyle = TextStyle::new(30.0, 700.0);
 pub(super) fn collection(s: &State, t: &Theme, collection: &Collection) -> El {
     let id = collection.id.as_str();
     let list = if s.collections.tracks(id).is_empty() {
-        let hint = if s.collections.is_loading(id) { "Loading tracks…" } else { "No tracks in this collection" };
+        let hint = if s.collections.is_loading(id) { "Loading tracks…" } else { "No tracks" };
         col()
             .key("collection-empty")
             .w_full()

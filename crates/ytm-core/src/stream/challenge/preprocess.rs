@@ -10,26 +10,23 @@ use crate::{Error, Result, process};
 
 const LIB: &str = include_str!("../../../vendor/ejs/yt.solver.lib.min.js");
 const CORE: &str = include_str!("../../../vendor/ejs/yt.solver.core.min.js");
-/// What yt-dlp puts between the two scripts: `require` for the bundled parser and printer, and
-/// `structuredClone` for runtimes without it.
+/// yt-dlp's glue between the two solver scripts.
 const GLUE: &str = r#"
 function require(name) { const found = (lib?.lib ?? lib)[name]; if (!found) { throw "Missing library: " + name; } return found; }
 if (typeof structuredClone !== "function") { var structuredClone = (x) => JSON.parse(JSON.stringify(x)); }
 "#;
 
-/// The player cut down to its challenge functions, as code for the engine.
+/// Cuts the player down to its challenge functions.
 pub(super) fn preprocess(player: &str, scratch: &Path) -> Result<String> {
     let chain = runtimes::chain(scratch);
     if chain.is_empty() {
-        return Err(Error::Challenge(
-            "needs a JavaScript runtime to read YouTube's player: install Node.js, Deno, Bun or QuickJS".into(),
-        ));
+        return Err(Error::Challenge("no JavaScript runtime (need Node.js, Deno, Bun or QuickJS)".into()));
     }
     let input = json!({ "type": "player", "player": player, "requests": [], "output_preprocessed": true });
     let script = format!(
         "{LIB}\n{GLUE}\n{CORE}\nvar INPUT = {input};\nconsole.log(JSON.stringify(jsc.default(INPUT).preprocessed_player));\n"
     );
-    // QuickJS cannot run a script from stdin, so all runtimes get a file.
+    // QuickJS cannot run stdin scripts, so all runtimes get a file.
     let path = scratch.join(format!("preprocess-{}.js", std::process::id()));
     std::fs::write(&path, script)?;
     let result = try_runtimes(&chain, &path, scratch);
@@ -53,7 +50,7 @@ fn try_runtimes(chain: &[Runtime], script: &Path, scratch: &Path) -> Result<Stri
         }
     }
     let detail = last_error.unwrap_or_else(|| "no runtime available".into());
-    Err(Error::Challenge(format!("no JavaScript runtime could read YouTube's player ({detail})")))
+    Err(Error::Challenge(format!("no JavaScript runtime could read the player ({detail})")))
 }
 
 fn run(runtime: &Runtime, script: &Path) -> std::result::Result<String, String> {

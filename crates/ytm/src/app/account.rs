@@ -3,9 +3,8 @@ use super::{LibraryTab, Page, State, spawn};
 #[derive(Default)]
 pub(crate) struct Account {
     pub(crate) signed_in: bool,
-    /// The sign-in window is open.
     pub(crate) signing_in: bool,
-    /// Bumped on sign-in and sign-out, so account work started earlier can tell it is stale.
+    /// Bumped so older account work can tell it is stale.
     pub(crate) generation: u64,
 }
 
@@ -35,7 +34,7 @@ impl State {
                         s.check_handoff();
                         s.handle.focus();
                     }
-                    Err(err) => s.error = Some(format!("Sign-in failed: {err}")),
+                    Err(err) => s.error = Some(format!("Couldn't sign in: {err}")),
                 }
             });
         });
@@ -61,7 +60,7 @@ impl State {
                     s.home.invalidate();
                     s.ensure_home();
                 }
-                Err(err) => s.error = Some(format!("Sign-out failed: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't sign out: {err}")),
             });
         });
     }

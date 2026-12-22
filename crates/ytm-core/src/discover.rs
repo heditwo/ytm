@@ -69,8 +69,7 @@ pub struct Shelf {
     pub items: Vec<ShelfItem>,
 }
 
-/// What an owned-playlist page shows beyond the tracks: ownership and each item's unique
-/// `setVideoId`, in the order the tracks loaded.
+/// Playlist ownership and item `setVideoId`s, in loaded track order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaylistMeta {
     pub owned: bool,
@@ -129,7 +128,7 @@ impl PlaylistMetaState {
     }
 }
 
-/// Home shelves, saved collections and collection tracks.
+/// Home shelves, saved collections and their tracks.
 pub struct Discover {
     rt: Handle,
     rp: RustyPipe,
@@ -142,12 +141,12 @@ impl Discover {
         Self { rt, rp, cache_dir, playlist_meta: Mutex::new(PlaylistMetaState::new()) }
     }
 
-    /// Metadata from the most recent load of a playlist page, including its item `setVideoId`s.
+    /// Metadata from the latest playlist page load.
     pub fn playlist_meta(&self, id: &str) -> Option<PlaylistMeta> {
         self.playlist_meta.lock().ok()?.meta(id)
     }
 
-    /// Home shelves. Blocks on the network.
+    /// Home shelves; blocks on the network.
     pub fn home(&self) -> Result<Vec<Shelf>> {
         let mut shelves = Vec::new();
         let mut token = None;
@@ -168,8 +167,7 @@ impl Discover {
                 Err(err) if request == 0 => return Err(err),
                 Err(_) => break,
             };
-            // Expired cookies still get a home page, the signed-out one: keep the cached
-            // personal page instead of replacing it.
+            // Expired cookies get the signed-out home page; keep the cached personal one.
             if request == 0
                 && self.rp.query().auth_enabled(ClientType::DesktopMusic)
                 && logged_in(&response) == Some(false)
@@ -186,14 +184,14 @@ impl Discover {
         Ok(shelves)
     }
 
-    /// The last home page from disk, for an instant first paint.
+    /// Cached home page, for instant first paint.
     pub fn cached_home(&self) -> Option<Vec<Shelf>> {
         let raw = fs::read_to_string(self.home_file()).ok()?;
         let value: Value = serde_json::from_str(&raw).ok()?;
         shelves_from_value(&value)
     }
 
-    /// The signed-in user's saved playlists and albums.
+    /// Saved playlists and albums.
     pub fn saved_collections(&self) -> Result<Vec<Collection>> {
         let query = self.query();
         let mut playlists = self.rt.block_on(query.clone().authenticated().music_saved_playlists())?;
@@ -213,7 +211,7 @@ impl Discover {
         collections_from_value(&value)
     }
 
-    /// A collection's tracks, page by page (first page as soon as it arrives), capped at 5,000.
+    /// Collection tracks, page by page, capped at 5,000.
     pub fn tracks(&self, collection: &Collection, on_page: impl FnMut(&[Track])) -> Result<()> {
         let mut on_page = on_page;
         match collection.kind {
@@ -281,9 +279,8 @@ impl Discover {
         Ok(())
     }
 
-    /// Parses the playlist page directly because rustypipe rejects newer editable playlist headers
-    /// and retries the request several times before failing. Returns false if the page has no
-    /// track shelf, so mixes without one can fall back to the radio endpoint.
+    /// Parses the playlist page directly: rustypipe rejects newer editable playlists and retries.
+    /// Returns false without a track shelf, so mixes can fall back to radio.
     fn playlist_browse_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<bool> {
         let load = self.begin_playlist_load(id);
         let mut seen = 0usize;
@@ -363,7 +360,7 @@ impl Discover {
             paths::write_private(path, &raw)
         })();
         if let Err(err) = result {
-            eprintln!("ytm: could not write {}: {err}", path.display());
+            eprintln!("ytm: write {}: {err}", path.display());
         }
     }
 }

@@ -21,15 +21,13 @@ struct ArtworkEntry {
     last_used: Cell<Instant>,
 }
 
-/// Album art, fetched only for rows on screen, so a list of thousands of liked songs costs no
-/// more than a list of ten.
+/// Album art, fetched only for visible rows.
 pub(crate) struct Artwork {
     decoder: Option<ImageCache>,
-    /// `None` while the image downloads.
+    /// `None` until the image decodes.
     images: HashMap<String, ArtworkEntry>,
     total_bytes: usize,
-    /// Requested before the YouTube client was ready. Lists draw from the disk cache before it
-    /// is, and they only report visible rows again when those change.
+    /// Requested before the client was ready.
     waiting: Vec<String>,
     decoded: usize,
     queue: VecDeque<String>,
@@ -65,7 +63,6 @@ impl Artwork {
         self.decoder = Some(ImageCache::new(waker));
     }
 
-    /// Returns whether more images finished decoding since the last call.
     pub(super) fn take_newly_decoded(&mut self) -> bool {
         let now = Instant::now();
         self.prune_idle(now);
@@ -210,7 +207,6 @@ impl State {
         self.pump_artwork_fetches();
     }
 
-    /// Fetches the covers that lists asked for before the client was ready.
     pub(super) fn fetch_waiting_artwork(&mut self) {
         let waiting = std::mem::take(&mut self.artwork.waiting);
         self.fetch_artwork(waiting);

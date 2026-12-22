@@ -1,7 +1,5 @@
-//! Measures what a click costs, track by track: stream resolution, then mpv's time to first
-//! audio. `cargo run --release -p ytm-core --example play_latency -- <seed track id> [count]
-//! [--prefetch | --lead-ms <ms>]`. With `--prefetch`, each track is resolved about a second
-//! before loading, as hover and next-track prefetching do. Plays muted.
+//! Measures per-track resolve time and mpv time to first audio; plays muted.
+//! `cargo run --release -p ytm-core --example play_latency -- <seed id> [count] [--prefetch | --lead-ms <ms>]`
 
 #![allow(clippy::print_stdout)]
 

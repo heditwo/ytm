@@ -1,9 +1,5 @@
-//! Reporting plays to YouTube, so the phone's YouTube Music history shows them too.
-//!
-//! YouTube's web player sends two stats requests per play: a playback ping when a track starts,
-//! from `playbackTracking.videostatsPlaybackUrl`, and a watchtime ping when it ends or is skipped
-//! after a while, from `videostatsWatchtimeUrl`. Both use the same `cpn` play token, and `c=WEB_REMIX`
-//! marks the play as YouTube Music. The URLs come from the signed-in player response.
+//! Reports plays to YouTube so history shows on other clients: playback and watchtime pings from
+//! the player response's `playbackTracking` URLs, sharing a `cpn` token with `c=WEB_REMIX`.
 
 use std::collections::hash_map::RandomState;
 use std::fs;
@@ -19,10 +15,10 @@ use url::Url;
 
 use crate::{Error, Result};
 
-/// The alphabet of the 16 character client play token (`cpn`).
+/// Alphabet of the 16-char play token (`cpn`).
 const CPN_ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
 const CPN_LENGTH: usize = 16;
-/// A skip before this many seconds does not count as a play in YouTube history.
+/// Skips shorter than this do not count as plays in history.
 pub(crate) const MIN_WATCH_SECONDS: f64 = 30.0;
 const REPORT_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 const MUSIC_ORIGIN: &str = "https://music.youtube.com";
@@ -36,7 +32,7 @@ pub(crate) struct Tracking {
     watchtime_url: Url,
 }
 
-/// Whether a stats URL may receive the session cookie: HTTPS on YouTube's own hosts only.
+/// Only HTTPS YouTube hosts may receive the session cookie.
 fn allowed_stats_url(url: &Url) -> bool {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
@@ -58,17 +54,16 @@ impl Tracking {
         Some(Self { playback_url: base("videostatsPlaybackUrl")?, watchtime_url: base("videostatsWatchtimeUrl")? })
     }
 
-    /// A duration hint stored on the stats URL by the player response, in seconds.
+    /// Duration hint (`len`) on the stats URL, in seconds.
     fn length(&self) -> Option<f64> {
         query_f64(&self.playback_url, "len")
     }
 
-    /// The last moment of the track that counts as watching it to the end.
+    /// Last moment that counts as watching to the end.
     fn last_moment(&self) -> f64 {
         (self.length().unwrap_or(1.5) - 1.0).max(0.0)
     }
 
-    /// The URL to signal that this track started playing.
     pub(crate) fn playback_ping_url(&self, cpn: &str) -> Url {
         let cmt = fmt_seconds(self.last_moment());
         with_params(
@@ -83,7 +78,6 @@ impl Tracking {
         )
     }
 
-    /// The URL to signal how much of this track was watched.
     pub(crate) fn watchtime_ping_url(&self, cpn: &str, seconds_played: f64, real_time: f64) -> Url {
         let end = fmt_seconds(self.watched_moment(seconds_played));
         let real = fmt_seconds(real_time.max(seconds_played));
@@ -118,7 +112,7 @@ impl Tracking {
     }
 }
 
-/// A fresh client play token: 16 random characters from YouTube's alphabet.
+/// Fresh random play token.
 pub(crate) fn new_cpn() -> String {
     let mut cpn = String::with_capacity(CPN_LENGTH);
     while cpn.len() < CPN_LENGTH {
@@ -138,7 +132,7 @@ pub(crate) fn new_cpn() -> String {
     cpn
 }
 
-/// Overwrites tracking parameters on a stats URL without keeping duplicate keys.
+/// Sets tracking parameters without leaving duplicate keys.
 fn with_params(base: &Url, params: &[(&str, String)]) -> Url {
     let mut existing: Vec<(String, String)> = base
         .query_pairs()
@@ -162,8 +156,7 @@ fn fmt_seconds(seconds: f64) -> String {
     if trimmed.is_empty() || trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
 }
 
-/// The feedback token of the `Remove from history` menu item for the newest history entry of
-/// `track_id`, from a raw `FEmusic_history` browse response.
+/// Feedback token for `Remove from history` on the newest entry for `track_id`.
 pub(crate) fn remove_feedback_token(raw: &str, track_id: &str) -> Option<String> {
     let response: Value = serde_json::from_str(raw).ok()?;
     let sections = history_sections(&response)?;
@@ -212,7 +205,7 @@ fn menu_text(menu_item: &Value) -> Option<&str> {
         .or_else(|| menu_item.pointer("/text/simpleText").and_then(Value::as_str))
 }
 
-/// The Netscape cookie header YouTube expects, or `None` if the file has no YouTube cookies.
+/// Cookie header from cookies.txt, or `None` if it has no YouTube cookies.
 pub(crate) fn cookie_header(cookies_txt: &Path) -> Option<String> {
     netscape_cookie_header(&fs::read_to_string(cookies_txt).ok()?)
 }
@@ -228,7 +221,7 @@ fn netscape_cookie_header(raw: &str) -> Option<String> {
         if fields.len() != 7 {
             continue;
         }
-        // The same cookies rustypipe sends: the shared .youtube.com ones, root path.
+        // Same cookies rustypipe sends: shared .youtube.com, root path.
         if fields[0] != ".youtube.com" || !fields[1].eq_ignore_ascii_case("true") || fields[2] != "/" {
             continue;
         }
@@ -254,8 +247,7 @@ fn ping_client() -> Result<&'static reqwest::Client> {
     Ok(PING_CLIENT.get_or_init(|| client))
 }
 
-/// Sends one stats request with the session cookies, only to an allowed HTTPS YouTube URL.
-/// Redirects are never followed so the cookie cannot leave that host.
+/// Sends a stats ping with cookies; redirects are off so cookies cannot leave YouTube.
 pub(crate) async fn send_ping(
     _http: &reqwest::Client,
     url: &Url,
@@ -263,7 +255,7 @@ pub(crate) async fn send_ping(
     user_agent: &str,
 ) -> Result<reqwest::StatusCode> {
     if !allowed_stats_url(url) {
-        return Err(Error::Action(format!("refusing to send session cookies to untrusted URL: {url}")));
+        return Err(Error::Action(format!("untrusted stats url: {url}")));
     }
     let response = ping_client()?
         .get(url.as_str())

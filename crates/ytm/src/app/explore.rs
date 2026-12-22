@@ -1,5 +1,3 @@
-//! The Explore page and genre pages: show cached data at once, refresh after an hour.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -169,7 +167,7 @@ impl State {
             let result = client.explore().explore().map_err(|err| err.to_string());
             handle.update(move |s, _| {
                 if let Some(err) = s.finish_explore(generation, result) {
-                    s.error = Some(format!("Could not load Explore: {err}"));
+                    s.error = Some(format!("Couldn't load Explore: {err}"));
                 }
             });
         });
@@ -259,7 +257,7 @@ impl State {
             let result = client.explore().genre(&id_owned).map_err(|err| err.to_string());
             handle.update(move |s, _| {
                 if let Some(err) = s.finish_genre(&id_owned, generation, result) {
-                    s.error = Some(format!("Could not load genre: {err}"));
+                    s.error = Some(format!("Couldn't load genre: {err}"));
                 }
             });
         });

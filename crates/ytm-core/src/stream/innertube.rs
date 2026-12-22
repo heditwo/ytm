@@ -1,8 +1,5 @@
-//! The player request, made directly to YouTube's internal API, with answers from [`Challenges`].
-//!
-//! Signed in, the `web_music` client (`WEB_REMIX`) returns Premium formats with the session
-//! and needs no PO token. Signed out, the `visionos` client returns full streams without one
-//! for visitor IDs that YouTube has not put in its PO token experiment.
+//! Player requests direct to YouTube's internal API. Signed in, `web_music` returns Premium
+//! formats without a PO token; signed out, `visionos` does for most visitor IDs.
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -19,15 +16,15 @@ use crate::history::Tracking;
 use crate::settings::AudioQuality;
 use crate::{Error, Result};
 
-/// Refresh URLs this long before YouTube says they expire.
+/// Refresh this long before YouTube's expiry.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(5 * 60);
 
-/// The `visionos` client's user agent. googlevideo.com refuses the stream with another one.
+/// googlevideo.com refuses this client with any other user agent.
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const VISIONOS_VERSION: &str = "1.02";
-/// Fresh visitor IDs to try when YouTube refuses ranges past the first MiB.
+/// Visitor ID attempts when YouTube refuses ranges past the first MiB.
 const VISITOR_ATTEMPTS: usize = 4;
-/// A range past the first MiB: YouTube only serves it with a visitor that needs no PO token.
+/// Range past the first MiB; needs a visitor exempt from PO tokens.
 const PROBE_RANGE: &str = "bytes=1048576-1114111";
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(crate::client::http_client);
@@ -69,7 +66,7 @@ pub(super) fn resolve(
         stream: Stream {
             url: url.into(),
             user_agent: Some(user_agent),
-            // Turn loud tracks down, as YouTube does; never boost quiet ones.
+            // Turn loud tracks down like YouTube; never boost quiet ones.
             gain_db: -loudness.max(0.0),
             expires: Instant::now() + lifetime.saturating_sub(EXPIRY_MARGIN),
         },
@@ -77,8 +74,7 @@ pub(super) fn resolve(
     })
 }
 
-/// Fetches a signed-in player response only for its playback tracking URLs, for tracks that were
-/// served from the disk cache without a fresh player request.
+/// Fetches playback tracking URLs for tracks served from disk without a player request.
 pub(super) fn fetch_tracking(
     rt: &Handle,
     rp: &RustyPipe,
@@ -108,7 +104,7 @@ fn parse_response(track_id: &str, raw: &str) -> Result<Value> {
     serde_json::from_str(raw).map_err(|err| no_stream(track_id, &format!("unreadable player response: {err}")))
 }
 
-/// The playable URL from a player response, with its challenges answered.
+/// Playable URL from a player response, with challenges answered.
 fn playable_url(
     player: &Player,
     challenges: &Challenges,
@@ -134,9 +130,8 @@ fn playable_url(
     Ok(answer(url, n.first(), signature.as_ref().zip(sig.first())))
 }
 
-/// Asks the unauthenticated `visionos` client, which returns URLs without a PO token for most
-/// visitor IDs. YouTube puts a fraction of new visitors in an experiment that refuses ranges
-/// past the first MiB, so try fresh visitor IDs until the URL passes.
+/// Unauthenticated `visionos` client, which needs no PO token for most visitor IDs; retries with
+/// fresh IDs because some are in an experiment that refuses ranges past the first MiB.
 fn signed_out(
     rt: &Handle,
     rp: &RustyPipe,
@@ -207,10 +202,7 @@ fn no_stream(track_id: &str, reason: &str) -> Error {
     Error::NoStream(format!("{track_id}: {reason}"))
 }
 
-/// Picks an audio-only format by the user's quality preference. Auto takes the highest
-/// bitrate: Premium's 774 (Opus, about 256 kbps) when signed in with Premium, otherwise 251
-/// (Opus, about 130 kbps). High prefers 774 or 141, Normal 251 or 140, and Data saver 249 or
-/// 250; when a preferred itag is missing, the highest (or lowest for Data saver) bitrate wins.
+/// Picks audio format by quality: Auto = highest bitrate; High/774, Normal/251, Data saver/249.
 fn best_audio(formats: &Value, quality: AudioQuality) -> Option<&Value> {
     let audio: Vec<&Value> = formats
         .as_array()?
@@ -235,13 +227,13 @@ fn best_audio(formats: &Value, quality: AudioQuality) -> Option<&Value> {
     }
 }
 
-/// A signature challenge and the query parameter its answer goes in.
+/// Signature challenge and the query parameter for its answer.
 struct SignatureChallenge {
     challenge: String,
     param: String,
 }
 
-/// A format has either a plain `url`, or a `signatureCipher` holding the URL and a challenge.
+/// Format has a plain `url` or a `signatureCipher` with URL and challenge.
 fn format_url(format: &Value) -> Option<(Url, Option<SignatureChallenge>)> {
     if let Some(url) = format["url"].as_str() {
         return Some((Url::parse(url).ok()?, None));
@@ -255,7 +247,7 @@ fn format_url(format: &Value) -> Option<(Url, Option<SignatureChallenge>)> {
     Some((url, Some(signature)))
 }
 
-/// Puts the answers into the URL: `n` replaced, the signature added.
+/// Puts answers into the URL: `n` replaced and signature added.
 fn answer(url: Url, n: Option<&String>, signature: Option<(&SignatureChallenge, &String)>) -> Url {
     let mut answered = url.clone();
     {

@@ -26,18 +26,17 @@ pub(super) fn lyrics_panel(s: &State, t: &Theme) -> El {
 
     if let Some(lyrics) = &s.lyrics.lyrics {
         if lyrics.is_empty() {
-            return panel.child(heading).child(hint(t, "No lyrics available"));
+            return panel.child(heading).child(hint(t, "No lyrics"));
         }
-        weather_body(panel, t, heading, s, lyrics)
-    } else if let Some(err) = &s.lyrics.error {
-        let _ = err;
-        panel.child(heading).child(hint(t, "Could not load lyrics"))
+        lyrics_body(panel, t, heading, s, lyrics)
+    } else if s.lyrics.error.is_some() {
+        panel.child(heading).child(hint(t, "Lyrics unavailable"))
     } else {
         panel.child(heading).child(hint(t, "Loading lyrics…"))
     }
 }
 
-fn weather_body(mut panel: El, t: &Theme, heading: El, s: &State, lyrics: &ytm_core::Lyrics) -> El {
+fn lyrics_body(mut panel: El, t: &Theme, heading: El, s: &State, lyrics: &ytm_core::Lyrics) -> El {
     let mut lines = col().key("lyrics-lines").w_full().gap(2.0);
     for (index, line) in lyrics.lines.iter().enumerate() {
         let content = if line.text.trim().is_empty() { " " } else { line.text.as_str() };

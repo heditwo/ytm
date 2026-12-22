@@ -1,7 +1,5 @@
-//! Registers with the system media controls and prints what arrives, to check media keys
-//! without the app: `cargo run -p ytm-core --example media_keys`, then press a media key or run
-//! `busctl --user call org.mpris.MediaPlayer2.ytm /org/mpris/MediaPlayer2 ...`.
-//! Stops after 60 seconds.
+//! Prints media commands from system media controls for 60 seconds.
+//! `cargo run -p ytm-core --example media_keys`; then press a media key or call MPRIS.
 
 #![allow(clippy::print_stdout)]
 

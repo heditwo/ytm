@@ -6,7 +6,6 @@ pub(crate) const VOLUME_STEP: f32 = 5.0;
 const WHEEL_NOTCH_POINTS: f32 = 40.0;
 
 impl State {
-    /// Loads saved volume and mute and applies them once mpv and media controls exist.
     pub(super) fn apply_volume_settings(&mut self) {
         let settings = Settings::load();
         self.playback.volume = clamp_volume(settings.volume);
@@ -49,7 +48,6 @@ impl State {
         self.save_settings();
     }
 
-    /// Returns whether the wheel event was consumed.
     pub(crate) fn scroll_volume(&mut self, dy: f32, ticks: Option<f32>) -> bool {
         let Some(notches) = wheel_notches(dy, ticks, &mut self.playback.wheel_remainder) else { return false };
         if notches != 0.0 {
@@ -71,10 +69,10 @@ impl State {
     fn apply_volume(&self) {
         let Some(player) = self.player() else { return };
         if let Err(err) = player.set_volume(f64::from(self.playback.volume)) {
-            eprintln!("ytm: could not set volume: {err}");
+            eprintln!("ytm: couldn't set volume: {err}");
         }
         if let Err(err) = player.set_muted(self.playback.muted) {
-            eprintln!("ytm: could not set mute: {err}");
+            eprintln!("ytm: couldn't set mute: {err}");
         }
     }
 
@@ -82,7 +80,7 @@ impl State {
         let Some(media) = self.media() else { return };
         let volume = if self.playback.is_muted() { 0.0 } else { f64::from(self.playback.volume) / 100.0 };
         if let Err(err) = media.set_volume(volume) {
-            eprintln!("ytm: {err}");
+            eprintln!("ytm: couldn't update media volume: {err}");
         }
     }
 
@@ -91,13 +89,12 @@ impl State {
         settings.volume = self.playback.volume;
         settings.muted = self.playback.muted;
         if let Err(err) = settings.save() {
-            eprintln!("ytm: could not save settings: {err}");
+            eprintln!("ytm: couldn't save settings: {err}");
         }
     }
 }
 
-/// A wheel up (negative dy or positive ticks) raises the volume. Precise trackpad deltas
-/// accumulate until they reach one notch.
+/// Converts wheel input to notches; trackpad deltas accumulate.
 fn wheel_notches(dy: f32, ticks: Option<f32>, remainder: &mut f32) -> Option<f32> {
     match ticks {
         Some(ticks) if ticks.is_finite() => Some(-ticks),

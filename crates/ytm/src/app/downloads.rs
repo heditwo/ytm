@@ -4,7 +4,6 @@ use ytm_core::{ActiveDownload, Collection, DownloadsSnapshot, Track};
 
 use super::{State, spawn};
 
-/// Downloads shown in the Downloads page and reflected in menus and collection headers.
 #[derive(Default)]
 pub(crate) struct DownloadsUi {
     pub(crate) snapshot: DownloadsSnapshot,
@@ -24,7 +23,6 @@ impl DownloadsUi {
         self.snapshot.active.iter().find(|active| active.track.id == track_id)
     }
 
-    /// How many tracks of a downloaded collection are on disk, out of its total.
     pub(crate) fn collection_progress(&self, collection_id: &str) -> Option<(usize, usize)> {
         self.snapshot
             .collections
@@ -35,7 +33,6 @@ impl DownloadsUi {
 }
 
 impl State {
-    /// Loads the persisted downloads and starts listening for progress events.
     pub(crate) fn load_downloads(&mut self) {
         let Some(client) = self.client() else { return };
         let snapshot = client.downloads().snapshot();
@@ -55,11 +52,10 @@ impl State {
                 handle.update(move |s, _| s.apply_downloads_snapshot(snapshot));
             }
         }) {
-            eprintln!("ytm: could not start download events: {err}");
+            eprintln!("ytm: couldn't start download events: {err}");
         }
     }
 
-    /// Refreshes downloads when the page opens, in case events started late.
     pub(crate) fn ensure_downloads(&mut self) {
         let Some(client) = self.client() else { return };
         let snapshot = client.downloads().snapshot();
@@ -87,7 +83,7 @@ impl State {
                     s.apply_downloads_snapshot(snapshot);
                     s.show_toast(format!("Downloading {title}"));
                 }
-                Err(err) => s.error = Some(format!("Could not download {title}: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't download {title}: {err}")),
             });
         });
     }
@@ -104,7 +100,7 @@ impl State {
                     s.apply_downloads_snapshot(snapshot);
                     s.show_toast("Download removed");
                 }
-                Err(err) => s.error = Some(format!("Could not remove download: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't remove download: {err}")),
             });
         });
     }
@@ -119,7 +115,7 @@ impl State {
                 let mut all = Vec::new();
                 if let Err(err) = client.discover().tracks(&collection, |page| all.extend_from_slice(page)) {
                     handle.update(move |s, _| {
-                        s.error = Some(format!("Could not download {title}: {err}"));
+                        s.error = Some(format!("Couldn't download {title}: {err}"));
                     });
                     return;
                 }
@@ -128,7 +124,7 @@ impl State {
                 cached
             };
             if tracks.is_empty() {
-                handle.update(|s, _| s.show_toast("No tracks to download"));
+                handle.update(|s, _| s.show_toast("Nothing to download"));
                 return;
             }
             let count = tracks.len();
@@ -138,9 +134,9 @@ impl State {
             handle.update(move |s, _| match result {
                 Ok(()) => {
                     s.apply_downloads_snapshot(snapshot);
-                    s.show_toast(format!("Downloading {count} tracks from {title}"));
+                    s.show_toast(format!("Downloading {count} tracks"));
                 }
-                Err(err) => s.error = Some(format!("Could not download {title}: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't download {title}: {err}")),
             });
         });
     }
@@ -156,14 +152,14 @@ impl State {
             handle.update(move |s, _| match result {
                 Ok(()) => {
                     s.apply_downloads_snapshot(snapshot);
-                    s.show_toast(format!("Removed download for {title}"));
+                    s.show_toast(format!("Removed {title}"));
                 }
-                Err(err) => s.error = Some(format!("Could not remove download for {title}: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't remove {title}: {err}")),
             });
         });
     }
 
-    /// Retries a failed download. The partial file on disk is kept for resume.
+    /// Retries; the partial file stays for resume.
     pub(crate) fn retry_download(&mut self, track: &Track) {
         self.download_track(track);
     }

@@ -1,8 +1,5 @@
-//! System Media Transport Controls without a window handle.
-//!
-//! The usual route, `ISystemMediaTransportControlsInterop::GetForWindow`, needs the app's
-//! `HWND`, which Rune does not expose. A `MediaPlayer` owns controls of its own; with its
-//! automatic command handling off, ytm drives them like any app would.
+//! Windows SMTC without a window handle: ytm drives a `MediaPlayer`'s own controls, since
+//! `GetForWindow` needs an HWND that Rune does not expose.
 
 use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
 use windows::Media::Playback::MediaPlayer;

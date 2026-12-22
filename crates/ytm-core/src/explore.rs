@@ -14,11 +14,11 @@ use crate::{Error, Result, Track, paths};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Genre {
-    /// Opaque YouTube Music params token for the genre page.
+    /// Opaque YouTube Music params token for this genre.
     pub id: String,
     pub name: String,
     pub is_mood: bool,
-    /// Packed `[Alpha][R][G][B]` color from YouTube Music.
+    /// Packed `[Alpha][R][G][B]` color.
     pub color: Option<u32>,
 }
 
@@ -46,7 +46,7 @@ impl Explore {
         Self { rt, rp, cache_dir }
     }
 
-    /// Loads new releases, charts and the mood and genre list, and refreshes the disk cache.
+    /// New releases, charts and mood/genre list.
     pub fn explore(&self) -> Result<ExplorePage> {
         let query = self.query();
         let albums = self.rt.block_on(query.music_new_albums())?;
@@ -99,7 +99,6 @@ impl Explore {
         explore_from_value(&value)
     }
 
-    /// Loads one genre or mood page and refreshes its disk cache.
     pub fn genre(&self, id: &str) -> Result<GenrePage> {
         let genre = self.rt.block_on(self.query().music_genre(id))?;
         let mut shelves = Vec::new();
@@ -144,7 +143,7 @@ impl Explore {
             paths::write_private(path, &raw)
         })();
         if let Err(err) = result {
-            eprintln!("ytm: could not write {}: {err}", path.display());
+            eprintln!("ytm: write {}: {err}", path.display());
         }
     }
 }

@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-/// A command for the helper program `name`, such as yt-dlp, found by [`find`].
 pub(crate) fn helper(name: &str) -> Command {
     match find(name) {
         Some(path) => helper_at(&path),
@@ -11,8 +10,7 @@ pub(crate) fn helper(name: &str) -> Command {
     }
 }
 
-/// A command for a helper at a known path. On Windows it gets no console window, which would
-/// otherwise flash up from a GUI app.
+/// No console window on Windows, which would flash up from a GUI app.
 pub(crate) fn helper_at(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);
@@ -25,8 +23,7 @@ pub(crate) fn helper_at(program: &Path) -> Command {
     command
 }
 
-/// Runs a command to completion, or kills it after `timeout`. Standard input is closed, so a
-/// runtime cannot wait on it.
+/// Runs to completion or kills after `timeout`; stdin is closed so runtimes cannot wait on it.
 pub(crate) fn output_with_timeout(command: &mut Command, timeout: Duration) -> std::io::Result<Output> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let out_reader = child.stdout.take().map(|mut pipe| {
@@ -69,13 +66,11 @@ pub(crate) fn output_with_timeout(command: &mut Command, timeout: Duration) -> s
     Ok(Output { status, stdout, stderr })
 }
 
-/// A helper next to ytm's executable wins over one on `PATH`, so a packaged build needs nothing
-/// installed.
+/// Helper next to the executable wins over `PATH`, so packages need nothing installed.
 pub(crate) fn find(name: &str) -> Option<PathBuf> {
     bundled(name).or_else(|| on_path(name))
 }
 
-/// The helper `name` in the folder of ytm's executable.
 pub(crate) fn bundled(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(executable(name));

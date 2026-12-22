@@ -1,8 +1,4 @@
-//! Application state and the actions that change it.
-//!
-//! Each submodule owns one part of [`State`] and the `impl State` methods that drive it. Slow
-//! work runs on Rune's task pool through [`spawn`] and lands back on the UI thread through
-//! `AppHandle::update`, so handlers never block a frame.
+//! Application state; blocking work runs on Rune's task pool via `spawn`.
 
 mod account;
 mod artist;
@@ -28,6 +24,7 @@ mod scenes;
 mod search;
 mod settings_page;
 mod sleep_timer;
+mod update;
 pub(crate) mod volume;
 
 use std::collections::HashMap;
@@ -58,10 +55,11 @@ pub(crate) use scenes::SCENES;
 pub(crate) use search::Search;
 pub(crate) use settings_page::SettingsUi;
 pub(crate) use sleep_timer::{SleepMode, SleepUi};
+pub(crate) use update::{Release, UpdateState, UpdatesUi};
 
 pub(crate) struct State {
     handle: AppHandle<State>,
-    /// `None` until the services open after the first frame.
+    /// Opened after the first frame.
     services: Option<Services>,
     pub(crate) nav: Nav,
     pub(crate) browse: Browse,
@@ -83,9 +81,9 @@ pub(crate) struct State {
     pub(crate) settings_page: SettingsUi,
     pub(crate) sleep: SleepUi,
     pub(crate) downloads: DownloadsUi,
-    /// True while YouTube requests fail with connection errors.
+    pub(crate) updates: UpdatesUi,
     pub(crate) offline: bool,
-    /// The last failure, shown in the header until the next action clears it.
+    /// Shown in the header until cleared.
     pub(crate) error: Option<String>,
 }
 
@@ -93,7 +91,7 @@ pub(crate) struct State {
 struct Services {
     client: Arc<Client>,
     player: Player,
-    /// `None` when the system has no media controls service, such as no D-Bus session.
+    /// `None` when the system has no media service.
     media: Option<Arc<MediaControls>>,
     discord: Arc<DiscordPresence>,
 }
@@ -123,6 +121,7 @@ impl State {
             settings_page: SettingsUi::default(),
             sleep: SleepUi::default(),
             downloads: DownloadsUi::default(),
+            updates: UpdatesUi::default(),
             offline: false,
             error: None,
         }
@@ -148,8 +147,7 @@ impl State {
         Some(self.services.as_ref()?.discord.as_ref())
     }
 
-    /// Opens the database, the YouTube client and mpv after the first frame, so the window
-    /// shows at once.
+    /// Starts services after the first frame.
     pub(crate) fn start(&mut self) {
         let handle = self.handle.clone();
         let events = self.player_events();
@@ -166,7 +164,7 @@ impl State {
                 let player = Player::new(events)?;
                 let liked = if signed_in {
                     client.library().liked().unwrap_or_else(|err| {
-                        eprintln!("ytm: could not load liked songs: {err}");
+                        eprintln!("ytm: couldn't load liked songs: {err}");
                         Vec::new()
                     })
                 } else {
@@ -175,10 +173,10 @@ impl State {
                 Ok((client, player, liked, cached_home, cached_saved, cached_explore, cached_library))
             });
             let media = MediaControls::new(media_commands)
-                .inspect_err(|err| eprintln!("ytm: media keys are off: {err}"))
+                .inspect_err(|err| eprintln!("ytm: couldn't start media keys: {err}"))
                 .ok()
                 .map(Arc::new);
-            handle.update(move |s, _| match opened {
+            handle.update(move |s, tx| match opened {
                 Ok((client, player, liked, cached_home, cached_saved, cached_explore, cached_library)) => {
                     s.account.signed_in = client.is_signed_in();
                     s.services = Some(Services { client: Arc::new(client), player, media, discord });
@@ -202,34 +200,33 @@ impl State {
                     s.warm_up_streams();
                     s.enter_current_page();
                     s.check_handoff();
+                    s.start_updates(tx);
                 }
-                Err(err) => s.error = Some(format!("Could not start: {err}")),
+                Err(err) => s.error = Some(format!("Couldn't start: {err}")),
             });
         });
     }
 }
 
 impl State {
-    /// Readies YouTube's challenge solver before the first click, so that click plays at once.
+    /// Warms up streams so the first click plays at once.
     fn warm_up_streams(&self) {
         let Some(client) = self.client() else { return };
         spawn("ytm-warm-up", move || {
             if let Err(err) = client.streams().warm_up() {
-                eprintln!("ytm: stream warm-up failed: {err}");
+                eprintln!("ytm: couldn't warm up streams: {err}");
             }
         });
     }
 }
 
-/// Runs blocking work on Rune's task pool.
 fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) {
     if let Err(err) = rune::task::spawn(name, work) {
-        eprintln!("ytm: could not start {name}: {err}");
+        eprintln!("ytm: couldn't start {name}: {err}");
     }
 }
 
-/// Stable row keys for a list of tracks: repeats get an occurrence suffix computed once when the
-/// list is set, not on every frame.
+/// Stable row keys for repeated tracks.
 pub(crate) fn unique_keys<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut counts: HashMap<&'a str, usize> = HashMap::new();
     ids.into_iter()
@@ -248,14 +245,15 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.start_sleep_ticker();
 }
 
-/// Runs when a waker fires. Returns whether anything on screen changed.
+/// Runs when a waker fires; true if the screen changed.
 pub(crate) fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     s.schedule_handoff(tx);
     let searched = s.take_search_results();
     let art_loaded = s.artwork.take_newly_decoded();
     let played = s.sync_played();
     let lyrics = s.poll_lyrics(tx);
-    searched || art_loaded || played || lyrics
+    let updates = s.poll_updates(tx);
+    searched || art_loaded || played || lyrics || updates
 }
 
 #[cfg(test)]

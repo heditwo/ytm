@@ -1,8 +1,5 @@
-//! Turning a track ID into an audio URL that mpv can play.
-//!
-//! ytm asks YouTube's player API itself and answers its JavaScript challenges in-process (see
-//! [`challenge`]), which takes a few hundred milliseconds. yt-dlp is the fallback: slower, a
-//! process per track, but its fixes land within hours when YouTube changes something.
+//! Resolves track IDs to playable URLs: direct player API with in-process JS challenges (see
+//! `challenge`), yt-dlp as fallback.
 
 mod challenge;
 mod disk_cache;
@@ -31,13 +28,10 @@ use proxy::Proxy;
 use source::SourceRegistry;
 pub(crate) use source::{LruMap, TrackSource, adhoc_source, open_chunk};
 
-/// How many resolved stream URLs stay in memory.
 const MEMORY_URLS: usize = 128;
-/// How many tracks keep their playback tracking data.
 const TRACKING_ENTRIES: usize = 128;
-/// How many tracks may have an unfinished play report.
 const ACTIVE_PLAYS: usize = 64;
-/// Play reports older than this are dropped even if their stop was never reported.
+/// Drops unfinished play reports older than this.
 const ACTIVE_PLAY_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone)]
@@ -51,7 +45,7 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// A local audio file that never expires, such as a cached or pinned download.
+    /// Local audio file that never expires.
     pub(crate) fn local(path: String, gain_db: f64) -> Self {
         Self {
             url: path,
@@ -65,11 +59,11 @@ impl Stream {
 /// Where a resolved stream came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamSource {
-    /// A downloaded audio file on disk, played from its local path.
+    /// Downloaded audio file on disk.
     DiskAudio,
-    /// A resolved URL remembered in memory.
+    /// Resolved URL in memory.
     Memory,
-    /// A resolved URL persisted on disk before a restart.
+    /// Resolved URL persisted on disk.
     DiskUrl,
     /// YouTube's player API or yt-dlp.
     Network,
@@ -80,7 +74,7 @@ struct ActivePlay {
     started: Instant,
 }
 
-/// Resolves and caches stream URLs, and downloads played tracks to a disk audio cache.
+/// Resolves and caches stream URLs and the audio disk cache.
 pub struct Streams {
     rt: Handle,
     rp: RustyPipe,
@@ -92,11 +86,10 @@ pub struct Streams {
     cache: Mutex<LruMap<String, Stream>>,
     /// Stats URLs from the signed-in player response, by track.
     tracking: Mutex<LruMap<String, Tracking>>,
-    /// The play token and start time of each track's current play, so its playback and watchtime
-    /// pings match.
+    /// Play token and start time per track, so playback and watchtime pings match.
     active_plays: Mutex<LruMap<String, ActivePlay>>,
     disk: Arc<DiskCache>,
-    /// Pinned offline downloads, served before the evictable audio cache and the network.
+    /// Pinned downloads, served before the evictable cache and the network.
     pins: Pins,
     sources: Arc<SourceRegistry>,
     proxy: Proxy,
@@ -138,12 +131,12 @@ impl Streams {
         }
     }
 
-    /// Sets the audio stream quality preference used for new resolves.
+    /// Stream quality for new resolves.
     pub fn set_audio_quality(&self, quality: AudioQuality) {
         self.audio_quality.store(quality as u8, Ordering::Relaxed);
     }
 
-    /// The audio stream quality preference used for new resolves.
+    /// Stream quality for new resolves.
     pub fn audio_quality(&self) -> AudioQuality {
         match self.audio_quality.load(Ordering::Relaxed) {
             1 => AudioQuality::High,
@@ -153,40 +146,38 @@ impl Streams {
         }
     }
 
-    /// Changes the audio cache cap and evicts least recently used files above it.
+    /// Changes the audio cache cap and evicts LRU files above it.
     pub fn set_audio_cache_limit(&self, bytes: u64) {
         self.disk.set_audio_limit(bytes);
     }
 
-    /// Bytes currently held in the downloaded audio cache.
+    /// Bytes in the downloaded audio cache.
     pub fn audio_cache_bytes(&self) -> u64 {
         self.disk.audio_usage()
     }
 
-    /// Drops resolved URLs and downloaded audio. The signed-in session is never touched.
+    /// Drops resolved URLs and downloaded audio; keeps the session.
     pub fn clear_caches(&self) {
         self.cache.lock().unwrap().clear();
         if let Err(err) = self.disk.clear_urls() {
-            eprintln!("ytm: could not clear persisted stream URLs: {err}");
+            eprintln!("ytm: clear persisted stream urls: {err}");
         }
         if let Err(err) = self.disk.clear_audio() {
-            eprintln!("ytm: could not clear audio cache: {err}");
+            eprintln!("ytm: clear audio cache: {err}");
         }
     }
 
-    /// Gets YouTube's current player ready, so the first track plays without that wait. Slow
-    /// only after YouTube ships a new player; call it at startup, off the UI thread.
+    /// Preloads YouTube's current player so the first track plays without the wait.
     pub fn warm_up(&self) -> Result<()> {
         self.challenges.player().map(drop)
     }
 
-    /// The audio stream for a track: a downloaded file if there is one, otherwise a URL, cached
-    /// in memory and on disk until shortly before YouTube expires it.
+    /// Stream for a track: downloaded file or cached URL.
     pub fn resolve(&self, track_id: &str) -> Result<Stream> {
         Ok(self.resolve_with_source(track_id)?.0)
     }
 
-    /// Like `resolve`, and reports which cache answered.
+    /// Like `resolve`, with the cache tier that answered.
     pub fn resolve_with_source(&self, track_id: &str) -> Result<(Stream, StreamSource)> {
         if let Some(stream) = self.pins.cached(track_id) {
             return Ok((stream, StreamSource::DiskAudio));
@@ -212,7 +203,7 @@ impl Streams {
                 resolved.stream
             }
             Err(err) => {
-                eprintln!("ytm: could not resolve {track_id} directly ({err}); trying yt-dlp");
+                eprintln!("ytm: direct resolve failed for {track_id} ({err}); trying yt-dlp");
                 ytdlp::resolve(
                     track_id,
                     signed_in.then_some(self.session_cookies.as_path()),
@@ -222,20 +213,19 @@ impl Streams {
         };
         self.remember(track_id, &stream);
         if let Err(err) = self.disk.save_url(track_id, &stream) {
-            eprintln!("ytm: could not persist stream URL for {track_id}: {err}");
+            eprintln!("ytm: persist stream url for {track_id}: {err}");
         }
         Ok((self.proxied(track_id, &stream)?, StreamSource::Network))
     }
 
-    /// Returns the loopback URL mpv plays, and starts the track's head preload.
+    /// Loopback URL for mpv, and starts the head preload.
     fn proxied(&self, track_id: &str, upstream: &Stream) -> Result<Stream> {
         let url = self.proxy.url_for(track_id)?;
         self.sources.ensure(track_id, upstream);
         Ok(Stream { url, user_agent: None, gain_db: upstream.gain_db, expires: upstream.expires })
     }
 
-    /// Makes sure a playing track reaches the audio cache. A proxy read-through usually claims the
-    /// write first; wait briefly for mpv's request before starting a standalone download.
+    /// Makes a playing track reach the audio cache, waiting briefly for the proxy read-through.
     pub fn keep(&self, track_id: &str) {
         if self.disk.is_cached(track_id) || self.disk.is_download_active(track_id) {
             return;
@@ -258,13 +248,12 @@ impl Streams {
         });
     }
 
-    /// Drops in-memory URLs; the persisted URL cache stays. Used by the probe to show the disk tier.
+    /// Drops in-memory URLs; the disk cache stays.
     pub fn clear_memory_cache(&self) {
         self.cache.lock().unwrap().clear();
     }
 
-    /// Report that a track started playing, so the account's YouTube Music history records it.
-    /// Does nothing when signed out or when `report_history` is off.
+    /// Reports a play start when signed in and history reporting is on.
     pub fn report_started(&self, track_id: &str) {
         if !self.should_report() {
             return;
@@ -284,7 +273,7 @@ impl Streams {
         }
     }
 
-    /// Report how much of a track was watched, when it ended or was skipped after a while.
+    /// Reports watch time when the track ends or is skipped.
     pub fn report_stopped(&self, track_id: &str, seconds_played: f64) {
         let play = self.active_plays.lock().unwrap().remove(&track_id.to_owned());
         if !self.should_report() {
@@ -317,7 +306,7 @@ impl Streams {
             }
         }
         let fetched = innertube::fetch_tracking(&self.rt, &self.rp, &self.challenges, track_id)
-            .map_err(|err| eprintln!("ytm: could not fetch tracking for {track_id}: {err}"))
+            .map_err(|err| eprintln!("ytm: fetch tracking for {track_id}: {err}"))
             .ok()
             .flatten()?;
         self.tracking.lock().unwrap().insert(track_id.to_owned(), fetched.clone());
@@ -326,7 +315,7 @@ impl Streams {
 
     fn send_report(&self, track_id: &str, kind: &str, url: &url::Url) -> bool {
         let Some(cookie) = history::cookie_header(&self.session_cookies) else {
-            eprintln!("ytm: cannot report {kind} for {track_id}: no session cookies");
+            eprintln!("ytm: no session cookies to report {kind} for {track_id}");
             return false;
         };
         let user_agent = self.rp.query().user_agent(ClientType::DesktopMusic).into_owned();
@@ -334,7 +323,7 @@ impl Streams {
         match self.rt.block_on(async move { history::send_ping(&http, url, &cookie, &user_agent).await }) {
             Ok(status) if status.is_success() => true,
             Ok(status) => {
-                eprintln!("ytm: {kind} report for {track_id} returned {status}");
+                eprintln!("ytm: {kind} report for {track_id}: {status}");
                 false
             }
             Err(err) => {
@@ -346,18 +335,18 @@ impl Streams {
 
     fn record_reported(&self, track_id: &str) {
         if let Err(err) = self.library.record_reported(track_id) {
-            eprintln!("ytm: could not record own play for {track_id}: {err}");
+            eprintln!("ytm: record own play for {track_id}: {err}");
         }
     }
 
-    /// Drops cached URLs and buffers, which belong to the session that resolved them.
+    /// Drops cached URLs and buffers tied to the previous session.
     pub(crate) fn invalidate(&self) {
         self.cache.lock().unwrap().clear();
         self.tracking.lock().unwrap().clear();
         self.active_plays.lock().unwrap().clear();
         self.sources.clear();
         if let Err(err) = self.disk.clear_urls() {
-            eprintln!("ytm: could not clear persisted stream URLs: {err}");
+            eprintln!("ytm: clear persisted stream urls: {err}");
         }
     }
 

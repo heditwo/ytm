@@ -4,12 +4,12 @@ use std::f64::consts::FRAC_PI_2;
 
 use crate::Track;
 
-/// How often the crossfade timer updates both players' volumes.
+/// Crossfade volume update rate.
 pub const CROSSFADE_UPDATE_HZ: f64 = 30.0;
-/// Manual skips fade the old track out over this long to avoid clicks.
+/// Manual skip fade length, to avoid clicks.
 pub const MANUAL_FADE_SECONDS: f64 = 0.15;
 
-/// Equal-power gains for the outgoing and incoming tracks at `progress` (0 to 1).
+/// Equal-power (outgoing, incoming) gains at `progress` (0 to 1).
 pub fn equal_power_gains(progress: f64) -> (f64, f64) {
     let t = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
     if t <= 0.0 {
@@ -22,8 +22,7 @@ pub fn equal_power_gains(progress: f64) -> (f64, f64) {
     (angle.cos(), angle.sin())
 }
 
-/// The position at which a track of `duration` seconds starts its crossfade, or `None` when
-/// crossfade is off or the duration is unknown.
+/// Crossfade start position in seconds; `None` when off or duration unknown.
 pub fn crossfade_start(duration: f64, crossfade_seconds: f64) -> Option<f64> {
     if !duration.is_finite() || duration <= 0.0 || !crossfade_seconds.is_finite() || crossfade_seconds <= 0.0 {
         return None;
@@ -31,18 +30,16 @@ pub fn crossfade_start(duration: f64, crossfade_seconds: f64) -> Option<f64> {
     Some((duration - crossfade_seconds).max(0.0))
 }
 
-/// Fade-out gain for the outgoing track during a manual skip.
+/// Outgoing gain during a manual skip.
 pub fn manual_fade_gain(progress: f64) -> f64 {
     equal_power_gains(progress).0
 }
 
-/// Update interval for the crossfade timer, in milliseconds.
 pub fn update_interval_ms() -> u64 {
     (1000.0 / CROSSFADE_UPDATE_HZ).round() as u64
 }
 
-/// Whether `next` continues the same album as `current`, where crossfade is skipped in favour
-/// of a gapless transition: same non-empty album name and same artist text.
+/// Same non-empty album and artist text; skip crossfade for a gapless transition.
 pub fn same_album(current: &Track, next: &Track) -> bool {
     let Some(a) = current.album.as_deref().map(normalize) else { return false };
     let Some(b) = next.album.as_deref().map(normalize) else { return false };

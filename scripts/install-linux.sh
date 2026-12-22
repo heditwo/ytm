@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds ytm and runs `ytm install`, which copies the binary to ~/.local/bin and installs the
-# desktop entry and icons into the user's XDG data folders.
+# Builds ytm and runs `ytm install` (binary to ~/.local/bin, XDG desktop entry and icons).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$root" && cargo build --release -p ytm)

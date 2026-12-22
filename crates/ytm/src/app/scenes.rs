@@ -1,5 +1,4 @@
-//! Fixed states for headless snapshots, so layout can be checked without a network:
-//! `cargo run -- --snap target/demo.png --scene demo`.
+//! Fixed states for headless snapshots.
 
 use std::time::Duration;
 
@@ -10,12 +9,13 @@ use ytm_core::{
     LyricLine, Lyrics, SearchResults, Shelf, ShelfItem, TopResult, Track,
 };
 
-use super::{LibrarySection, Page, SleepMode, State};
+use super::{LibrarySection, Page, Release, SleepMode, State, UpdateState};
 
 type Scene = (&'static str, fn(&mut State));
 
 pub(crate) const SCENES: &[Scene] = &[
     ("demo", demo),
+    ("seek-hover", seek_hover),
     ("settings", settings),
     ("library", library),
     ("library-page", library_page),
@@ -30,6 +30,9 @@ pub(crate) const SCENES: &[Scene] = &[
     ("album", album),
     ("downloads", downloads),
     ("offline", offline),
+    ("update-available", update_available),
+    ("update-ready", update_ready),
+    ("update-downloading", update_downloading),
 ];
 
 fn track(id: &str, title: &str, artists: &str, secs: u32) -> Track {
@@ -266,6 +269,11 @@ fn demo(s: &mut State) {
     seed_saved(s);
     s.set_scene_search(daft_search(), Vec::new());
     seed_playback(s, daft_linked_tracks(), 1);
+}
+
+fn seek_hover(s: &mut State) {
+    demo(s);
+    s.set_scene_seek_hover(220.0, 316.0);
 }
 
 fn settings(s: &mut State) {
@@ -542,6 +550,27 @@ fn downloads(s: &mut State) {
 fn offline(s: &mut State) {
     home(s);
     s.offline = true;
+}
+
+const SCENE_RELEASE_NOTES: &str = "https://github.com/heditwo/ytm/releases/tag/v0.3.0";
+
+fn scene_release() -> Release {
+    Release::new("0.3.0", SCENE_RELEASE_NOTES)
+}
+
+fn update_available(s: &mut State) {
+    settings(s);
+    s.set_scene_update(UpdateState::Available(scene_release()), None, false);
+}
+
+fn update_ready(s: &mut State) {
+    settings(s);
+    s.set_scene_update(UpdateState::Ready(scene_release()), None, true);
+}
+
+fn update_downloading(s: &mut State) {
+    settings(s);
+    s.set_scene_update(UpdateState::Downloading { pct: 42 }, Some(scene_release()), true);
 }
 
 fn library_scene_data() -> LibraryData {

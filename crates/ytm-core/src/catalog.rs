@@ -6,10 +6,9 @@ use crate::artist::{self, ArtistSummary};
 use crate::discover::{Collection, CollectionKind};
 use crate::{AlbumPage, ArtistPage, Result, Track, history};
 
-/// The most liked songs to load. YouTube pages them 100 at a time.
+/// Liked songs cap; YouTube pages 100 at a time.
 const LIKED_LIMIT: usize = 10_000;
 
-/// The search result tabs, as YouTube Music shows them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SearchFilter {
     #[default]
@@ -37,7 +36,7 @@ impl SearchFilter {
     }
 }
 
-/// The top card of a search: one item given the hero spot.
+/// Hero card of a search result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopResult {
     Track(Track),
@@ -46,7 +45,7 @@ pub enum TopResult {
     Playlist(Collection),
 }
 
-/// Everything YouTube Music returned for a query, grouped into sections.
+/// Search results grouped into sections.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchResults {
     pub query: String,
@@ -69,7 +68,6 @@ impl SearchResults {
             && self.playlists.is_empty()
     }
 
-    /// The leading display item of the hero card, when there is one.
     pub fn top_cover(&self) -> Option<&str> {
         match self.top_result.as_ref()? {
             TopResult::Track(track) => track.cover.as_deref(),
@@ -79,7 +77,6 @@ impl SearchResults {
     }
 }
 
-/// Searching and browsing YouTube Music.
 pub struct Catalog {
     rt: Handle,
     rp: RustyPipe,
@@ -114,7 +111,7 @@ impl Catalog {
                 }
                 for item in items {
                     match item {
-                        // The top card's rows lose their artist IDs and album; the Songs search fills this list.
+                        // Hero rows lack artist IDs and album; the Songs search fills this list.
                         MusicItem::Track(_) => {}
                         MusicItem::Album(album) => results.albums.push(artist::album_collection(&album)),
                         MusicItem::Artist(artist_item) => results.artists.push(artist::artist_summary(&artist_item)),
@@ -195,7 +192,7 @@ impl Catalog {
         Ok(results)
     }
 
-    /// Search box suggestions: plain terms, then names of matching tracks, albums and artists.
+    /// Search box suggestions: plain terms and matching track, album and artist names.
     pub fn search_suggestions(&self, query: &str) -> Result<Vec<String>> {
         let found = self.rt.block_on(self.rp.query().music_search_suggestion(query))?;
         let mut suggestions = found.terms;
@@ -231,13 +228,13 @@ impl Catalog {
         artist::fetch_album(&self.rt, &self.rp, id)
     }
 
-    /// The radio YouTube Music starts when you play a single track: the track, then similar ones.
+    /// The radio YouTube Music starts from a single track.
     pub fn radio(&self, track_id: &str) -> Result<Vec<Track>> {
         let radio = self.rt.block_on(self.rp.query().music_radio_track(track_id))?;
         Ok(radio.items.into_iter().map(Track::from).collect())
     }
 
-    /// The signed-in user's liked songs, newest first, calling `on_page` as each page arrives.
+    /// Liked songs, newest first, calling `on_page` per page.
     pub fn liked_pages(&self, mut on_page: impl FnMut(&[Track])) -> Result<()> {
         let mut paginator = self.rt.block_on(self.rp.query().music_liked_tracks())?.tracks;
         let mut loaded = 0;
@@ -259,22 +256,20 @@ impl Catalog {
         Ok(())
     }
 
-    /// The newest page of the signed-in user's liked songs, newest first. YouTube pages the
-    /// list 100 tracks at a time, so this is one request instead of up to 100.
+    /// First page of liked songs, newest first (100 per request).
     pub fn liked_first_page(&self) -> Result<Vec<Track>> {
         let paginator = self.rt.block_on(self.rp.query().music_liked_tracks())?.tracks;
         Ok(paginator.items.into_iter().take(LIKED_LIMIT).map(Track::from).collect())
     }
 
-    /// The signed-in user's liked songs, newest first.
+    /// All liked songs, newest first.
     pub fn liked(&self) -> Result<Vec<Track>> {
         let mut tracks = Vec::new();
         self.liked_pages(|page| tracks.extend_from_slice(page))?;
         Ok(tracks)
     }
 
-    /// The signed-in user's YouTube Music listening history, newest first, up to `limit` tracks.
-    /// Empty when signed out.
+    /// YouTube Music history, newest first; empty when signed out.
     pub fn recently_played(&self, limit: usize) -> Result<Vec<Track>> {
         if limit == 0 || !self.signed_in() {
             return Ok(Vec::new());
@@ -283,13 +278,12 @@ impl Catalog {
         Ok(history.items.into_iter().take(limit).map(|entry| Track::from(entry.item)).collect())
     }
 
-    /// The last track the account played on any YouTube Music app, for handoff from the phone.
+    /// Last track played on any YouTube Music app.
     pub fn last_played(&self) -> Result<Option<Track>> {
         Ok(self.recently_played(1)?.into_iter().next())
     }
 
-    /// Removes the newest YouTube Music history entry for `track_id`. Returns whether an entry
-    /// was found and its removal sent.
+    /// Removes the newest history entry for `track_id`; returns whether one was found.
     pub fn remove_from_history(&self, track_id: &str) -> Result<bool> {
         if !self.signed_in() {
             return Ok(false);

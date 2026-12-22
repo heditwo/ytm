@@ -1,8 +1,5 @@
-//! An embedded QuickJS on its own thread, holding one player's challenge functions.
-//!
-//! QuickJS contexts cannot leave the thread that made them, so callers talk to this thread
-//! through a channel and block on the reply. Loading a player takes about half a second;
-//! answering a challenge takes under a millisecond.
+//! Embedded QuickJS on its own thread (contexts cannot move threads), holding one player's
+//! challenge functions. Loading takes ~0.5 s; answering a challenge under 1 ms.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -12,13 +9,13 @@ use rquickjs::{Context, Runtime};
 
 use crate::{Error, Result};
 
-/// The preprocessed player recurses deeply while it loads.
+/// Deep recursion while loading the preprocessed player.
 const THREAD_STACK: usize = 64 << 20;
 const JS_STACK: usize = 48 << 20;
 const JS_MEMORY_LIMIT: usize = 256 << 20;
-/// Longest one load or solve may run before QuickJS is interrupted.
+/// Interrupt limit for one load or solve.
 const JOB_TIMEOUT: Duration = Duration::from_secs(20);
-/// Extra time for an interrupted job to report before the engine is replaced.
+/// Grace time for an interrupted job to report before restarting.
 const REPLY_GRACE: Duration = Duration::from_secs(1);
 
 type Reply<T> = Sender<Result<T>>;
@@ -57,7 +54,7 @@ impl Engine {
 
     fn ask<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T> {
         let (reply, answer) = mpsc::channel();
-        let stopped = || Error::Challenge("the challenge engine stopped".into());
+        let stopped = || Error::Challenge("engine stopped".into());
         let mut pending = Some(job(reply));
         let mut delivered = false;
         let mut worker = self.worker.lock().unwrap_or_else(|err| err.into_inner());
@@ -88,7 +85,7 @@ impl Engine {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
                 self.restart();
-                Err(Error::Challenge(format!("the challenge engine timed out after {} s", self.job_timeout.as_secs())))
+                Err(Error::Challenge(format!("timed out after {} s", self.job_timeout.as_secs())))
             }
             Err(RecvTimeoutError::Disconnected) => {
                 self.restart();
@@ -112,7 +109,7 @@ fn spawn_worker(job_timeout: Duration) -> Option<Sender<Job>> {
     {
         Ok(_) => Some(jobs),
         Err(err) => {
-            eprintln!("ytm: could not start the challenge engine: {err}");
+            eprintln!("ytm: challenge engine: {err}");
             None
         }
     }
@@ -121,7 +118,7 @@ fn spawn_worker(job_timeout: Duration) -> Option<Sender<Job>> {
 fn run(jobs: Receiver<Job>, job_timeout: Duration) {
     let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
-        Err(err) => return eprintln!("ytm: could not start QuickJS: {err}"),
+        Err(err) => return eprintln!("ytm: quickjs: {err}"),
     };
     runtime.set_max_stack_size(JS_STACK);
     runtime.set_memory_limit(JS_MEMORY_LIMIT);
@@ -146,7 +143,7 @@ fn run(jobs: Receiver<Job>, job_timeout: Duration) {
             Job::Solve { id, n, sig, reply } => {
                 let result = match &loaded {
                     Some((loaded_id, context)) if *loaded_id == id => solve(context, n, sig),
-                    _ => Err(Error::Challenge(format!("player {id} is not loaded"))),
+                    _ => Err(Error::Challenge(format!("player {id} not loaded"))),
                 };
                 let failed = result.is_err();
                 reply.send(result).ok();
@@ -164,7 +161,7 @@ fn return_or_continue(timed_out: bool, deadline: &Mutex<Option<Instant>>) -> boo
     timed_out
 }
 
-/// A fresh context per player, so nothing from an older player lingers.
+/// Fresh context per player.
 fn load(runtime: &Runtime, code: String) -> Result<Context> {
     let context = Context::full(runtime).map_err(js_error)?;
     context.with(|ctx| {
@@ -175,7 +172,7 @@ fn load(runtime: &Runtime, code: String) -> Result<Context> {
         .map_err(|err| caught(&ctx, err))?;
         let complete: bool =
             ctx.eval("typeof SOLVERS.n === 'function' && typeof SOLVERS.sig === 'function'").map_err(js_error)?;
-        if complete { Ok(()) } else { Err(Error::Challenge("the player has no challenge functions".into())) }
+        if complete { Ok(()) } else { Err(Error::Challenge("player has no challenge functions".into())) }
     })?;
     Ok(context)
 }
@@ -193,14 +190,14 @@ fn solve(context: &Context, n: Vec<String>, sig: Vec<String>) -> Result<Solution
 }
 
 fn js_error(err: rquickjs::Error) -> Error {
-    Error::Challenge(format!("QuickJS: {err}"))
+    Error::Challenge(format!("quickjs: {err}"))
 }
 
-/// A thrown JavaScript value is more useful than rquickjs's "exception generated".
+/// Prefer the thrown JS value over rquickjs's generic message.
 fn caught(ctx: &rquickjs::Ctx<'_>, err: rquickjs::Error) -> Error {
     let thrown = ctx.catch();
     let detail = thrown.as_exception().map(ToString::to_string).or_else(|| thrown.as_string()?.to_string().ok());
-    Error::Challenge(format!("QuickJS: {}", detail.unwrap_or_else(|| err.to_string())))
+    Error::Challenge(format!("quickjs: {}", detail.unwrap_or_else(|| err.to_string())))
 }
 
 #[cfg(test)]

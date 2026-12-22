@@ -10,12 +10,12 @@ use crate::app::{HOVER_DELAY, State, TrackOrigin};
 pub(super) const ROW_HEIGHT: f32 = 56.0;
 const ROW_COVER: f32 = 40.0;
 
-/// A track in a list: cover, title, artists and duration. Its context menu acts on a plain list.
+/// A track row whose menu acts on a plain list.
 pub(super) fn row(s: &State, t: &Theme, track: &Track, playing: bool) -> El {
     row_with_origin(s, t, track, playing, TrackOrigin::List)
 }
 
-/// A track in a list with a context menu that knows where the row lives.
+/// A track row whose menu knows its playlist or queue.
 pub(super) fn row_with_origin(s: &State, t: &Theme, track: &Track, playing: bool, origin: TrackOrigin) -> El {
     let title_color = if playing { accent() } else { t.text };
     let id = track.id.clone();
@@ -57,13 +57,12 @@ pub(super) fn row_with_origin(s: &State, t: &Theme, track: &Track, playing: bool
         .child(menu_button(t, track, origin))
 }
 
-/// The hover-revealed "more" button that opens the track's context menu.
 fn menu_button(t: &Theme, track: &Track, origin: TrackOrigin) -> El {
     let menu_track = track.clone();
     rune::row()
         .key("track-menu-button")
         .role("button")
-        .label("More actions")
+        .label("More")
         .size(28.0, 28.0)
         .center()
         .radius(14.0)
@@ -79,7 +78,7 @@ fn menu_button(t: &Theme, track: &Track, origin: TrackOrigin) -> El {
         .on_press(|_: &mut State, _: &mut Tx| {})
 }
 
-/// The artist and album line of a track, with pressable names.
+/// Artist and album credits with pressable names.
 pub(super) fn credits(t: &Theme, track: &Track, include_album: bool) -> El {
     let mut display = track.artists.clone();
     let mut links = Vec::new();
@@ -109,7 +108,7 @@ pub(super) fn credits(t: &Theme, track: &Track, include_album: bool) -> El {
     linked_text(t, display, links, type_::LABEL, t.text_secondary)
 }
 
-/// Text with link ids such as `artist:UC...` and `album:MPREb...` that open their page on press.
+/// Text with pressable links keyed `artist:<id>` or `album:<id>`.
 pub(super) fn linked_text(
     t: &Theme,
     display: String,
@@ -131,7 +130,7 @@ pub(super) fn linked_text(
     })
 }
 
-/// Album art, or a placeholder square until it loads.
+/// Album art, or a placeholder until it loads.
 pub(super) fn cover(s: &State, t: &Theme, track: Option<&Track>, size: f32) -> El {
     let (url, seed) = match track {
         Some(track) => (track.cover.as_deref(), track.id.as_str()),

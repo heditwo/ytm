@@ -19,7 +19,7 @@ enum Scope {
 
 pub(super) fn explore(s: &State, t: &Theme) -> El {
     if s.explore.shelves.is_empty() && s.explore.genres.is_empty() {
-        let hint = if s.explore.is_loading() || !s.is_ready() { "Loading Explore…" } else { "Nothing here yet" };
+        let hint = if s.explore.is_loading() || !s.is_ready() { "Loading…" } else { "Nothing here yet" };
         return main_frame(
             col()
                 .key("explore-empty")

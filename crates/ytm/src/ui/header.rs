@@ -1,18 +1,17 @@
 use rune::tok::{Theme, type_};
 use rune::{ChromeInsets, Color, El, Key, TextStyle, el, icon, row, text, text_input};
 
-use super::{danger, icons};
-use crate::app::{Page, State};
+use super::{accent, danger, icons};
+use crate::app::{Page, State, UpdateState};
 
-/// Element key of the search field, for keyboard focus.
+/// Search field key, for keyboard focus.
 pub(crate) const SEARCH_KEY: &str = "search";
 
-/// Height of the app-drawn titlebar band, shared with `App::titlebar` so the window's own
-/// caption controls fill the same band.
+/// Titlebar band height, shared with the window's caption controls.
 pub(crate) const HEIGHT: f32 = 52.0;
 
 const BRAND: TextStyle = TextStyle::new(15.5, 650.0);
-/// Aligns the brand with the sidebar's icon column (`sidebar` card margin plus its nav padding).
+/// Aligns the brand with the sidebar icon column.
 const SIDE_PAD: f32 = 30.0;
 const CHROME_GAP: f32 = 12.0;
 const SEARCH_MAX: f32 = 500.0;
@@ -49,6 +48,9 @@ pub(super) fn header(s: &State, t: &Theme, insets: ChromeInsets, titlebar_inset:
     if has_status(s) {
         trailing = trailing.child(status(s, t));
     }
+    if let Some(pill) = update_pill(s, t) {
+        trailing = trailing.child(pill);
+    }
     if s.sleep.timer.is_active() {
         trailing = trailing.child(sleep_status(s, t));
     }
@@ -57,6 +59,58 @@ pub(super) fn header(s: &State, t: &Theme, insets: ChromeInsets, titlebar_inset:
 
 fn has_status(s: &State) -> bool {
     s.error.is_some() || !s.is_ready() || s.browse.searching || s.account.signing_in || s.offline
+}
+
+fn update_pill(s: &State, t: &Theme) -> Option<El> {
+    let pill = |label: String, ink: Color, fill: Color, border: Option<Color>| {
+        let mut pill =
+            row().key("update-pill").h(26.0).px(10.0).items_center().radius(13.0).fill(fill).shrink().min_w(0.0).child(
+                text(label.clone())
+                    .key("update-pill-label")
+                    .font(type_::LABEL)
+                    .color(ink)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if let Some(border) = border {
+            pill = pill.border(1.0, border);
+        }
+        pill.label(label)
+    };
+    match &s.updates.machine.state {
+        UpdateState::Ready(_) => {
+            let label = "Restart to update".to_owned();
+            Some(
+                pill(label, t.bg, accent(), None)
+                    .role("button")
+                    .hover(accent().mix(t.bg, 0.14))
+                    .on_press(|s: &mut State| s.restart_for_update()),
+            )
+        }
+        UpdateState::Available(release) => {
+            let label = format!("Update available · {}", release.display_version());
+            Some(
+                pill(label, accent(), accent().mix(t.bg, 0.86), Some(accent().mix(t.bg, 0.55)))
+                    .role("button")
+                    .hover(accent().mix(t.bg, 0.78))
+                    .on_press(|s: &mut State| s.install_update()),
+            )
+        }
+        UpdateState::NotifyOnly(release) => {
+            let label = format!("Update available · {}", release.display_version());
+            Some(
+                pill(label, accent(), accent().mix(t.bg, 0.86), Some(accent().mix(t.bg, 0.55)))
+                    .hover(accent().mix(t.bg, 0.78))
+                    .href(release.notes_url.clone()),
+            )
+        }
+        UpdateState::Downloading { pct } => {
+            let label = format!("Downloading {pct}%");
+            Some(pill(label, accent(), accent().mix(t.bg, 0.9), None).role("status"))
+        }
+        _ => None,
+    }
 }
 
 fn brand(t: &Theme, focused: bool) -> El {
@@ -86,6 +140,9 @@ fn sleep_status(s: &State, t: &Theme) -> El {
         .font(type_::LABEL)
         .color(t.text_secondary)
         .live_text(&s.sleep.status)
+        .role("button")
+        .no_window_drag()
+        .on_press(|s: &mut State| s.navigate(Page::Settings))
 }
 
 fn settings_button(s: &State, t: &Theme) -> El {
@@ -129,8 +186,8 @@ fn back_button(s: &State, t: &Theme) -> El {
 fn search_box(s: &State, t: &Theme) -> El {
     let field = text_input(&s.browse.query, type_::BODY)
         .key(SEARCH_KEY)
-        .label("Search songs")
-        .placeholder("Search songs", t.text_secondary)
+        .label("Search")
+        .placeholder("Search", t.text_secondary)
         .color(t.text)
         .grow(1.0)
         .shrink()
@@ -170,7 +227,7 @@ fn search_box(s: &State, t: &Theme) -> El {
         search.child(
             el().key("clear-search")
                 .role("button")
-                .label("Clear search")
+                .label("Clear")
                 .size(24.0, 24.0)
                 .radius(12.0)
                 .center()
@@ -187,9 +244,7 @@ fn status(s: &State, t: &Theme) -> El {
     let (label, color) = match (&s.error, s.is_ready(), s.browse.searching, s.account.signing_in) {
         (Some(err), ..) => (err.as_str(), danger()),
         (None, false, ..) => ("Starting…", t.text_secondary),
-        (None, true, _, true) => {
-            ("Sign in in the Google window. It closes when YouTube Music opens.", t.text_secondary)
-        }
+        (None, true, _, true) => ("Finish sign-in in the Google window", t.text_secondary),
         (None, true, true, false) => ("Searching…", t.text_secondary),
         (None, true, false, false) => ("", t.text_secondary),
     };

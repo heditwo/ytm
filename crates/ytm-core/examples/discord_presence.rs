@@ -1,5 +1,5 @@
 //! Shows a sample track as Discord Rich Presence for a few seconds, then clears it.
-//! Run it with the Discord desktop app open: `cargo run -p ytm-core --example discord_presence [seconds]`.
+//! With the Discord app open: `cargo run -p ytm-core --example discord_presence [seconds]`.
 
 use std::time::Duration;
 

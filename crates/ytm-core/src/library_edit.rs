@@ -36,7 +36,6 @@ impl Endpoint {
     }
 }
 
-/// Changes to the signed-in account's likes and playlists.
 pub struct LibraryEdit {
     rt: Handle,
     rp: RustyPipe,
@@ -86,7 +85,7 @@ impl LibraryEdit {
             .get("playlistId")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| Error::Action("YouTube did not return the new playlist's ID".into()))
+            .ok_or_else(|| Error::Action("no playlist id in reply".into()))
     }
 
     pub fn rename_playlist(&self, playlist_id: &str, title: &str) -> Result<()> {
@@ -102,11 +101,11 @@ impl LibraryEdit {
     fn send(&self, endpoint: Endpoint, body: &Value) -> Result<Value> {
         let query = self.rp.query();
         if !query.auth_enabled(ClientType::DesktopMusic) {
-            return Err(Error::Action("Sign in to change your library".into()));
+            return Err(Error::Action("sign in to change library".into()));
         }
         let raw = self.rt.block_on(query.authenticated().raw(ClientType::DesktopMusic, endpoint.path(), body))?;
         let response: Value = serde_json::from_str(&raw)
-            .map_err(|err| Error::Action(format!("unreadable reply from {}: {err}", endpoint.path())))?;
+            .map_err(|err| Error::Action(format!("bad reply from {}: {err}", endpoint.path())))?;
         check_response(endpoint.path(), &response)?;
         Ok(response)
     }
@@ -115,10 +114,10 @@ impl LibraryEdit {
 fn validated_title(title: &str) -> Result<String> {
     let title = title.trim();
     if title.is_empty() {
-        return Err(Error::Action("Playlist name cannot be empty".into()));
+        return Err(Error::Action("empty playlist name".into()));
     }
     if title.contains('<') || title.contains('>') {
-        return Err(Error::Action("Playlist name cannot contain < or >".into()));
+        return Err(Error::Action("playlist name cannot contain < or >".into()));
     }
     Ok(title.to_owned())
 }
@@ -128,7 +127,7 @@ fn check_response(endpoint: &str, response: &Value) -> Result<()> {
         return Err(Error::Action(message.to_owned()));
     }
     if response.pointer("/actions/0/showEngagementPanelEndpoint").is_some() {
-        return Err(Error::Action("YouTube asked for confirmation before this change".into()));
+        return Err(Error::Action("confirmation required by YouTube".into()));
     }
     if let Some(status) = response.get("status").and_then(Value::as_str)
         && status != "STATUS_SUCCEEDED"

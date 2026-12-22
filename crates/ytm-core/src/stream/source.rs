@@ -14,9 +14,8 @@ use super::Stream;
 use super::hedge;
 use crate::{Error, Result};
 
-/// How much of the start of a track is kept in memory.
+/// In-memory head buffer cap.
 pub(crate) const HEAD_CAP: u64 = 512 * 1024;
-/// How many track heads stay in memory at once.
 pub(crate) const HEAD_TRACKS: usize = 16;
 
 pub(crate) struct Head {
@@ -56,7 +55,7 @@ impl Head {
         self.changed.subscribe()
     }
 
-    /// Copies up to `max` bytes starting at `offset`; also reports whether the preload ended.
+    /// Copies up to `max` bytes at `offset`; also reports whether preload ended.
     pub(crate) fn read_from(&self, offset: u64, max: usize) -> (Vec<u8>, bool) {
         let state = self.state.lock().unwrap();
         let start = offset as usize;
@@ -174,7 +173,7 @@ impl TrackSource {
     }
 }
 
-/// A one-off source for a download, without touching the playback head cache.
+/// One-off source for downloads, without the playback head cache.
 pub(crate) fn adhoc_source(track_id: &str, stream: &Stream) -> Arc<TrackSource> {
     Arc::new(TrackSource::new(track_id, stream))
 }
@@ -237,10 +236,8 @@ pub(crate) async fn open_chunk(
     Ok(OpenedChunk { response, start: actual_start, end: actual_end })
 }
 
-/// How many resolved track sources stay in memory at once.
 const SOURCE_TRACKS: usize = 128;
 
-/// A hash map with least-recently-used eviction by entry count.
 pub(crate) struct LruMap<K: Eq + Hash + Clone, V> {
     entries: HashMap<K, V>,
     order: VecDeque<K>,
@@ -337,7 +334,7 @@ impl SourceRegistry {
         Self { rt, http, inner: Mutex::new(RegistryState::new()) }
     }
 
-    /// Gets or creates the source for a resolved stream and starts its head preload.
+    /// Source for a resolved stream; starts its head preload.
     pub(crate) fn ensure(&self, track_id: &str, stream: &Stream) -> Arc<TrackSource> {
         let (source, start_preload) = {
             let mut inner = self.inner.lock().unwrap();
@@ -419,7 +416,7 @@ async fn preload_head(http: &reqwest::Client, source: &Arc<TrackSource>, head: &
     Ok(())
 }
 
-/// Waits for the total size from the URL, the head preload's Content-Range, or a small probe.
+/// Total size from the URL, head preload's Content-Range, or a small probe.
 pub(crate) async fn ensure_total(http: &reqwest::Client, source: &Arc<TrackSource>) -> Result<u64> {
     if let Some(total) = source.total() {
         return Ok(total);
@@ -443,7 +440,7 @@ pub(crate) async fn ensure_total(http: &reqwest::Client, source: &Arc<TrackSourc
     }
     let opened = open_chunk(http, source, 0, 0).await?;
     drop(opened);
-    source.total().ok_or_else(|| invalid_data("upstream did not report the total size"))
+    source.total().ok_or_else(|| invalid_data("no total size from upstream"))
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {

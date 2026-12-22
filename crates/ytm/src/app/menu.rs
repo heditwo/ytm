@@ -1,11 +1,11 @@
-//! The track context menu: which track is open, where from, and where it is anchored.
+//! Track context menu state.
 
 use rune::PointerPress;
 use ytm_core::{CollectionKind, Track};
 
 use super::State;
 
-/// Where a track row lives, so its context menu shows only the edits that apply there.
+/// Where a track row lives; controls which menu edits apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TrackOrigin {
     List,

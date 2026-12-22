@@ -1,6 +1,6 @@
 [package]
 name = "ytm"
-description = "A native YouTube Music client"
+description = "A native YouTube Music client for Linux and Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -8,21 +8,15 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::paths::Paths;
 
-/// Slider volume in percent, 0 to 100.
+/// Slider volume, 0 to 100 percent.
 const MAX_VOLUME: f32 = 100.0;
 
-/// Crossfade length in seconds, 0 to 12.
 pub const MAX_CROSSFADE_SECONDS: f32 = 12.0;
 
-/// One gibibyte in bytes.
 pub const GIB: u64 = 1024 * 1024 * 1024;
-/// Smallest audio cache cap accepted from a settings file.
 pub(crate) const MIN_AUDIO_CACHE_LIMIT: u64 = 64 * 1024 * 1024;
-/// Largest audio cache cap accepted from a settings file.
 pub(crate) const MAX_AUDIO_CACHE_LIMIT: u64 = 64 * GIB;
-/// Audio cache cap used when none is saved.
 pub const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2 * GIB;
-/// Cache limits the Settings page offers, in bytes.
 pub const AUDIO_CACHE_CAPS: [u64; 4] = [GIB, 2 * GIB, 5 * GIB, 10 * GIB];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,7 +47,7 @@ impl AudioQuality {
         }
     }
 
-    /// Label for the Settings page selector, in AUDIO_QUALITY_ORDER order.
+    /// Label for the Settings quality selector.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
@@ -82,7 +76,6 @@ impl AudioQuality {
     }
 }
 
-/// The order the Settings page shows the quality choices in.
 pub const AUDIO_QUALITY_ORDER: [AudioQuality; 4] =
     [AudioQuality::Auto, AudioQuality::High, AudioQuality::Normal, AudioQuality::DataSaver];
 
@@ -131,14 +124,15 @@ pub struct Settings {
     pub repeat: RepeatMode,
     /// Seconds; 0 turns crossfade off.
     pub crossfade_seconds: f32,
-    /// Show what is playing on the user's Discord profile.
+    /// Discord Rich Presence.
     pub discord_presence: bool,
-    /// Preferred audio stream bitrate.
+    /// Preferred stream bitrate.
     pub audio_quality: AudioQuality,
-    /// Apply YouTube's loudness gain; false plays streams at their own level.
+    /// Apply YouTube's loudness gain; false keeps stream level.
     pub normalize_volume: bool,
-    /// Audio cache cap in bytes.
     pub audio_cache_limit_bytes: u64,
+    /// Install newer releases in the background.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -154,17 +148,18 @@ impl Default for Settings {
             audio_quality: AudioQuality::Auto,
             normalize_volume: true,
             audio_cache_limit_bytes: DEFAULT_AUDIO_CACHE_LIMIT,
+            auto_update: true,
         }
     }
 }
 
 impl Settings {
-    /// Reads the saved settings; a missing or damaged file gives the defaults.
+    /// Saved settings, or defaults when missing or damaged.
     pub fn load() -> Self {
         Paths::resolve().map(|paths| Self::load_from(&paths.settings())).unwrap_or_default()
     }
 
-    /// Writes atomically through a temporary file in the same directory.
+    /// Writes atomically via a temporary file in the same directory.
     pub fn save(&self) -> Result<()> {
         let paths = Paths::resolve()?;
         self.save_to(&paths.settings())
@@ -188,6 +183,7 @@ impl Settings {
             .and_then(Value::as_u64)
             .map(clamp_audio_cache_limit)
             .unwrap_or(DEFAULT_AUDIO_CACHE_LIMIT);
+        let auto_update = value.get("auto_update").and_then(Value::as_bool).unwrap_or(true);
         Self {
             volume: clamp_volume(volume),
             muted,
@@ -199,6 +195,7 @@ impl Settings {
             audio_quality,
             normalize_volume,
             audio_cache_limit_bytes,
+            auto_update,
         }
     }
 
@@ -214,22 +211,20 @@ impl Settings {
             "audio_quality": self.audio_quality.as_str(),
             "normalize_volume": self.normalize_volume,
             "audio_cache_limit_bytes": clamp_audio_cache_limit(self.audio_cache_limit_bytes),
+            "auto_update": self.auto_update,
         }))?;
         crate::paths::write_private(path, &text)
     }
 }
 
-/// Keeps volume finite and within 0 to 100 percent.
 pub fn clamp_volume(percent: f32) -> f32 {
     if percent.is_finite() { percent.clamp(0.0, MAX_VOLUME) } else { 0.0 }
 }
 
-/// Keeps crossfade seconds finite and within 0 to 12.
 pub fn clamp_crossfade(seconds: f32) -> f32 {
     if seconds.is_finite() { seconds.clamp(0.0, MAX_CROSSFADE_SECONDS) } else { 0.0 }
 }
 
-/// Keeps the audio cache cap within the supported range.
 pub fn clamp_audio_cache_limit(bytes: u64) -> u64 {
     bytes.clamp(MIN_AUDIO_CACHE_LIMIT, MAX_AUDIO_CACHE_LIMIT)
 }
@@ -258,6 +253,7 @@ mod tests {
             audio_quality: AudioQuality::DataSaver,
             normalize_volume: false,
             audio_cache_limit_bytes: 5 * GIB,
+            auto_update: false,
         };
         settings.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), settings);
@@ -271,6 +267,15 @@ mod tests {
         assert_eq!(Settings::load_from(&path), Settings::default());
         fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load_from(&path), Settings::default());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn auto_update_defaults_on_and_can_be_turned_off() {
+        let path = temp_path("auto-update");
+        assert!(Settings::load_from(&path).auto_update);
+        fs::write(&path, r#"{"auto_update": false}"#).unwrap();
+        assert!(!Settings::load_from(&path).auto_update);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

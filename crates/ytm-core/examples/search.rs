@@ -1,5 +1,5 @@
-//! Prints a main search and an artist page: `cargo run -p ytm-core --example search`.
-//! Read-only: it searches and reads pages, and never plays audio or opens a window.
+//! Prints a search and an artist page; read-only, no audio or windows.
+//! `cargo run -p ytm-core --example search`
 
 #![allow(clippy::print_stdout)]
 

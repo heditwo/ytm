@@ -1,5 +1,4 @@
-//! The Lyrics tab: loads the current track's lyrics, highlights the sung line from the playback
-//! position without view reruns, and scrolls it into view.
+//! Loads lyrics and highlights the current line.
 
 use std::time::Duration;
 
@@ -22,16 +21,15 @@ pub(crate) enum RightTab {
 #[derive(Default)]
 pub(crate) struct LyricsUi {
     pub(crate) tab: RightTab,
-    /// The track the lyrics belong to.
     track_id: Option<String>,
     pub(crate) lyrics: Option<Lyrics>,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
-    /// Per-line opacity for synced lyrics, written from the playback position.
+    /// Per-line opacity for synced lyrics.
     pub(crate) colors: Vec<Live<f32>>,
     active: Option<usize>,
     generation: u64,
-    /// Snapshot scenes stay still so the highlighted line does not move during a settle.
+    /// Snapshot scenes do not advance lines.
     frozen: bool,
 }
 
@@ -73,7 +71,7 @@ impl LyricsUi {
         lyrics.current_line(position_ms)
     }
 
-    /// Updates the live line opacities. Returns true when the active line changed.
+    /// Returns whether the active line changed.
     fn set_active(&mut self, active: Option<usize>) -> bool {
         if self.active == active {
             return false;
@@ -104,8 +102,7 @@ impl State {
         (self.playback.position().max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32
     }
 
-    /// Keeps the lyrics in step with the current track and starts a load when needed.
-    /// Returns whether the view must redraw; live line changes only publish Live opacities.
+    /// Loads lyrics for the current track if needed; true if the view must redraw.
     pub(crate) fn sync_lyrics(&mut self) -> bool {
         if self.lyrics.frozen {
             return false;
@@ -168,8 +165,7 @@ impl State {
         }
     }
 
-    /// Runs from `poll`: updates the highlighted line and schedules the next line boundary.
-    /// Returns whether the view must redraw; Live opacity changes draw without a view commit.
+    /// Updates the highlighted line; true if the view must redraw.
     pub(crate) fn poll_lyrics(&mut self, tx: &mut Tx) -> bool {
         let previous_active = self.lyrics.active;
         let changed = self.sync_lyrics();
@@ -195,7 +191,6 @@ impl State {
         }
     }
 
-    /// Snapshot scene: shows `lyrics` for `track_id` with the highlighted line at `position_ms`.
     pub(crate) fn set_scene_lyrics(&mut self, track_id: &str, lyrics: Option<Lyrics>, position_ms: u32) {
         self.lyrics.frozen = true;
         self.lyrics.reset(Some(track_id.to_owned()));

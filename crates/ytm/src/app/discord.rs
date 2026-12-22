@@ -3,7 +3,6 @@ use ytm_core::DiscordNowPlaying;
 use super::State;
 
 impl State {
-    /// Publishes what is playing to Discord, or clears the presence when it is off.
     pub(super) fn publish_discord(&self) {
         let Some(discord) = self.discord() else { return };
         if !self.playback.discord_presence {

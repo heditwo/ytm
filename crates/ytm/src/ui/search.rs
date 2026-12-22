@@ -72,7 +72,7 @@ fn filter_bar(s: &State, t: &Theme) -> El {
             .child(text(filter.label()).font(type_::LABEL).color(if active { t.bg } else { t.text }));
         chips = chips.child(chip);
     }
-    // Narrow windows scroll the chips sideways instead of running them under the queue panel.
+    // Scroll chips sideways when the window is narrow.
     row().key("search-filters").w_full().min_w(0.0).shrink().scroll_x().child(chips)
 }
 
@@ -287,7 +287,7 @@ fn section(t: &Theme, key: &str, title: &str, body: El) -> El {
     col().key(key).w_full().gap(10.0).child(section_title(t, title)).child(body)
 }
 
-/// The dropdown under the search field, anchored to the search box in the root layer.
+/// Search suggestions dropdown, anchored to the search box.
 pub(super) fn suggestions(s: &State, t: &Theme) -> Option<El> {
     if !s.search.suggestions_open || !s.browse.query.focused || s.search.suggestions.is_empty() {
         return None;

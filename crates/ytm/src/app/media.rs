@@ -3,7 +3,6 @@ use ytm_core::{MediaCommand, NowPlaying, PlaybackState, RepeatMode, SearchFilter
 use super::State;
 
 impl State {
-    /// Media keys and system media widgets act on the app through this.
     pub(super) fn media_commands(&self) -> impl Fn(MediaCommand) + Send + Sync + 'static {
         let handle = self.handle.clone();
         move |command| handle.update(move |s, _| s.run_media_command(command))
@@ -29,7 +28,6 @@ impl State {
         }
     }
 
-    /// Tells the system what is playing. Called when the track or its duration changes.
     pub(super) fn publish_now_playing(&self) {
         let (Some(media), Some(track)) = (self.media(), self.playback.now_playing()) else { return };
         let now = NowPlaying {
@@ -41,11 +39,10 @@ impl State {
             duration: (self.playback.duration > 0.0).then_some(self.playback.duration),
         };
         if let Err(err) = media.set_now_playing(&now) {
-            eprintln!("ytm: {err}");
+            eprintln!("ytm: couldn't update media controls: {err}");
         }
     }
 
-    /// Tells the system whether ytm is playing, and where. Called on play, pause, stop and seek.
     pub(super) fn publish_playback(&self) {
         let Some(media) = self.media() else { return };
         let position = self.playback.position();
@@ -55,18 +52,17 @@ impl State {
             (Some(_), false) => PlaybackState::Playing(position),
         };
         if let Err(err) = media.set_playback(state) {
-            eprintln!("ytm: {err}");
+            eprintln!("ytm: couldn't update media controls: {err}");
         }
     }
 
-    /// Tells the system whether shuffle is on and what repeat is set to.
     pub(super) fn publish_shuffle_repeat(&self) {
         let Some(media) = self.media() else { return };
         if let Err(err) = media.set_shuffle(self.playback.shuffle) {
-            eprintln!("ytm: {err}");
+            eprintln!("ytm: couldn't update media controls: {err}");
         }
         if let Err(err) = media.set_repeat(self.playback.repeat) {
-            eprintln!("ytm: {err}");
+            eprintln!("ytm: couldn't update media controls: {err}");
         }
     }
 
@@ -82,8 +78,7 @@ impl State {
         }
     }
 
-    /// Plays a track link from the system, first from the queue or the visible list, then by
-    /// asking YouTube Music for the track ID.
+    /// Plays a track link from the system.
     fn open_track(&mut self, id: String) {
         if let Some(index) = self.playback.queue.iter().position(|track| track.id == id) {
             self.play_at(index);

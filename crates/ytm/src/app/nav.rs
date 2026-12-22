@@ -54,7 +54,6 @@ impl Nav {
         !self.back.is_empty()
     }
 
-    /// Switches to `page`, remembering the previous one unless it is already shown.
     pub(crate) fn navigate(&mut self, page: Page) -> bool {
         if self.page.same(&page) {
             return false;
@@ -113,7 +112,7 @@ impl State {
         self.nav.can_go_back() || self.browse.has_query()
     }
 
-    /// Clears search first, so Back leaves a search before walking the page history.
+    /// Back clears search before walking page history.
     pub(crate) fn go_back(&mut self) -> bool {
         if self.browse.has_query() {
             self.browse.clear_query();

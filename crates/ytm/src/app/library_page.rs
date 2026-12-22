@@ -194,7 +194,6 @@ impl State {
         self.library_page.set_scene(data);
     }
 
-    /// Shows the cached Library at once and refreshes it in the background when stale.
     pub(crate) fn ensure_user_library(&mut self) {
         if !self.account.signed_in {
             return;
@@ -206,7 +205,7 @@ impl State {
             let result = client.user_library().library().map_err(|err| err.to_string());
             handle.update(move |s, _| {
                 if let Some(err) = s.finish_library_page(generation, result, Instant::now()) {
-                    s.error = Some(format!("Could not load your library: {err}"));
+                    s.error = Some(format!("Couldn't load your library: {err}"));
                 } else {
                     s.fetch_library_covers();
                 }

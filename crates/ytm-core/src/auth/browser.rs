@@ -1,9 +1,7 @@
-//! Finding a Chromium-family browser for the sign-in window. Firefox does not speak the Chrome
-//! DevTools protocol that the window depends on.
+//! Finds a Chromium-family browser for sign-in; Firefox lacks the DevTools protocol.
 
 use std::path::PathBuf;
 
-/// Executable names to look for on `PATH`, most likely first.
 #[cfg(not(windows))]
 const ON_PATH: &[&str] = &[
     "chromium",
@@ -18,8 +16,7 @@ const ON_PATH: &[&str] = &[
 #[cfg(windows)]
 const ON_PATH: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe"];
 
-/// Windows browsers install outside `PATH`: per machine under Program Files, or per user under
-/// Local AppData. Edge ships with Windows, so the last entry is always there.
+/// Windows browsers install outside `PATH`; Edge ships with Windows.
 #[cfg(windows)]
 const INSTALL_DIRS: &[(&str, &str)] = &[
     ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
@@ -31,7 +28,6 @@ const INSTALL_DIRS: &[(&str, &str)] = &[
     ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
 ];
 
-/// Names shown when no browser is found.
 pub(super) const KNOWN: &str = "Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi";
 
 pub(super) fn find() -> Option<PathBuf> {
