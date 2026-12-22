@@ -20,6 +20,8 @@ pub enum Error {
     Challenge(String),
     #[error("sign-in: {0}")]
     SignIn(String),
+    #[error("YouTube no longer accepts the saved session; sign in again")]
+    SessionExpired,
     #[error("system media controls: {0}")]
     MediaControls(String),
     #[error("{0}")]

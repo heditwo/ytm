@@ -56,6 +56,14 @@ impl Home {
         }
     }
 
+    /// The account changed: the shelves on screen belong to the old one, so the next
+    /// `ensure_home` fetches again and any refresh in flight is dropped.
+    pub(crate) fn invalidate(&mut self) {
+        self.refreshed_at = None;
+        self.loading = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     pub(crate) fn set_cached(&mut self, shelves: Vec<Shelf>) {
         self.shelves = Arc::new(shelves);
     }
@@ -79,8 +87,16 @@ impl State {
         let Some(generation) = self.home.begin_refresh(Instant::now()) else { return };
         let handle = self.handle.clone();
         spawn("ytm-home", move || {
-            let result = client.discover().home().map_err(|err| (err.to_string(), err.is_offline()));
+            let result = client.discover().home();
+            let expired = matches!(result, Err(ytm_core::Error::SessionExpired));
+            let result = result.map_err(|err| (err.to_string(), err.is_offline()));
             handle.update(move |s, _| {
+                if expired {
+                    s.home.loading = false;
+                    s.account.signed_in = false;
+                    s.error = Some("Your YouTube session has expired. Sign in again to see your music.".into());
+                    return;
+                }
                 let offline = result.as_ref().err().is_some_and(|(_, offline)| *offline);
                 let result = result.map_err(|(message, _)| message);
                 match s.home.finish_refresh(generation, result, Instant::now()) {

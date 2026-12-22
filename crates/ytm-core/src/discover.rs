@@ -168,6 +168,14 @@ impl Discover {
                 Err(err) if request == 0 => return Err(err),
                 Err(_) => break,
             };
+            // Expired cookies still get a home page, the signed-out one: keep the cached
+            // personal page instead of replacing it.
+            if request == 0
+                && self.rp.query().auth_enabled(ClientType::DesktopMusic)
+                && logged_in(&response) == Some(false)
+            {
+                return Err(Error::SessionExpired);
+            }
             let (page, next) = home_shelves(&response);
             shelves.extend(page);
             token = next;
@@ -410,6 +418,18 @@ fn emit_tracks(items: &[Track], seen: &mut usize, on_page: &mut dyn FnMut(&[Trac
     let take = (TRACK_LIMIT - *seen).min(items.len());
     *seen += take;
     on_page(&items[..take]);
+}
+
+/// What YouTube's feedback tracking says about the request's session.
+fn logged_in(response: &Value) -> Option<bool> {
+    let services = response.pointer("/responseContext/serviceTrackingParams")?.as_array()?;
+    services
+        .iter()
+        .filter_map(|service| service.get("params")?.as_array())
+        .flatten()
+        .find(|param| param.get("key").and_then(Value::as_str) == Some("logged_in"))
+        .and_then(|param| param.get("value")?.as_str())
+        .map(|value| value == "1")
 }
 
 fn home_shelves(response: &Value) -> (Vec<Shelf>, Option<String>) {
@@ -961,6 +981,19 @@ fn collection_from_value(value: &Value) -> Option<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_session_state_from_feedback_tracking() {
+        let response = |value: &str| {
+            json!({ "responseContext": { "serviceTrackingParams": [
+                { "service": "CSI", "params": [{ "key": "c", "value": "WEB_REMIX" }] },
+                { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": value }] }
+            ]}})
+        };
+        assert_eq!(logged_in(&response("1")), Some(true));
+        assert_eq!(logged_in(&response("0")), Some(false));
+        assert_eq!(logged_in(&json!({})), None);
+    }
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../tests/fixtures/home.json")).unwrap()

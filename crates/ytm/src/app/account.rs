@@ -30,6 +30,8 @@ impl State {
                         s.refresh_saved_collections();
                         s.clear_liked_state();
                         s.refresh_liked_cache();
+                        s.home.invalidate();
+                        s.ensure_home();
                         s.check_handoff();
                         s.handle.focus();
                     }
@@ -53,9 +55,14 @@ impl State {
         }
         let handle = self.handle.clone();
         spawn("ytm-sign-out", move || {
-            if let Err(err) = client.sign_out() {
-                handle.update(move |s, _| s.error = Some(format!("Sign-out failed: {err}")));
-            }
+            let result = client.sign_out();
+            handle.update(move |s, _| match result {
+                Ok(()) => {
+                    s.home.invalidate();
+                    s.ensure_home();
+                }
+                Err(err) => s.error = Some(format!("Sign-out failed: {err}")),
+            });
         });
     }
 }
