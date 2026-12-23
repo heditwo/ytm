@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::thread::sleep;
+use std::time::Duration;
 
 use rustypipe::client::{ClientType, RustyPipe, RustyPipeQuery};
 use rustypipe::model::{AlbumItem, MusicPlaylistItem, TrackItem};
@@ -18,6 +20,7 @@ const HOME_REQUESTS: usize = 3;
 const TRACK_LIMIT: usize = 5_000;
 const PLAYLIST_META_LIMIT: usize = 32;
 const MAX_PLAYLIST_PAGES: usize = 200;
+const SESSION_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionKind {
@@ -162,17 +165,17 @@ impl Discover {
                 Err(err) if request == 0 => return Err(err),
                 Err(_) => break,
             };
-            let response = match parse_json(&raw) {
+            let mut response = match parse_json(&raw) {
                 Ok(response) => response,
                 Err(err) if request == 0 => return Err(err),
                 Err(_) => break,
             };
-            // Expired cookies get the signed-out home page; keep the cached personal one.
+            // Expired cookies get the signed-out home page; confirm before dropping the session.
             if request == 0
                 && self.rp.query().auth_enabled(ClientType::DesktopMusic)
                 && logged_in(&response) == Some(false)
             {
-                return Err(Error::SessionExpired);
+                response = self.confirm_signed_out(response)?;
             }
             let (page, next) = home_shelves(&response);
             shelves.extend(page);
@@ -228,13 +231,73 @@ impl Discover {
     }
 
     fn browse(&self, body: &Value) -> Result<String> {
+        self.raw("browse", body)
+    }
+
+    fn raw(&self, endpoint: &str, body: &Value) -> Result<String> {
         let query = self.rp.query();
         let raw = if query.auth_enabled(ClientType::DesktopMusic) {
-            self.rt.block_on(query.authenticated().raw(ClientType::DesktopMusic, "browse", body))
+            self.rt.block_on(query.authenticated().raw(ClientType::DesktopMusic, endpoint, body))
         } else {
-            self.rt.block_on(query.raw(ClientType::DesktopMusic, "browse", body))
+            self.rt.block_on(query.raw(ClientType::DesktopMusic, endpoint, body))
         };
         Ok(raw?)
+    }
+
+    /// A signed-out home response is checked again before the session is dropped.
+    fn confirm_signed_out(&self, first: Value) -> Result<Value> {
+        let mut probe = SessionProbe::default();
+        probe.observe(logged_in(&first));
+        eprintln!("ytm: home returned logged_in=0; checking again before signing out");
+        sleep(SESSION_CONFIRM_DELAY);
+        let retry = match self.browse(&json!({ "browseId": "FEmusic_home" })).and_then(|raw| parse_json(&raw)) {
+            Ok(response) => response,
+            Err(err) => {
+                eprintln!("ytm: home retry failed: {err}; keeping session");
+                return Err(Error::Action("could not confirm session state".into()));
+            }
+        };
+        let state = logged_in(&retry);
+        if state == Some(true) {
+            eprintln!("ytm: home retry returned logged_in=1; session is still signed in");
+            return Ok(retry);
+        }
+        if !probe.observe(state) {
+            eprintln!("ytm: home retry returned {}; keeping session", describe_logged_in(state));
+            return Err(Error::Action("could not confirm session state".into()));
+        }
+        eprintln!("ytm: home retry also returned logged_in=0; checking account menu");
+        match self.account_logged_in() {
+            Some(false) => {
+                eprintln!("ytm: account menu returned logged_in=0; session expired");
+                Err(Error::SessionExpired)
+            }
+            Some(true) => {
+                eprintln!("ytm: account menu returned logged_in=1; keeping session");
+                Err(Error::Action("session state was inconsistent".into()))
+            }
+            None => {
+                eprintln!("ytm: account menu returned no logged_in value; keeping session");
+                Err(Error::Action("could not confirm session state".into()))
+            }
+        }
+    }
+
+    fn account_logged_in(&self) -> Option<bool> {
+        let raw = match self.raw("account/account_menu", &json!({})) {
+            Ok(raw) => raw,
+            Err(err) => {
+                eprintln!("ytm: account menu check failed: {err}");
+                return None;
+            }
+        };
+        match parse_json(&raw) {
+            Ok(response) => logged_in(&response),
+            Err(err) => {
+                eprintln!("ytm: account menu response could not be parsed: {err}");
+                None
+            }
+        }
     }
 
     fn playlist_tracks(&self, id: &str, on_page: &mut dyn FnMut(&[Track])) -> Result<()> {
@@ -415,6 +478,31 @@ fn emit_tracks(items: &[Track], seen: &mut usize, on_page: &mut dyn FnMut(&[Trac
     let take = (TRACK_LIMIT - *seen).min(items.len());
     *seen += take;
     on_page(&items[..take]);
+}
+
+fn describe_logged_in(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => "logged_in=1",
+        Some(false) => "logged_in=0",
+        None => "no logged_in value",
+    }
+}
+
+/// Two consecutive signed-out probes confirm expiry; a signed-in or missing probe clears suspicion.
+#[derive(Debug, Default)]
+struct SessionProbe {
+    signed_out_probes: u8,
+}
+
+impl SessionProbe {
+    fn observe(&mut self, state: Option<bool>) -> bool {
+        if state == Some(false) {
+            self.signed_out_probes = self.signed_out_probes.saturating_add(1);
+        } else {
+            self.signed_out_probes = 0;
+        }
+        self.signed_out_probes >= 2
+    }
 }
 
 /// What YouTube's feedback tracking says about the request's session.
@@ -990,6 +1078,29 @@ mod tests {
         assert_eq!(logged_in(&response("1")), Some(true));
         assert_eq!(logged_in(&response("0")), Some(false));
         assert_eq!(logged_in(&json!({})), None);
+    }
+
+    #[test]
+    fn one_signed_out_probe_does_not_expire_the_session() {
+        let mut probe = SessionProbe::default();
+        assert!(!probe.observe(Some(false)));
+    }
+
+    #[test]
+    fn two_signed_out_probes_confirm_expiry() {
+        let mut probe = SessionProbe::default();
+        assert!(!probe.observe(Some(false)));
+        assert!(probe.observe(Some(false)));
+    }
+
+    #[test]
+    fn a_signed_in_or_missing_probe_clears_suspicion() {
+        let mut probe = SessionProbe::default();
+        assert!(!probe.observe(Some(false)));
+        assert!(!probe.observe(Some(true)));
+        assert!(!probe.observe(Some(false)));
+        assert!(!probe.observe(None));
+        assert!(!probe.observe(Some(false)));
     }
 
     fn fixture() -> Value {

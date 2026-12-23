@@ -6,7 +6,7 @@ use tokio::runtime::Runtime;
 
 use crate::Result;
 use crate::artwork::Artwork;
-use crate::auth::Auth;
+use crate::auth::{Auth, SessionCookies};
 use crate::catalog::Catalog;
 use crate::discover::Discover;
 use crate::downloads::Downloads;
@@ -62,16 +62,17 @@ impl Client {
     pub fn open() -> Result<Self> {
         let paths = Paths::resolve()?;
         let runtime = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?);
+        let rt = runtime.handle().clone();
+        let session_cookies = Arc::new(SessionCookies::new(rt.clone(), &paths));
         let rustypipe = {
             let _guard = runtime.enter();
             // ytm makes its own player requests and needs no PO tokens.
-            RustyPipe::builder()
-                .storage_dir(paths.data())
-                .no_botguard()
-                .timeout(READ_TIMEOUT)
-                .build_with_client(reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT))?
+            RustyPipe::builder().storage_dir(paths.data()).no_botguard().timeout(READ_TIMEOUT).build_with_client(
+                reqwest::Client::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .cookie_provider(Arc::clone(&session_cookies)),
+            )?
         };
-        let rt = runtime.handle().clone();
         let http = http_client();
         let updates = Updates::with_http(http.clone());
         let library = Arc::new(Library::open(&paths.library_db())?);
@@ -102,7 +103,7 @@ impl Client {
             library_edit: LibraryEdit::new(rt.clone(), rustypipe.clone()),
             library,
             artwork: Artwork::new(rt.clone(), http, paths.thumbnails(), paths.downloads_covers()),
-            auth: Auth::new(rt, rustypipe, paths.clone()),
+            auth: Auth::new(rt, rustypipe, paths.clone(), session_cookies.as_ref().clone()),
             paths,
             updates,
             _runtime: runtime,

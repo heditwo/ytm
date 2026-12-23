@@ -81,6 +81,9 @@ impl Home {
 
 impl State {
     pub(crate) fn ensure_home(&mut self) {
+        if self.account.session_expired {
+            return;
+        }
         let Some(client) = self.client() else { return };
         let Some(generation) = self.home.begin_refresh(Instant::now()) else { return };
         let handle = self.handle.clone();
@@ -91,8 +94,9 @@ impl State {
             handle.update(move |s, _| {
                 if expired {
                     s.home.loading = false;
-                    s.account.signed_in = false;
-                    s.error = Some("Session expired. Sign in again.".into());
+                    if s.account.mark_session_expired() {
+                        s.error = Some("Session expired. Sign in again.".into());
+                    }
                     return;
                 }
                 let offline = result.as_ref().err().is_some_and(|(_, offline)| *offline);
