@@ -3673,7 +3673,7 @@ dependencies = [
 
 [[package]]
 name = "ytm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "embed-resource",
@@ -3687,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "ytm-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "flate2",
