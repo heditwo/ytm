@@ -22,8 +22,6 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(5 * 60);
 /// googlevideo.com refuses this client with any other user agent.
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const VISIONOS_VERSION: &str = "1.02";
-/// Visitor ID attempts when YouTube refuses ranges past the first MiB.
-const VISITOR_ATTEMPTS: usize = 4;
 /// Range past the first MiB; needs a visitor exempt from PO tokens.
 const PROBE_RANGE: &str = "bytes=1048576-1114111";
 
@@ -34,27 +32,36 @@ pub(super) struct Resolved {
     pub(super) tracking: Option<Tracking>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AuthMode {
+    SignedIn,
+    SignedOut { fresh_visitor: bool },
+}
+
 pub(super) fn resolve(
     rt: &Handle,
     rp: &RustyPipe,
     challenges: &Challenges,
     track_id: &str,
-    signed_in: bool,
+    auth: AuthMode,
     quality: AudioQuality,
 ) -> Result<Resolved> {
     let player = challenges.player()?;
     let body = player_body(track_id, player.sts);
-    let (response, url, user_agent, tracking) = if signed_in {
-        let query = rp.query().authenticated();
-        let raw = rt.block_on(query.raw(ClientType::DesktopMusic, "player", &body))?;
-        let response = parse_response(track_id, &raw)?;
-        let url = playable_url(&player, challenges, track_id, &response, quality)?;
-        let user_agent = query.user_agent(ClientType::DesktopMusic).into_owned();
-        let tracking = Tracking::from_player_response(&response);
-        (response, url, user_agent, tracking)
-    } else {
-        let (response, url) = signed_out(rt, rp, challenges, &player, track_id, &body, quality)?;
-        (response, url, VISIONOS_UA.to_owned(), None)
+    let (response, url, user_agent, tracking) = match auth {
+        AuthMode::SignedIn => {
+            let query = rp.query().authenticated();
+            let raw = rt.block_on(query.raw(ClientType::DesktopMusic, "player", &body))?;
+            let response = parse_response(track_id, &raw)?;
+            let url = playable_url(&player, challenges, track_id, &response, quality)?;
+            let user_agent = query.user_agent(ClientType::DesktopMusic).into_owned();
+            let tracking = Tracking::from_player_response(&response);
+            (response, url, user_agent, tracking)
+        }
+        AuthMode::SignedOut { fresh_visitor } => {
+            let (response, url) = signed_out(rt, rp, challenges, &player, track_id, &body, quality, fresh_visitor)?;
+            (response, url, VISIONOS_UA.to_owned(), None)
+        }
     };
 
     let lifetime = response["streamingData"]["expiresInSeconds"]
@@ -130,8 +137,8 @@ fn playable_url(
     Ok(answer(url, n.first(), signature.as_ref().zip(sig.first())))
 }
 
-/// Unauthenticated `visionos` client, which needs no PO token for most visitor IDs; retries with
-/// fresh IDs because some are in an experiment that refuses ranges past the first MiB.
+/// Unauthenticated `visionos` client, which needs no PO token for most visitor IDs.
+#[allow(clippy::too_many_arguments)]
 fn signed_out(
     rt: &Handle,
     rp: &RustyPipe,
@@ -140,20 +147,12 @@ fn signed_out(
     track_id: &str,
     body: &Value,
     quality: AudioQuality,
+    fresh_visitor: bool,
 ) -> Result<(Value, Url)> {
-    let mut visitor = rt.block_on(rp.query().get_visitor_data(false))?;
-    for attempt in 0..VISITOR_ATTEMPTS {
-        let response = rt.block_on(fetch_visionos(track_id, &visitor, body))?;
-        let url = playable_url(player, challenges, track_id, &response, quality)?;
-        if rt.block_on(stream_plays(&url)) {
-            return Ok((response, url));
-        }
-        if attempt + 1 == VISITOR_ATTEMPTS {
-            return Err(no_stream(track_id, "stream refuses ranges past the first MiB"));
-        }
-        visitor = rt.block_on(rp.query().get_visitor_data(true))?;
-    }
-    unreachable!("the loop returns on its last attempt")
+    let visitor = rt.block_on(rp.query().get_visitor_data(fresh_visitor))?;
+    let response = rt.block_on(fetch_visionos(track_id, &visitor, body))?;
+    let url = playable_url(player, challenges, track_id, &response, quality)?;
+    Ok((response, url))
 }
 
 async fn fetch_visionos(track_id: &str, visitor: &str, body: &Value) -> Result<Value> {
@@ -189,13 +188,44 @@ async fn fetch_visionos(track_id: &str, visitor: &str, body: &Value) -> Result<V
     parse_response(track_id, &raw)
 }
 
-async fn stream_plays(url: &Url) -> bool {
-    HTTP.get(url.as_str())
-        .header(header::USER_AGENT, VISIONOS_UA)
-        .header(header::RANGE, PROBE_RANGE)
-        .send()
-        .await
-        .is_ok_and(|response| response.status() == reqwest::StatusCode::PARTIAL_CONTENT)
+fn probe_range(url: &Url) -> String {
+    url.query_pairs()
+        .find(|(key, _)| key == "clen")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .filter(|total| *total > 1)
+        .map(|total| format!("bytes={}-{}", total - 1, total - 1))
+        .unwrap_or_else(|| PROBE_RANGE.to_owned())
+}
+
+/// Checks that a stream URL serves a range at its end. Used off the playback critical path.
+pub(super) async fn probe_stream(http: &reqwest::Client, url: &str, user_agent: Option<&str>) -> bool {
+    let range = match Url::parse(url) {
+        Ok(parsed) => probe_range(&parsed),
+        Err(_) => PROBE_RANGE.to_owned(),
+    };
+    let response = send_probe(http, url, user_agent, &range).await;
+    match response {
+        Ok(response) if response.status() == reqwest::StatusCode::PARTIAL_CONTENT => true,
+        Ok(response) if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
+            send_probe(http, url, user_agent, PROBE_RANGE)
+                .await
+                .is_ok_and(|response| response.status() == reqwest::StatusCode::PARTIAL_CONTENT)
+        }
+        _ => false,
+    }
+}
+
+async fn send_probe(
+    http: &reqwest::Client,
+    url: &str,
+    user_agent: Option<&str>,
+    range: &str,
+) -> reqwest::Result<reqwest::Response> {
+    let mut request = http.get(url).header(header::RANGE, range);
+    if let Some(user_agent) = user_agent {
+        request = request.header(header::USER_AGENT, user_agent);
+    }
+    request.send().await
 }
 
 fn no_stream(track_id: &str, reason: &str) -> Error {
@@ -269,6 +299,14 @@ fn answer(url: Url, n: Option<&String>, signature: Option<(&SignatureChallenge, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probes_the_last_byte_when_the_total_size_is_known() {
+        let sized = Url::parse("https://r1.googlevideo.com/videoplayback?clen=4946180&mime=audio%2Fwebm").unwrap();
+        assert_eq!(probe_range(&sized), "bytes=4946179-4946179");
+        let no_size = Url::parse("https://r1.googlevideo.com/videoplayback?mime=audio%2Fwebm").unwrap();
+        assert_eq!(probe_range(&no_size), PROBE_RANGE);
+    }
 
     #[test]
     fn picks_the_best_audio_format() {
@@ -347,8 +385,16 @@ mod tests {
         std::fs::create_dir_all(&storage).unwrap();
         let rp = RustyPipe::builder().storage_dir(&storage).no_botguard().build().unwrap();
         let challenges = Challenges::new(rt.handle().clone(), crate::client::http_client(), cache);
-        let stream =
-            resolve(&rt.handle().clone(), &rp, &challenges, "fa5IWHDbftI", false, AudioQuality::Auto).unwrap().stream;
+        let stream = resolve(
+            &rt.handle().clone(),
+            &rp,
+            &challenges,
+            "fa5IWHDbftI",
+            AuthMode::SignedOut { fresh_visitor: false },
+            AudioQuality::Auto,
+        )
+        .unwrap()
+        .stream;
         assert!(stream.url.contains("itag=251"));
         let status = rt.block_on(async {
             HTTP.get(&stream.url)

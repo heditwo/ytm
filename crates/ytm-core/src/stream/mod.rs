@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ::rustypipe::client::{ClientType, RustyPipe};
+use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 use tokio::runtime::Handle;
 
 use crate::Result;
@@ -33,6 +34,27 @@ const TRACKING_ENTRIES: usize = 128;
 const ACTIVE_PLAYS: usize = 64;
 /// Drops unfinished play reports older than this.
 const ACTIVE_PLAY_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+const SIGNED_OUT_TRACKS: usize = 128;
+const REFRESH_LOOP_WINDOW: Duration = Duration::from_secs(30);
+
+/// HTTP client for audio byte ranges: no transparent decompression, so ranges stay byte-exact.
+pub(crate) fn audio_http_client() -> reqwest::Client {
+    audio_http_client_with(Duration::from_secs(5), Duration::from_secs(20))
+}
+
+pub(crate) fn audio_http_client_with(connect: Duration, read: Duration) -> reqwest::Client {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .read_timeout(read)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .default_headers(headers)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
 
 #[derive(Debug, Clone)]
 pub struct Stream {
@@ -94,6 +116,10 @@ pub struct Streams {
     sources: Arc<SourceRegistry>,
     proxy: Proxy,
     audio_quality: AtomicU8,
+    /// Tracks whose signed-in stream refused ranges past the first MiB.
+    signed_out_tracks: Mutex<LruMap<String, ()>>,
+    /// Last stale-URL refresh per track, to notice repeat failures.
+    recent_refreshes: Mutex<LruMap<String, Instant>>,
 }
 
 impl Streams {
@@ -110,9 +136,10 @@ impl Streams {
         downloads_dir: PathBuf,
     ) -> Self {
         let challenges = Challenges::new(rt.clone(), http.clone(), challenge_cache);
-        let disk = Arc::new(DiskCache::new(rt.clone(), http.clone(), stream_cache, audio_cache));
-        let server_sources = Arc::new(SourceRegistry::new(rt.clone(), http.clone()));
-        let proxy = Proxy::new(http.clone(), Arc::clone(&server_sources), Arc::clone(&disk));
+        let audio_http = audio_http_client();
+        let disk = Arc::new(DiskCache::new(rt.clone(), audio_http.clone(), stream_cache, audio_cache));
+        let server_sources = Arc::new(SourceRegistry::new(rt.clone(), audio_http.clone()));
+        let proxy = Proxy::new(audio_http, Arc::clone(&server_sources), Arc::clone(&disk));
         Self {
             rt,
             rp,
@@ -128,6 +155,8 @@ impl Streams {
             sources: server_sources,
             proxy,
             audio_quality: AtomicU8::new(AudioQuality::Auto as u8),
+            signed_out_tracks: Mutex::new(LruMap::new(SIGNED_OUT_TRACKS)),
+            recent_refreshes: Mutex::new(LruMap::new(SIGNED_OUT_TRACKS)),
         }
     }
 
@@ -192,9 +221,18 @@ impl Streams {
             self.remember(track_id, &stream);
             return Ok((self.proxied(track_id, &stream)?, StreamSource::DiskUrl));
         }
+        let stream = self.resolve_network(track_id)?;
+        Ok((self.proxied(track_id, &stream)?, StreamSource::Network))
+    }
+
+    fn resolve_network(&self, track_id: &str) -> Result<Stream> {
+        self.resolve_network_after(track_id, None)
+    }
+
+    fn resolve_network_after(&self, track_id: &str, cause: Option<source::RefreshReason>) -> Result<Stream> {
         let signed_in = self.session_cookies.is_file();
-        let resolved =
-            innertube::resolve(&self.rt, &self.rp, &self.challenges, track_id, signed_in, self.audio_quality());
+        let auth = self.auth_mode(track_id, signed_in, cause);
+        let resolved = innertube::resolve(&self.rt, &self.rp, &self.challenges, track_id, auth, self.audio_quality());
         let stream = match resolved {
             Ok(resolved) => {
                 if let Some(tracking) = resolved.tracking {
@@ -215,7 +253,51 @@ impl Streams {
         if let Err(err) = self.disk.save_url(track_id, &stream) {
             eprintln!("ytm: persist stream url for {track_id}: {err}");
         }
-        Ok((self.proxied(track_id, &stream)?, StreamSource::Network))
+        Ok(stream)
+    }
+
+    fn auth_mode(&self, track_id: &str, signed_in: bool, cause: Option<source::RefreshReason>) -> innertube::AuthMode {
+        if !signed_in {
+            return innertube::AuthMode::SignedOut { fresh_visitor: cause.is_some() };
+        }
+        let key = track_id.to_owned();
+        let known_signed_out = self.signed_out_tracks.lock().unwrap().get(&key).is_some();
+        let fallback = match cause {
+            Some(source::RefreshReason::ProbeFailed) => true,
+            Some(source::RefreshReason::Stale) => {
+                let now = Instant::now();
+                let mut recent = self.recent_refreshes.lock().unwrap();
+                recent.retain(|_, at| now.saturating_duration_since(*at) < REFRESH_LOOP_WINDOW);
+                let repeat = recent.get(&key).is_some();
+                let _ = recent.insert(key.clone(), now);
+                repeat
+            }
+            None => false,
+        };
+        if known_signed_out || fallback {
+            let _ = self.signed_out_tracks.lock().unwrap().insert(key, ());
+            innertube::AuthMode::SignedOut { fresh_visitor: cause.is_some() || known_signed_out }
+        } else {
+            innertube::AuthMode::SignedIn
+        }
+    }
+
+    /// Drops a stale cached URL (memory and disk) and resolves a fresh one from the network.
+    fn refresh_stream(&self, track_id: &str, reason: source::RefreshReason) -> Result<Stream> {
+        self.cache.lock().unwrap().remove(&track_id.to_owned());
+        if let Err(err) = self.disk.remove_url(track_id) {
+            eprintln!("ytm: remove stale stream url for {track_id}: {err}");
+        }
+        self.resolve_network_after(track_id, Some(reason))
+    }
+
+    /// Lets the proxy re-resolve stale stream URLs while keeping the client connection open.
+    pub(crate) fn install_refresher(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.sources.set_refresher(Arc::new(move |track_id, reason| {
+            let streams = weak.upgrade().ok_or_else(|| "stream service dropped".to_owned())?;
+            streams.refresh_stream(track_id, reason).map_err(|err| err.to_string())
+        }));
     }
 
     /// Loopback URL for mpv, and starts the head preload.
@@ -344,6 +426,8 @@ impl Streams {
         self.cache.lock().unwrap().clear();
         self.tracking.lock().unwrap().clear();
         self.active_plays.lock().unwrap().clear();
+        self.signed_out_tracks.lock().unwrap().clear();
+        self.recent_refreshes.lock().unwrap().clear();
         self.sources.clear();
         if let Err(err) = self.disk.clear_urls() {
             eprintln!("ytm: clear persisted stream urls: {err}");

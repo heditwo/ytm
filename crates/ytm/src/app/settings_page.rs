@@ -164,13 +164,27 @@ impl State {
     pub(crate) fn open_data_folder(&mut self) {
         let Some(client) = self.client() else { return };
         let path = client.data_dir().to_path_buf();
-        if let Err(err) = open_folder(&path) {
+        if let Err(err) = open_path(&path) {
             self.error = Some(format!("Couldn't open data folder: {err}"));
+        }
+    }
+
+    pub(crate) fn open_log(&mut self) {
+        let Some(path) = crate::log::path() else {
+            self.error = Some("Couldn't find the log file location.".into());
+            return;
+        };
+        if !path.is_file() {
+            self.error = Some(format!("Log file not found: {}", path.display()));
+            return;
+        }
+        if let Err(err) = open_path(&path) {
+            self.error = Some(format!("Couldn't open log file: {err}"));
         }
     }
 }
 
-fn open_folder(path: &Path) -> std::io::Result<()> {
+fn open_path(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     let mut command = {
         let mut command = Command::new("xdg-open");

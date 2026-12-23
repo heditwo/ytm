@@ -6,7 +6,7 @@ use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,6 +28,8 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_RECOVERIES: usize = 8;
+const RECOVERY_BACKOFF: Duration = Duration::from_millis(100);
 const TOKEN_LENGTH: usize = 32;
 const TOKEN_ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -232,7 +234,9 @@ fn read_request_head(socket: &mut TcpStream) -> std::result::Result<Option<Reque
 fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Result<()> {
     socket.set_nodelay(true).ok();
     socket.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-    socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    // No write timeout: a paused player stops reading until its demuxer cache drains, and a
+    // timed-out write would truncate an otherwise valid response. A closed client fails the write.
+    socket.set_write_timeout(None)?;
     let request = match read_request_head(&mut socket) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(()),
@@ -257,7 +261,42 @@ fn handle_connection(mut socket: TcpStream, state: Arc<ProxyState>) -> Result<()
     if segments.next().is_some() || token != state.token || track_id.is_empty() {
         return send_error(&mut socket, "404 Not Found", None);
     }
-    state.handle().block_on(serve_connection(&state, &method, track_id, range_header.as_deref(), &mut socket));
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    let watch_done = Arc::clone(&done);
+    let watch_socket = socket.try_clone()?;
+    let _ = thread::Builder::new().name("ytm-proxy-watch".into()).spawn(move || {
+        let _ = watch_socket.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut byte = [0u8; 1];
+        loop {
+            if watch_done.load(Ordering::Relaxed) {
+                return;
+            }
+            match watch_socket.peek(&mut byte) {
+                Ok(0) => {
+                    let _ = cancel_tx.send(());
+                    return;
+                }
+                Ok(_) => thread::sleep(Duration::from_millis(10)),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => {
+                    let _ = cancel_tx.send(());
+                    return;
+                }
+            }
+        }
+    });
+    state.handle().block_on(async {
+        tokio::select! {
+            _ = serve_connection(&state, &method, track_id, range_header.as_deref(), &mut socket) => {}
+            _ = cancel_rx => {}
+        }
+    });
+    done.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -303,6 +342,14 @@ async fn serve_connection(
     }
     let writer = if start == 0 { state.disk.begin_write(&source.id, source.ext, source.gain_db, total) } else { None };
     let mut sink = ResponseSink { socket, headers: &headers, headers_sent: false, writer };
+    if source.head().is_some_and(|head| !head.finished())
+        && let Err(err) = sink.send_headers()
+    {
+        if !is_client_gone(&err) {
+            eprintln!("ytm: proxy headers {track_id}: {err}");
+        }
+        return;
+    }
     match stream_track(state, &source, start, end, &mut sink).await {
         Ok(()) => sink.finish_ok(),
         Err(err) => {
@@ -322,11 +369,17 @@ struct ResponseSink<'a> {
 }
 
 impl ResponseSink<'_> {
-    fn deliver(&mut self, offset: u64, data: &[u8]) -> Result<()> {
-        if !self.headers_sent {
-            self.socket.write_all(self.headers.as_bytes())?;
-            self.headers_sent = true;
+    fn send_headers(&mut self) -> Result<()> {
+        if self.headers_sent {
+            return Ok(());
         }
+        self.socket.write_all(self.headers.as_bytes())?;
+        self.headers_sent = true;
+        Ok(())
+    }
+
+    fn deliver(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        self.send_headers()?;
         self.socket.write_all(data)?;
         if let Some(active) = self.writer.as_mut()
             && let Err(err) = active.write(offset, data)
@@ -338,9 +391,7 @@ impl ResponseSink<'_> {
     }
 
     fn finish_ok(&mut self) {
-        if !self.headers_sent {
-            let _ = self.socket.write_all(self.headers.as_bytes());
-        }
+        let _ = self.send_headers();
     }
 
     fn fail(&mut self) {
@@ -366,6 +417,7 @@ async fn stream_track(
             let (chunk, finished) = head.read_from(pos, max);
             if !chunk.is_empty() {
                 sink.deliver(pos, &chunk)?;
+                state.sources.validate_once(source);
                 pos += chunk.len() as u64;
                 continue;
             }
@@ -390,62 +442,92 @@ async fn stream_upstream(
 ) -> Result<()> {
     let mut chunk_size = FIRST_CHUNK;
     let mut pending: Option<(Lookahead, u64)> = None;
+    let mut recoveries = 0usize;
 
     while pos <= end {
         if let Some((mut look, used_size)) = pending.take() {
-            let bytes = look.take().await?;
-            if bytes.is_empty() {
-                return Err(invalid_data("upstream returned no data"));
+            match look.take().await {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let limit = bytes.len().min((end - pos + 1) as usize);
+                    let mut offset = 0;
+                    while offset < limit {
+                        let take = (limit - offset).min(BODY_SLICE);
+                        sink.deliver(pos, &bytes[offset..offset + take])?;
+                        state.sources.validate_once(source);
+                        pos += take as u64;
+                        offset += take;
+                    }
+                    if pos <= end {
+                        spawn_next(state, source, pos, used_size, end, &mut pending);
+                    }
+                    continue;
+                }
+                Ok(_) => {
+                    eprintln!("ytm: empty prefetched range for {}; retrying from byte {pos}", source.id);
+                }
+                Err(err) => {
+                    if is_client_gone(&err) {
+                        return Err(err);
+                    }
+                    eprintln!(
+                        "ytm: prefetch for {} failed at byte {pos} ({err}); retrying on the main stream",
+                        source.id
+                    );
+                }
             }
-            spawn_next(state, source, pos + bytes.len() as u64, used_size, end, &mut pending);
-            let limit = bytes.len().min((end - pos + 1) as usize);
-            let mut offset = 0;
-            while offset < limit {
-                let take = (limit - offset).min(BODY_SLICE);
-                sink.deliver(pos, &bytes[offset..offset + take])?;
-                pos += take as u64;
-                offset += take;
-            }
-            continue;
         }
 
-        let chunk_end = (pos + chunk_size - 1).min(end);
-        let opened = source::open_chunk(&state.http, source, pos, chunk_end).await?;
-        if opened.start != pos {
-            return Err(invalid_data("upstream range started at another offset"));
-        }
-        let next_start = opened.end + 1;
+        let chunk_end = pos.saturating_add(chunk_size - 1).min(end);
+        let opened = source::open_chunk_resilient(&state.http, source, pos, chunk_end).await?;
+        let next_start = opened.end.saturating_add(1);
         if next_start <= end {
             let next_size = (chunk_size * 2).min(MAX_CHUNK);
-            let next_end = (next_start + next_size - 1).min(end);
+            let next_end = next_start.saturating_add(next_size - 1).min(end);
             let look = Lookahead::spawn(state.handle(), &state.http, source, next_start, next_end);
             pending = Some((look, next_size));
         }
-        let expected = opened.end - opened.start + 1;
+        let chunk_last = opened.end.min(end);
+        let expected = chunk_last - pos + 1;
         let mut received = 0u64;
         let mut response = opened.response;
+        let mut body_error = None;
         while received < expected {
-            let Some(bytes) = response.chunk().await? else { break };
-            if bytes.is_empty() {
-                continue;
+            match response.chunk().await {
+                Ok(Some(bytes)) => {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let allowed = (expected - received) as usize;
+                    let take = bytes.len().min(allowed);
+                    sink.deliver(pos, &bytes[..take])?;
+                    state.sources.validate_once(source);
+                    pos += take as u64;
+                    received += take as u64;
+                    if take < bytes.len() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    body_error = Some(Error::from(err));
+                    break;
+                }
             }
-            let allowed = expected.saturating_sub(received).min(end.saturating_sub(pos).saturating_add(1)) as usize;
-            if allowed == 0 {
-                break;
-            }
-            let take = bytes.len().min(allowed);
-            sink.deliver(pos, &bytes[..take])?;
-            pos += take as u64;
-            received += take as u64;
-            if take < bytes.len() {
-                break;
-            }
-        }
-        if received == 0 {
-            return Err(invalid_data("upstream returned no data"));
         }
         if received < expected {
             pending = None;
+            recoveries += 1;
+            if let Some(err) = body_error {
+                eprintln!("ytm: upstream body for {} ended at byte {pos}: {err}", source.id);
+            }
+            if recoveries > STREAM_RECOVERIES {
+                return Err(Error::NoStream(format!(
+                    "upstream for {} ended early at byte {pos} of range ending {end}",
+                    source.id
+                )));
+            }
+            tokio::time::sleep(RECOVERY_BACKOFF).await;
+            continue;
         }
         chunk_size = (chunk_size * 2).min(MAX_CHUNK);
     }
@@ -464,7 +546,7 @@ fn spawn_next(
         return;
     }
     let next_size = (used_size * 2).min(MAX_CHUNK);
-    let next_end = (next_start + next_size - 1).min(end);
+    let next_end = next_start.saturating_add(next_size - 1).min(end);
     let look = Lookahead::spawn(state.handle(), &state.http, source, next_start, next_end);
     *pending = Some((look, next_size));
 }
@@ -477,13 +559,7 @@ impl Lookahead {
     fn spawn(rt: &Handle, http: &reqwest::Client, source: &Arc<TrackSource>, start: u64, end: u64) -> Self {
         let http = http.clone();
         let source = Arc::clone(source);
-        let handle = rt.spawn(async move {
-            let opened = source::open_chunk(&http, &source, start, end).await?;
-            if opened.start != start {
-                return Err(invalid_data("upstream range started at another offset"));
-            }
-            read_opened(opened, end - start + 1).await
-        });
+        let handle = rt.spawn(async move { read_range_resilient(&http, &source, start, end).await });
         Self { handle: Some(handle) }
     }
 
@@ -509,15 +585,48 @@ impl Drop for Lookahead {
     }
 }
 
-async fn read_opened(mut opened: source::OpenedChunk, max_len: u64) -> Result<Vec<u8>> {
-    let expected = (opened.end - opened.start + 1).min(max_len);
-    let mut bytes = Vec::with_capacity(expected as usize);
-    while (bytes.len() as u64) < expected {
-        let Some(chunk) = opened.response.chunk().await? else { break };
-        let take = chunk.len().min((expected - bytes.len() as u64) as usize);
-        bytes.extend_from_slice(&chunk[..take]);
-        if take < chunk.len() {
-            break;
+async fn read_range_resilient(
+    http: &reqwest::Client,
+    source: &Arc<TrackSource>,
+    start: u64,
+    end: u64,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut pos = start;
+    let mut recoveries = 0usize;
+    while pos <= end {
+        let opened = source::open_chunk_resilient(http, source, pos, end).await?;
+        let chunk_last = opened.end.min(end);
+        let expected = chunk_last - pos + 1;
+        let mut received = 0u64;
+        let mut response = opened.response;
+        while received < expected {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    let take = chunk.len().min((expected - received) as usize);
+                    bytes.extend_from_slice(&chunk[..take]);
+                    received += take as u64;
+                    pos += take as u64;
+                    if take < chunk.len() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    eprintln!("ytm: prefetch body for {} ended at byte {pos}: {err}", source.id);
+                    break;
+                }
+            }
+        }
+        if received < expected {
+            recoveries += 1;
+            if recoveries > STREAM_RECOVERIES {
+                return Err(Error::NoStream(format!("prefetch for {} ended early at byte {pos}", source.id)));
+            }
+            tokio::time::sleep(RECOVERY_BACKOFF).await;
         }
     }
     Ok(bytes)
@@ -770,8 +879,12 @@ mod tests {
                 range = Some(value.trim().to_owned());
             }
         }
+        write_full_range(&mut socket, &data, range.as_deref());
+    }
+
+    fn write_full_range(socket: &mut TcpStream, data: &[u8], range: Option<&str>) {
         let total = data.len() as u64;
-        let (start, end) = match range.as_deref().and_then(parse_range_header) {
+        let (start, end) = match range.and_then(parse_range_header) {
             Some(spec) => resolve_range(spec, total).unwrap_or((0, total - 1)),
             None => (0, total - 1),
         };
@@ -786,6 +899,48 @@ mod tests {
         let _ = socket.flush();
     }
 
+    fn write_403(socket: &mut TcpStream) {
+        let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = socket.flush();
+    }
+
+    fn fake_upstream_custom(
+        data: Arc<Vec<u8>>,
+        handler: impl Fn(&mut TcpStream, Option<&str>, &Arc<Vec<u8>>) + Send + Sync + 'static,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let data = Arc::clone(&data);
+                let handler = Arc::clone(&handler);
+                thread::spawn(move || {
+                    let mut socket = socket;
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut range = None;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("range")
+                        {
+                            range = Some(value.trim().to_owned());
+                        }
+                    }
+                    handler(&mut socket, range.as_deref(), &data);
+                });
+            }
+        });
+        format!("http://{addr}/videoplayback")
+    }
+
     struct TestServer {
         _dir: std::path::PathBuf,
         disk: Arc<DiskCache>,
@@ -796,14 +951,27 @@ mod tests {
 
     impl TestServer {
         fn new(name: &str) -> Self {
+            Self::with_http(name, reqwest::Client::new())
+        }
+
+        fn with_http(name: &str, http: reqwest::Client) -> Self {
             let dir = temp_dir(name);
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-            let http = reqwest::Client::new();
             let disk =
                 Arc::new(DiskCache::new(runtime.handle().clone(), http.clone(), dir.join("urls"), dir.join("audio")));
             let sources = Arc::new(SourceRegistry::new(runtime.handle().clone(), http.clone()));
             let proxy = Proxy::new(http, Arc::clone(&sources), Arc::clone(&disk));
             Self { _dir: dir, disk, sources, proxy, _runtime: runtime }
+        }
+
+        fn set_refresher(
+            &self,
+            refresher: impl Fn(&str, source::RefreshReason) -> std::result::Result<crate::Stream, String>
+            + Send
+            + Sync
+            + 'static,
+        ) {
+            self.sources.set_refresher(Arc::new(refresher));
         }
 
         fn register(&self, upstream: &str, track_id: &str, clen: Option<u64>) -> String {
@@ -817,6 +985,14 @@ mod tests {
             };
             self.sources.ensure(track_id, &stream);
             self.proxy.url_for(track_id).unwrap()
+        }
+
+        fn wait_for_head(&self, track_id: &str) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.sources.get(track_id).unwrap().head().unwrap().finished() {
+                assert!(Instant::now() < deadline, "head preload did not finish");
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -1034,5 +1210,280 @@ mod tests {
         let (status, _, _) = raw_get(&url, None);
         assert_eq!(status, 503);
         drop(idle);
+    }
+
+    fn write_truncated_body(socket: &mut TcpStream, data: &[u8], range: Option<&str>, sent: usize, stall: bool) {
+        let total = data.len() as u64;
+        let (start, end) = match range.and_then(parse_range_header) {
+            Some(spec) => resolve_range(spec, total).unwrap_or((0, total - 1)),
+            None => (0, total - 1),
+        };
+        let body = &data[start as usize..=end as usize];
+        let headers = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            format_content_range(start, end, total),
+            body.len()
+        );
+        let _ = socket.write_all(headers.as_bytes());
+        let _ = socket.write_all(&body[..sent.min(body.len())]);
+        let _ = socket.flush();
+        if stall {
+            thread::sleep(Duration::from_millis(1200));
+        }
+    }
+
+    fn range_start(range: Option<&str>, total: u64) -> u64 {
+        range.and_then(parse_range_header).and_then(|spec| resolve_range(spec, total)).map_or(0, |(start, _)| start)
+    }
+
+    #[test]
+    fn proxy_refreshes_a_stale_url_and_delivers_the_whole_body() {
+        let data = pattern(2_500_000);
+        let stale = fake_upstream_custom(Arc::clone(&data), |socket, range, data| {
+            let start = range_start(range, data.len() as u64);
+            if start == 0 {
+                write_full_range(socket, data, range);
+            } else {
+                write_403(socket);
+            }
+        });
+        let fresh = fake_upstream(Arc::clone(&data));
+        let server = TestServer::new("refresh-stale");
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&refreshes);
+        let len = data.len() as u64;
+        server.set_refresher(move |_track_id, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::Stream {
+                url: format!("{fresh}?mime=audio%2Fwebm&clen={len}"),
+                user_agent: Some("agent".into()),
+                gain_db: -1.5,
+                expires: Instant::now() + Duration::from_secs(60),
+            })
+        });
+        let url = server.register(&stale, "track-stale", Some(len));
+        server.wait_for_head("track-stale");
+        let (status, headers, body) = raw_get(&url, Some("bytes=0-"));
+        assert_eq!(status, 206);
+        assert_eq!(headers.get("content-length").and_then(|v| v.parse::<u64>().ok()), Some(len));
+        assert_eq!(body.len() as u64, len);
+        assert_eq!(body, *data);
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn proxy_stops_retrying_when_refresh_keeps_failing() {
+        let data = pattern(1_000_000);
+        let upstream = fake_upstream_custom(Arc::clone(&data), |socket, _, _| write_403(socket));
+        let server = TestServer::new("bounded-retry");
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&refreshes);
+        server.set_refresher(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("no fresh URL".into())
+        });
+        let url = server.register(&upstream, "track-bounded", Some(data.len() as u64));
+        server.wait_for_head("track-bounded");
+        let started = Instant::now();
+        let (status, _, body) = raw_get(&url, Some("bytes=0-"));
+        assert_eq!(status, 502);
+        assert!(body.is_empty());
+        assert_eq!(refreshes.load(Ordering::SeqCst), 4);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn proxy_retries_a_stalled_body_without_truncating_the_response() {
+        let data = pattern(5_000_000);
+        let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&stalled);
+        let upstream = fake_upstream_custom(Arc::clone(&data), move |socket, range, data| {
+            let start = range_start(range, data.len() as u64);
+            if start == HEAD_CAP && !flag.swap(true, Ordering::SeqCst) {
+                write_truncated_body(socket, data, range, 64 * 1024, true);
+            } else {
+                write_full_range(socket, data, range);
+            }
+        });
+        let http = crate::client::http_client_with(Duration::from_secs(1), Duration::from_millis(150));
+        let server = TestServer::with_http("stall-body", http);
+        let url = server.register(&upstream, "track-stall", Some(data.len() as u64));
+        server.wait_for_head("track-stall");
+        let (status, headers, body) = raw_get(&url, Some("bytes=0-"));
+        assert_eq!(status, 206);
+        assert_eq!(headers.get("content-length").and_then(|v| v.parse::<u64>().ok()), Some(data.len() as u64));
+        assert_eq!(body.len(), data.len());
+        assert_eq!(body, *data);
+    }
+
+    fn raw_get_headers(url: &str, range: Option<&str>) -> (u16, Duration) {
+        let without_scheme = url.strip_prefix("http://").unwrap();
+        let (addr, path) = without_scheme.split_once('/').unwrap();
+        let mut socket = TcpStream::connect(addr).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut request = format!("GET /{path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        if let Some(range) = range {
+            request.push_str(&format!("Range: {range}\r\n"));
+        }
+        request.push_str("\r\n");
+        let started = Instant::now();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let mut byte = [0u8; 1];
+        while !response.windows(4).any(|w| w == b"\r\n\r\n") {
+            match socket.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => response.push(byte[0]),
+                Err(err) => panic!("reading proxy headers: {err}"),
+            }
+        }
+        let elapsed = started.elapsed();
+        let head = String::from_utf8_lossy(&response);
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0);
+        (status, elapsed)
+    }
+
+    #[test]
+    fn proxy_sends_headers_immediately_without_a_probe_request() {
+        let data = pattern(2_000_000);
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&requests);
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let wait_gate = Arc::clone(&gate);
+        let upstream = fake_upstream_custom(Arc::clone(&data), move |_socket, _range, _data| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (lock, ready) = &*wait_gate;
+            let open = lock.lock().unwrap();
+            let _ = ready.wait_timeout_while(open, Duration::from_secs(3), |open| !*open);
+        });
+        let server = TestServer::new("latency-header");
+        let url = server.register(&upstream, "track-latency", Some(data.len() as u64));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while requests.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "head preload did not start");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (status, elapsed) = raw_get_headers(&url, Some("bytes=0-"));
+        assert_eq!(status, 206);
+        assert!(elapsed < Duration::from_millis(150), "proxy headers took {elapsed:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "no extra upstream requests before headers");
+        let (lock, ready) = &*gate;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+    }
+
+    #[test]
+    fn audio_client_requests_identity_and_does_not_decompress() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            while reader.read_line(&mut request).unwrap_or(0) > 0 {
+                if request.to_ascii_lowercase().contains("accept-encoding: identity") {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                if request == "\r\n" {
+                    break;
+                }
+                request.clear();
+            }
+            let body = [0x1f, 0x8b, 0x08, 0x00];
+            let headers = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n";
+            socket.write_all(headers.as_bytes()).unwrap();
+            socket.write_all(&body).unwrap();
+            body
+        });
+        let http = crate::stream::audio_http_client_with(Duration::from_secs(1), Duration::from_secs(1));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let body = runtime.block_on(async {
+            let mut response = http
+                .get(format!("http://{addr}/audio"))
+                .header(reqwest::header::RANGE, "bytes=0-3")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.unwrap() {
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes
+        });
+        let expected = server.join().unwrap();
+        assert!(seen.load(Ordering::SeqCst), "audio request must ask for identity encoding");
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn background_probe_refreshes_a_url_that_refuses_its_last_byte() {
+        let data = pattern(1_500_000);
+        let len = data.len() as u64;
+        let stale = fake_upstream_custom(Arc::clone(&data), move |socket, range, data| {
+            if range_start(range, data.len() as u64) == len - 1 {
+                write_403(socket);
+            } else {
+                write_full_range(socket, data, range);
+            }
+        });
+        let fresh = fake_upstream(Arc::clone(&data));
+        let server = TestServer::new("background-probe");
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&refreshes);
+        let fresh_url = format!("{fresh}?mime=audio%2Fwebm&clen={len}");
+        let returned = fresh_url.clone();
+        server.set_refresher(move |_, reason| {
+            assert_eq!(reason, source::RefreshReason::ProbeFailed);
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::Stream {
+                url: returned.clone(),
+                user_agent: Some("agent".into()),
+                gain_db: -1.5,
+                expires: Instant::now() + Duration::from_secs(60),
+            })
+        });
+        let url = server.register(&stale, "track-probe", Some(len));
+        let (status, _, body) = raw_get(&url, Some("bytes=0-"));
+        assert_eq!(status, 206);
+        assert_eq!(body, *data);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while refreshes.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "background probe did not refresh the URL");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        let source = server.sources.get("track-probe").unwrap();
+        assert_eq!(source.url(), fresh_url);
+    }
+
+    #[test]
+    fn proxy_retries_an_early_closed_body_without_truncating_the_response() {
+        let data = pattern(5_000_000);
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let upstream = fake_upstream_custom(Arc::clone(&data), move |socket, range, data| {
+            let start = range_start(range, data.len() as u64);
+            if start == HEAD_CAP && !flag.swap(true, Ordering::SeqCst) {
+                write_truncated_body(socket, data, range, 64 * 1024, false);
+            } else {
+                write_full_range(socket, data, range);
+            }
+        });
+        let server = TestServer::new("early-close");
+        let url = server.register(&upstream, "track-close", Some(data.len() as u64));
+        server.wait_for_head("track-close");
+        let (status, headers, body) = raw_get(&url, Some("bytes=0-"));
+        assert_eq!(status, 206);
+        assert_eq!(headers.get("content-length").and_then(|v| v.parse::<u64>().ok()), Some(data.len() as u64));
+        assert_eq!(body.len(), data.len());
+        assert_eq!(body, *data);
     }
 }

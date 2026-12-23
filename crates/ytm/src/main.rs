@@ -6,6 +6,7 @@ mod app;
 mod cli;
 mod console;
 mod install;
+mod log;
 mod ui;
 
 use rune::{App, AppSpec};
@@ -22,6 +23,7 @@ fn main() {
     if !args.is_empty() {
         console::attach_to_parent();
     }
+    log::init();
     set_identity();
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);

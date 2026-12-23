@@ -10,6 +10,7 @@ use super::{State, spawn};
 
 pub(super) const SEEK_STEP_SECONDS: f64 = 10.0;
 const SLIDER_KEY_STEP_SECONDS: f64 = 5.0;
+const MAX_STREAM_RETRIES: u32 = 2;
 
 /// Seek bar hover state; the knob updates from mpv's thread.
 pub(crate) struct SeekHover {
@@ -91,6 +92,16 @@ pub(crate) struct Playback {
     crossfade_bits: Arc<AtomicU32>,
     /// Started track not yet reported as stopped.
     started: Option<String>,
+    /// Stream retries started for the current track this play.
+    retries: u32,
+    /// A stream retry resolve and load is in flight.
+    retrying: bool,
+    /// Paused state to restore after a retry loads.
+    retry_paused: Option<bool>,
+    /// Request and seconds to seek to after a retry loads.
+    pending_seek: Option<(u64, f64)>,
+    /// Failure reported while a retry load was still in flight.
+    deferred_failure: Option<f64>,
 }
 
 impl Default for Playback {
@@ -122,6 +133,11 @@ impl Default for Playback {
             seeking: Arc::default(),
             crossfade_bits: Arc::default(),
             started: None,
+            retries: 0,
+            retrying: false,
+            retry_paused: None,
+            pending_seek: None,
+            deferred_failure: None,
         }
     }
 }
@@ -145,6 +161,46 @@ impl Playback {
 
     pub(crate) fn is_muted(&self) -> bool {
         self.muted || self.volume <= 0.0
+    }
+
+    pub(crate) fn is_retrying(&self) -> bool {
+        self.retrying
+    }
+
+    fn reset_retry(&mut self) {
+        self.retries = 0;
+        self.retrying = false;
+        self.retry_paused = None;
+        self.pending_seek = None;
+        self.deferred_failure = None;
+    }
+
+    /// Reserves a retry for the current track and returns its request generation.
+    fn begin_retry(&mut self) -> Option<u64> {
+        if self.retries >= MAX_STREAM_RETRIES {
+            return None;
+        }
+        self.retries += 1;
+        Some(self.begin_request())
+    }
+
+    fn accept_retry_started(&mut self, request: u64) -> bool {
+        if !self.is_current(request) {
+            return false;
+        }
+        self.retrying = false;
+        if self.retry_paused == Some(false) {
+            self.retry_paused = None;
+        }
+        true
+    }
+
+    fn accept_retry_failed(&mut self, request: u64) -> bool {
+        if !self.is_current(request) {
+            return false;
+        }
+        self.retrying = false;
+        true
     }
 
     pub(super) fn set_crossfade_seconds(&mut self, seconds: f32) {
@@ -180,6 +236,7 @@ impl Playback {
         self.crossfade_target = None;
         self.crossfade_token.fetch_add(1, Ordering::SeqCst);
         self.seeking.store(false, Ordering::Relaxed);
+        self.reset_retry();
         self.shuffle_original = self.shuffle.then(|| self.queue.clone());
         self.begin_request();
     }
@@ -296,12 +353,23 @@ impl State {
                 handle.update(move |s, _| {
                     s.playback.duration = d;
                     s.playback.buffering = false;
+                    if !s.playback.retrying {
+                        s.apply_pending_seek();
+                    }
                     s.publish_now_playing();
                     s.publish_playback();
                     s.publish_discord();
                 });
             }
             PlayerEvent::Paused(paused) => handle.update(move |s, _| {
+                if let Some(target) = s.playback.retry_paused.take()
+                    && paused != target
+                {
+                    if let Some(player) = s.player() {
+                        player.toggle_pause().ok();
+                    }
+                    return;
+                }
                 s.playback.paused = paused;
                 s.publish_playback();
                 s.publish_discord();
@@ -315,12 +383,33 @@ impl State {
                 }
                 s.advance(true);
             }),
-            PlayerEvent::Failed => handle.update(|s, _| {
-                s.report_current_stopped(false);
-                s.playback.buffering = false;
-                s.playback.crossfade_target = None;
-                s.error = Some("Couldn't play track".into());
-            }),
+            PlayerEvent::EndedEarly { position } => {
+                let event_request = request.load(Ordering::SeqCst);
+                handle.update(move |s, _| {
+                    if !s.playback.is_current(event_request) {
+                        return;
+                    }
+                    if s.playback.retrying {
+                        s.playback.deferred_failure = Some(position);
+                        return;
+                    }
+                    s.retry_or_advance(position);
+                });
+            }
+            PlayerEvent::Failed => {
+                let event_request = request.load(Ordering::SeqCst);
+                handle.update(move |s, _| {
+                    if !s.playback.is_current(event_request) {
+                        return;
+                    }
+                    let position = s.playback.position();
+                    if s.playback.retrying {
+                        s.playback.deferred_failure = Some(position);
+                        return;
+                    }
+                    s.retry_or_advance(position);
+                });
+            }
             PlayerEvent::Switched => {
                 duration = 0.0;
                 shown_second = u32::MAX;
@@ -427,6 +516,7 @@ impl State {
         playback.crossfade_target = None;
         playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
         playback.seeking.store(false, Ordering::Relaxed);
+        playback.reset_retry();
         let request = playback.begin_request();
         let latest = Arc::clone(&playback.request);
         let load_lock = Arc::clone(&playback.load_lock);
@@ -435,7 +525,6 @@ impl State {
         self.publish_discord();
 
         let handle = self.handle.clone();
-        let title = track.title.clone();
         let normalize = self.playback.normalize_volume;
         spawn("ytm-play", move || {
             let streams = client.streams();
@@ -493,12 +582,126 @@ impl State {
                         if offline {
                             s.offline = true;
                         }
-                        s.error = Some(format!("Couldn't play {title}: {err}"));
+                        s.retry_or_advance(0.0);
                         true
                     });
                 }
             }
         });
+    }
+
+    /// Re-resolves the current stream and reloads it at `position`, or advances after two retries.
+    fn retry_or_advance(&mut self, position: f64) {
+        if self.playback.retrying {
+            return;
+        }
+        self.playback.deferred_failure = None;
+        let (Some(client), Some(player)) = (self.client(), self.player().cloned()) else { return };
+        let Some(index) = self.playback.current else { return };
+        let Some(track) = self.playback.queue.get(index).cloned() else { return };
+        let position = if position.is_finite() { position.max(0.0) } else { self.playback.position() };
+        let Some(request) = self.playback.begin_retry() else {
+            self.playback.retrying = false;
+            self.playback.buffering = false;
+            self.playback.retry_paused = None;
+            self.playback.pending_seek = None;
+            self.playback.crossfade_target = None;
+            self.playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
+            let title = track.title;
+            self.advance(false);
+            self.error = Some(format!("Couldn't play {title}"));
+            return;
+        };
+        if self.playback.retry_paused.is_none() {
+            self.playback.retry_paused = Some(self.playback.paused);
+        }
+        self.playback.retrying = true;
+        self.playback.buffering = true;
+        self.playback.pending_seek = (position > 0.0).then_some((request, position));
+        self.playback.crossfade_target = None;
+        self.playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
+        self.playback.set_position(position);
+        self.publish_playback();
+
+        let handle = self.handle.clone();
+        let latest = Arc::clone(&self.playback.request);
+        let load_lock = Arc::clone(&self.playback.load_lock);
+        let normalize = self.playback.normalize_volume;
+        spawn("ytm-retry", move || {
+            let streams = client.streams();
+            streams.clear_memory_cache();
+            let played = streams.resolve_with_source(&track.id).and_then(|(mut stream, source)| {
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
+                }
+                stream.gain_db = normalize_gain(stream.gain_db, normalize);
+                {
+                    let _loading = load_lock.lock().unwrap_or_else(|err| err.into_inner());
+                    if !Playback::current(&latest, request) {
+                        return Ok(source);
+                    }
+                    player.load(&stream)?;
+                }
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
+                }
+                streams.keep(&track.id);
+                if !Playback::current(&latest, request) {
+                    return Ok(source);
+                }
+                Ok(source)
+            });
+            match played {
+                Ok(_) if latest.load(Ordering::SeqCst) == request => {
+                    handle.update_if(move |s, _| {
+                        if !s.playback.accept_retry_started(request) {
+                            return false;
+                        }
+                        if let Some(failed_at) = s.playback.deferred_failure.take() {
+                            s.retry_or_advance(failed_at);
+                            return true;
+                        }
+                        s.apply_pending_seek();
+                        true
+                    });
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    if latest.load(Ordering::SeqCst) != request {
+                        return;
+                    }
+                    handle.update_if(move |s, _| {
+                        if !s.playback.accept_retry_failed(request) {
+                            return false;
+                        }
+                        s.retry_or_advance(position);
+                        true
+                    });
+                }
+            }
+        });
+    }
+
+    fn apply_pending_seek(&mut self) {
+        let Some((request, position)) = self.playback.pending_seek else { return };
+        if !self.playback.is_current(request) {
+            self.playback.pending_seek = None;
+            return;
+        }
+        let Some(player) = self.player().cloned() else { return };
+        let duration = self.playback.duration;
+        let target = if duration > 0.0 { position.clamp(0.0, duration) } else { position.max(0.0) };
+        if player.seek(target).is_ok() {
+            self.playback.pending_seek = None;
+            self.playback.set_position(target);
+            if duration > 0.0 {
+                let fraction = (target / duration).clamp(0.0, 1.0) as f32;
+                self.set_progress(fraction);
+                self.playback.elapsed.set(format_duration(target as u32).as_str());
+            }
+            self.publish_playback();
+            self.publish_discord();
+        }
     }
 
     /// Next track; repeat all wraps, repeat one still skips.
@@ -522,7 +725,11 @@ impl State {
 
     /// Starts crossfade; skipped for repeat one, same track, or same album.
     fn maybe_start_crossfade(&mut self) {
-        if self.playback.crossfade_target.is_some() || self.playback.pending {
+        if self.playback.crossfade_target.is_some()
+            || self.playback.pending
+            || self.playback.retrying
+            || self.playback.pending_seek.is_some()
+        {
             return;
         }
         if self.sleep_blocks_crossfade() {
@@ -595,6 +802,7 @@ impl State {
         playback.progress.snap(0.0);
         playback.elapsed.set("0:00");
         playback.set_position(0.0);
+        playback.reset_retry();
         self.fetch_artwork(track.cover.iter().cloned().collect());
         self.publish_now_playing();
         self.publish_playback();
@@ -638,6 +846,7 @@ impl State {
         playback.crossfade_target = None;
         playback.crossfade_token.fetch_add(1, Ordering::SeqCst);
         playback.seeking.store(false, Ordering::Relaxed);
+        playback.reset_retry();
         self.publish_playback();
         self.publish_discord();
     }
@@ -1106,5 +1315,59 @@ mod tests {
         assert_eq!(restored, Some(0));
         assert_eq!(ids(&queue)[0], "a");
         assert_eq!(ids(&queue)[3], "new");
+    }
+
+    #[test]
+    fn retry_policy_allows_two_attempts_per_play() {
+        let mut playback = Playback { queue: vec![track("a")], current: Some(0), ..Playback::default() };
+        let first = playback.begin_retry().expect("first retry");
+        let second = playback.begin_retry().expect("second retry");
+        assert!(second > first, "each retry bumps the request generation");
+        assert!(playback.begin_retry().is_none(), "third retry is refused");
+        assert_eq!(playback.retries, 2);
+    }
+
+    #[test]
+    fn new_track_resets_retry_attempts_and_state() {
+        let mut playback = Playback { queue: vec![track("a")], current: Some(0), ..Playback::default() };
+        assert!(playback.begin_retry().is_some());
+        assert!(playback.begin_retry().is_some());
+        assert!(playback.begin_retry().is_none(), "limit reached");
+        playback.retrying = true;
+        playback.retry_paused = Some(true);
+        playback.pending_seek = Some((7, 30.0));
+
+        playback.set_pending(&track("new"));
+        assert_eq!(playback.retries, 0, "a new track gets a fresh retry budget");
+        assert!(!playback.retrying);
+        assert!(playback.retry_paused.is_none());
+        assert!(playback.pending_seek.is_none());
+        assert!(playback.begin_retry().is_some());
+        assert!(playback.begin_retry().is_some());
+        assert!(playback.begin_retry().is_none());
+
+        playback.reset_retry();
+        assert_eq!(playback.retries, 0);
+        assert!(playback.begin_retry().is_some());
+    }
+
+    #[test]
+    fn stale_retry_generation_is_ignored() {
+        let mut playback = Playback { queue: vec![track("a")], current: Some(0), ..Playback::default() };
+        let stale = playback.begin_retry().expect("first attempt");
+        playback.retrying = true;
+        let latest = playback.begin_request();
+        assert!(!playback.is_current(stale), "starting another request invalidates the retry");
+        assert!(playback.is_current(latest));
+        assert!(!playback.accept_retry_started(stale), "stale success must not finish the retry");
+        assert!(playback.retrying, "stale success leaves the current retry active");
+        assert!(!playback.accept_retry_failed(stale), "stale failure must not schedule again");
+        assert!(playback.retrying);
+        assert!(playback.accept_retry_failed(latest));
+        assert!(!playback.retrying);
+
+        let next = playback.begin_retry().expect("second attempt");
+        assert!(playback.accept_retry_started(next));
+        assert!(!playback.retrying);
     }
 }

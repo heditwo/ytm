@@ -17,6 +17,10 @@ pub enum PlayerEvent {
     Paused(bool),
     /// Track played to the end.
     Ended,
+    /// mpv reported end of file well before the track duration.
+    EndedEarly {
+        position: f64,
+    },
     /// mpv could not open or decode the stream.
     Failed,
     /// Crossfade finished; the incoming track is active and its duration and position follow.
@@ -345,6 +349,10 @@ fn create_slot(shared: &Arc<Shared>, slot: usize) -> Result<Arc<Mpv>> {
         init.set_option("video", "no")?;
         init.set_option("ytdl", "no")?;
         init.set_option("audio-display", "no")?;
+        if let Some(path) = dirs::data_local_dir().map(|dir| dir.join("ytm").join(format!("mpv-{slot}.log"))) {
+            init.set_option("log-file", path.to_string_lossy().as_ref())?;
+        }
+        init.set_option("msg-level", "all=warn")?;
         init.set_option("cache", "yes")?;
         init.set_option("demuxer-max-bytes", "64MiB")?;
         init.set_option("gapless-audio", "weak")?;
@@ -422,7 +430,12 @@ fn raw_event(shared: &Arc<Shared>, slot: usize, event: PlayerEvent) {
                         Phase::ManualFade { .. } => {}
                         Phase::Idle => {
                             state.has_track[slot] = false;
-                            emit.push(PlayerEvent::Ended);
+                            let position = state.position[slot];
+                            if ended_early(position, state.duration[slot]) {
+                                emit.push(PlayerEvent::EndedEarly { position: position.max(0.0) });
+                            } else {
+                                emit.push(PlayerEvent::Ended);
+                            }
                         }
                     }
                 }
@@ -441,7 +454,7 @@ fn raw_event(shared: &Arc<Shared>, slot: usize, event: PlayerEvent) {
                     cancel_crossfade_locked(shared, &mut state);
                 }
             }
-            PlayerEvent::Switched => {}
+            PlayerEvent::Switched | PlayerEvent::EndedEarly { .. } => {}
         }
     }
     for event in emit {
@@ -552,6 +565,12 @@ fn mpv_volume(percent: f64) -> f64 {
     if percent.is_finite() { percent.clamp(0.0, 100.0) } else { 0.0 }
 }
 
+const EARLY_END_MARGIN: f64 = 3.0;
+
+fn ended_early(position: f64, duration: f64) -> bool {
+    duration.is_finite() && duration > 0.0 && position.is_finite() && duration - position > EARLY_END_MARGIN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,5 +583,16 @@ mod tests {
         assert_eq!(mpv_volume(-10.0), 0.0);
         assert_eq!(mpv_volume(150.0), 100.0);
         assert_eq!(mpv_volume(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn detects_end_of_file_before_the_track_duration() {
+        assert!(ended_early(10.0, 200.0));
+        assert!(ended_early(-1.0, 200.0));
+        assert!(!ended_early(197.5, 200.0));
+        assert!(!ended_early(200.0, 200.0));
+        assert!(!ended_early(10.0, 0.0));
+        assert!(!ended_early(f64::NAN, 200.0));
+        assert!(!ended_early(10.0, f64::NAN));
     }
 }

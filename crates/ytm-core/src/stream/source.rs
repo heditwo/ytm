@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE};
 use tokio::runtime::Handle;
@@ -12,11 +13,24 @@ use url::Url;
 
 use super::Stream;
 use super::hedge;
+use super::innertube;
 use crate::{Error, Result};
 
 /// In-memory head buffer cap.
 pub(crate) const HEAD_CAP: u64 = 512 * 1024;
 pub(crate) const HEAD_TRACKS: usize = 16;
+const RANGE_ATTEMPTS: usize = 5;
+const RANGE_REFRESHES: usize = 2;
+const RETRY_BACKOFF: Duration = Duration::from_millis(150);
+const PROBE_ATTEMPTS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefreshReason {
+    ProbeFailed,
+    Stale,
+}
+
+pub(crate) type Refresher = Arc<dyn Fn(&str, RefreshReason) -> std::result::Result<Stream, String> + Send + Sync>;
 
 pub(crate) struct Head {
     state: Mutex<HeadState>,
@@ -108,40 +122,52 @@ impl HeadCache {
 
 pub(crate) struct TrackSource {
     pub(crate) id: String,
-    origin_url: String,
+    origin_url: Mutex<String>,
     url: Mutex<String>,
-    pub(crate) user_agent: Option<String>,
+    user_agent: Mutex<Option<String>>,
     pub(crate) mime: String,
     pub(crate) ext: &'static str,
     pub(crate) gain_db: f64,
     total: AtomicU64,
     head: Mutex<Weak<Head>>,
+    refresher: Option<Refresher>,
+    refresh_lock: tokio::sync::Mutex<()>,
+    url_epoch: AtomicU64,
+    validation_started: AtomicBool,
 }
 
 impl TrackSource {
-    fn new(track_id: &str, stream: &Stream) -> Self {
+    fn new(track_id: &str, stream: &Stream, refresher: Option<Refresher>) -> Self {
         let mime = mime_from_url(&stream.url);
         let ext = ext_from_mime(&mime);
         let total = clen_from_url(&stream.url).unwrap_or(0);
         Self {
             id: track_id.to_owned(),
-            origin_url: stream.url.clone(),
+            origin_url: Mutex::new(stream.url.clone()),
             url: Mutex::new(stream.url.clone()),
-            user_agent: stream.user_agent.clone(),
+            user_agent: Mutex::new(stream.user_agent.clone()),
             mime,
             ext,
             gain_db: stream.gain_db,
             total: AtomicU64::new(total),
             head: Mutex::new(Weak::new()),
+            refresher,
+            refresh_lock: tokio::sync::Mutex::new(()),
+            url_epoch: AtomicU64::new(0),
+            validation_started: AtomicBool::new(false),
         }
     }
 
     fn matches(&self, stream: &Stream) -> bool {
-        self.origin_url == stream.url
+        *self.origin_url.lock().unwrap() == stream.url
     }
 
     pub(crate) fn url(&self) -> String {
         self.url.lock().unwrap().clone()
+    }
+
+    pub(crate) fn user_agent(&self) -> Option<String> {
+        self.user_agent.lock().unwrap().clone()
     }
 
     fn set_url(&self, url: &str) {
@@ -149,6 +175,31 @@ impl TrackSource {
         if current.as_str() != url {
             *current = url.to_owned();
         }
+    }
+
+    pub(crate) fn can_refresh(&self) -> bool {
+        self.refresher.is_some()
+    }
+
+    pub(crate) fn url_epoch(&self) -> u64 {
+        self.url_epoch.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn begin_validation(&self) -> bool {
+        !self.validation_started.swap(true, Ordering::SeqCst)
+    }
+
+    fn refresh(&self, reason: RefreshReason) -> std::result::Result<(), String> {
+        let refresher = self.refresher.as_ref().ok_or_else(|| "no stream resolver".to_owned())?;
+        let stream = refresher(&self.id, reason)?;
+        *self.origin_url.lock().unwrap() = stream.url.clone();
+        self.set_url(&stream.url);
+        *self.user_agent.lock().unwrap() = stream.user_agent;
+        if let Some(total) = clen_from_url(&stream.url) {
+            self.set_total(total);
+        }
+        self.url_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
     pub(crate) fn total(&self) -> Option<u64> {
@@ -175,7 +226,7 @@ impl TrackSource {
 
 /// One-off source for downloads, without the playback head cache.
 pub(crate) fn adhoc_source(track_id: &str, stream: &Stream) -> Arc<TrackSource> {
-    Arc::new(TrackSource::new(track_id, stream))
+    Arc::new(TrackSource::new(track_id, stream, None))
 }
 
 pub(crate) struct OpenedChunk {
@@ -185,55 +236,214 @@ pub(crate) struct OpenedChunk {
     pub(crate) end: u64,
 }
 
+pub(crate) struct PlayedChunk {
+    pub(crate) response: hedge::OpenResponse,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct ChunkError {
+    pub(crate) stale_url: bool,
+    pub(crate) message: String,
+}
+
+impl ChunkError {
+    fn temporary(message: impl Into<String>) -> Self {
+        Self { stale_url: false, message: message.into() }
+    }
+
+    fn from_open(err: hedge::OpenError) -> Self {
+        let stale_url = err.status.is_some_and(|code| matches!(code, 400 | 401 | 403 | 404 | 410));
+        Self { stale_url, message: err.message }
+    }
+}
+
 pub(crate) async fn open_chunk(
     http: &reqwest::Client,
     source: &Arc<TrackSource>,
     start: u64,
     end: u64,
 ) -> Result<OpenedChunk> {
-    let end = match source.total() {
-        Some(total) => end.min(total.saturating_sub(1)),
-        None => end,
-    };
-    if start > end {
-        return Err(invalid_data("empty upstream range"));
-    }
-    let url = source.url();
-    let (response, final_url) = hedge::open_range(http, &url, source.user_agent.as_deref(), start, end).await?;
-    source.set_url(&final_url);
+    open_chunk_raw(http, source, start, end).await.map_err(|err| Error::NoStream(err.message))
+}
 
-    let status = response.status();
-    let content_range =
-        response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok()).and_then(parse_content_range);
-    let content_length = response
-        .headers()
+fn clamp_out_of_range(
+    source: &Arc<TrackSource>,
+    start: u64,
+    end: u64,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> std::result::Result<(u64, u64), ChunkError> {
+    let content_range = headers.get(CONTENT_RANGE).and_then(|value| value.to_str().ok()).and_then(parse_content_range);
+    let content_length = headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
 
-    let (actual_start, actual_end) = if let Some((range_start, range_end, total)) = content_range {
+    if let Some((range_start, range_end, total)) = content_range {
+        if range_end < range_start {
+            return Err(ChunkError::temporary("upstream returned an inverted content range"));
+        }
         if let Some(total) = total {
             source.set_total(total);
         }
-        (range_start, range_end)
-    } else if status == 200 {
+        return Ok((range_start, range_end));
+    }
+    if status == 200 {
         if start != 0 {
-            return Err(invalid_data("upstream ignored the byte range"));
+            return Err(ChunkError::temporary("upstream ignored the byte range"));
         }
         let total = source.total().or(content_length);
         if let Some(total) = total {
             source.set_total(total);
         }
         let end = total.map_or(end, |total| total.saturating_sub(1).min(end));
-        (0, end)
-    } else if status == 206 {
-        let length = content_length.ok_or_else(|| invalid_data("partial response without a length"))?;
-        (start, start + length.saturating_sub(1))
-    } else {
-        return Err(invalid_data("unexpected upstream status"));
-    };
+        return Ok((0, end));
+    }
+    if status == 206 {
+        let length = content_length.ok_or_else(|| ChunkError::temporary("partial response without a length"))?;
+        if length == 0 {
+            return Err(ChunkError::temporary("partial response with an empty body"));
+        }
+        return Ok((start, start + length.saturating_sub(1)));
+    }
+    Err(ChunkError::temporary("unexpected upstream status"))
+}
 
+async fn open_chunk_raw(
+    http: &reqwest::Client,
+    source: &Arc<TrackSource>,
+    start: u64,
+    end: u64,
+) -> std::result::Result<OpenedChunk, ChunkError> {
+    let end = match source.total() {
+        Some(total) => end.min(total.saturating_sub(1)),
+        None => end,
+    };
+    if start > end {
+        return Err(ChunkError::temporary("empty upstream range"));
+    }
+    let url = source.url();
+    let user_agent = source.user_agent();
+    let (response, final_url) = hedge::open_range_detailed(http, &url, user_agent.as_deref(), start, end)
+        .await
+        .map_err(ChunkError::from_open)?;
+    source.set_url(&final_url);
+    let (actual_start, actual_end) = clamp_out_of_range(source, start, end, response.status(), response.headers())?;
     Ok(OpenedChunk { response, start: actual_start, end: actual_end })
+}
+
+async fn open_chunk_playback_raw(
+    http: &reqwest::Client,
+    source: &Arc<TrackSource>,
+    start: u64,
+    end: u64,
+) -> std::result::Result<PlayedChunk, ChunkError> {
+    let end = match source.total() {
+        Some(total) => end.min(total.saturating_sub(1)),
+        None => end,
+    };
+    if start > end {
+        return Err(ChunkError::temporary("empty upstream range"));
+    }
+    let epoch = source.url_epoch();
+    let url = source.url();
+    let user_agent = source.user_agent();
+    let (response, final_url) = hedge::open_range_playback(http, &url, user_agent.as_deref(), start, end)
+        .await
+        .map_err(ChunkError::from_open)?;
+    if source.url_epoch() == epoch {
+        source.set_url(&final_url);
+    }
+    let (actual_start, actual_end) = clamp_out_of_range(source, start, end, response.status(), response.headers())?;
+    Ok(PlayedChunk { response, start: actual_start, end: actual_end })
+}
+
+/// Opens a range with bounded retries, re-resolving the stream URL on stale-URL errors.
+pub(crate) async fn open_chunk_resilient(
+    http: &reqwest::Client,
+    source: &Arc<TrackSource>,
+    start: u64,
+    end: u64,
+) -> Result<PlayedChunk> {
+    let mut last_error: String;
+    let mut attempts = 0usize;
+    let mut refreshes = 0usize;
+    loop {
+        attempts += 1;
+        let epoch = source.url_epoch();
+        let err = match open_chunk_playback_raw(http, source, start, end).await {
+            Ok(opened) if opened.start == start && opened.end >= opened.start => return Ok(opened),
+            Ok(opened) if opened.start != start => {
+                ChunkError::temporary(format!("upstream range started at byte {} instead of {start}", opened.start))
+            }
+            Ok(_) => ChunkError::temporary("upstream returned an empty range"),
+            Err(err) => err,
+        };
+        let stale = err.stale_url;
+        last_error = err.message;
+        let should_refresh = (stale || attempts >= 2) && refreshes < RANGE_REFRESHES;
+        if should_refresh {
+            refreshes += 1;
+            match refresh_source(source, epoch, RefreshReason::Stale).await {
+                Ok(()) => {
+                    eprintln!("ytm: refreshed stream URL for {} after {last_error}", source.id);
+                    continue;
+                }
+                Err(refresh_error) => {
+                    eprintln!("ytm: could not refresh stream URL for {}: {refresh_error}", source.id);
+                    last_error = format!("{last_error}; refresh failed: {refresh_error}");
+                }
+            }
+        }
+        if attempts >= RANGE_ATTEMPTS {
+            return Err(Error::NoStream(format!(
+                "range {start}-{end} for {} failed after {attempts} attempts: {last_error}",
+                source.id
+            )));
+        }
+        tokio::time::sleep(RETRY_BACKOFF).await;
+    }
+}
+
+async fn refresh_source(
+    source: &Arc<TrackSource>,
+    expected_epoch: u64,
+    reason: RefreshReason,
+) -> std::result::Result<(), String> {
+    if !source.can_refresh() {
+        return Err("no stream resolver".into());
+    }
+    let _guard = source.refresh_lock.lock().await;
+    if source.url_epoch() != expected_epoch {
+        return Ok(());
+    }
+    let source = Arc::clone(source);
+    tokio::task::spawn_blocking(move || source.refresh(reason)).await.map_err(|err| format!("refresh task: {err}"))?
+}
+
+async fn validate_source(http: &reqwest::Client, source: &Arc<TrackSource>) {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for attempt in 0..PROBE_ATTEMPTS {
+        let epoch = source.url_epoch();
+        let url = source.url();
+        let user_agent = source.user_agent();
+        if innertube::probe_stream(http, &url, user_agent.as_deref()).await {
+            return;
+        }
+        if attempt + 1 == PROBE_ATTEMPTS {
+            eprintln!("ytm: stream URL for {} failed the range probe", source.id);
+            return;
+        }
+        match refresh_source(source, epoch, RefreshReason::ProbeFailed).await {
+            Ok(()) => eprintln!("ytm: refreshed stream URL for {} after range probe failed", source.id),
+            Err(err) => {
+                eprintln!("ytm: could not refresh stream URL for {} after range probe failed: {err}", source.id);
+                return;
+            }
+        }
+    }
 }
 
 const SOURCE_TRACKS: usize = 128;
@@ -316,6 +526,7 @@ pub(crate) struct SourceRegistry {
     rt: Handle,
     http: reqwest::Client,
     inner: Mutex<RegistryState>,
+    refresher: Mutex<Option<Refresher>>,
 }
 
 struct RegistryState {
@@ -331,11 +542,16 @@ impl RegistryState {
 
 impl SourceRegistry {
     pub(crate) fn new(rt: Handle, http: reqwest::Client) -> Self {
-        Self { rt, http, inner: Mutex::new(RegistryState::new()) }
+        Self { rt, http, inner: Mutex::new(RegistryState::new()), refresher: Mutex::default() }
+    }
+
+    pub(crate) fn set_refresher(&self, refresher: Refresher) {
+        *self.refresher.lock().unwrap() = Some(refresher);
     }
 
     /// Source for a resolved stream; starts its head preload.
     pub(crate) fn ensure(&self, track_id: &str, stream: &Stream) -> Arc<TrackSource> {
+        let refresher = self.refresher.lock().unwrap().clone();
         let (source, start_preload) = {
             let mut inner = self.inner.lock().unwrap();
             let key = track_id.to_owned();
@@ -351,7 +567,7 @@ impl SourceRegistry {
                 inner.heads.put(track_id.to_owned(), head);
                 (source, true)
             } else {
-                let source = Arc::new(TrackSource::new(track_id, stream));
+                let source = Arc::new(TrackSource::new(track_id, stream, refresher));
                 let head = Arc::new(Head::new());
                 source.set_head(&head);
                 inner.sources.insert(key, Arc::clone(&source));
@@ -368,6 +584,18 @@ impl SourceRegistry {
     pub(crate) fn get(&self, track_id: &str) -> Option<Arc<TrackSource>> {
         let mut inner = self.inner.lock().unwrap();
         inner.sources.get(&track_id.to_owned()).cloned()
+    }
+
+    /// Starts the off-path range validation once per source.
+    pub(crate) fn validate_once(&self, source: &Arc<TrackSource>) {
+        if !source.can_refresh() || !source.begin_validation() {
+            return;
+        }
+        let http = self.http.clone();
+        let source = Arc::clone(source);
+        self.rt.spawn(async move {
+            validate_source(&http, &source).await;
+        });
     }
 
     pub(crate) fn clear(&self) {
@@ -398,19 +626,50 @@ impl SourceRegistry {
 }
 
 async fn preload_head(http: &reqwest::Client, source: &Arc<TrackSource>, head: &Arc<Head>, end: u64) -> Result<()> {
-    let opened = open_chunk(http, source, 0, end).await?;
-    if opened.start != 0 {
-        return Err(invalid_data("head response did not start at byte 0"));
-    }
-    let mut response = opened.response;
-    let mut remaining = opened.end - opened.start + 1;
-    while remaining > 0 {
-        let Some(bytes) = response.chunk().await? else { break };
-        let take = bytes.len().min(remaining as usize);
-        head.append(&bytes[..take]);
-        remaining -= take as u64;
-        if take < bytes.len() {
+    let mut pos = 0u64;
+    let mut recoveries = 0usize;
+    loop {
+        if source.total().is_some_and(|total| pos >= total) {
             break;
+        }
+        let range_end = match source.total() {
+            Some(total) => end.min(total.saturating_sub(1)),
+            None => end,
+        };
+        if pos > range_end {
+            break;
+        }
+        let opened = open_chunk_resilient(http, source, pos, range_end).await?;
+        let chunk_end = opened.end.min(range_end);
+        let expected = chunk_end - pos + 1;
+        let mut response = opened.response;
+        let mut received = 0u64;
+        while received < expected {
+            match response.chunk().await {
+                Ok(Some(bytes)) => {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let take = bytes.len().min((expected - received) as usize);
+                    head.append(&bytes[..take]);
+                    received += take as u64;
+                    pos += take as u64;
+                    if take < bytes.len() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    eprintln!("ytm: head preload for {} interrupted at byte {pos}: {err}", source.id);
+                    break;
+                }
+            }
+        }
+        if received < expected {
+            recoveries += 1;
+            if recoveries > 8 {
+                return Err(invalid_data("head preload ended before the requested range"));
+            }
         }
     }
     Ok(())
@@ -438,7 +697,7 @@ pub(crate) async fn ensure_total(http: &reqwest::Client, source: &Arc<TrackSourc
     if let Some(total) = source.total() {
         return Ok(total);
     }
-    let opened = open_chunk(http, source, 0, 0).await?;
+    let opened = open_chunk_resilient(http, source, 0, 0).await?;
     drop(opened);
     source.total().ok_or_else(|| invalid_data("no total size from upstream"))
 }
@@ -497,11 +756,11 @@ mod tests {
 
     #[test]
     fn reads_mime_and_size_from_url() {
-        let source = TrackSource::new("id", &stream());
+        let source = TrackSource::new("id", &stream(), None);
         assert_eq!(source.mime, "audio/webm");
         assert_eq!(source.ext, "webm");
         assert_eq!(source.total(), Some(12345));
-        assert_eq!(source.user_agent.as_deref(), Some("agent"));
+        assert_eq!(source.user_agent().as_deref(), Some("agent"));
     }
 
     #[test]
@@ -571,7 +830,7 @@ mod tests {
         let template = stream();
         for i in 0..(SOURCE_TRACKS + 50) {
             let id = format!("track-{i}");
-            let source = Arc::new(TrackSource::new(&id, &template));
+            let source = Arc::new(TrackSource::new(&id, &template, None));
             state.sources.insert(id, source);
         }
         assert_eq!(state.sources.len(), SOURCE_TRACKS);

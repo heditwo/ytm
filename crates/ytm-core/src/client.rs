@@ -86,6 +86,7 @@ impl Client {
             paths.audio_cache(),
             paths.downloads(),
         ));
+        streams.install_refresher();
         let settings = Settings::load();
         streams.set_audio_quality(settings.audio_quality);
         streams.set_audio_cache_limit(settings.audio_cache_limit_bytes);

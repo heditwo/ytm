@@ -48,6 +48,10 @@ impl DiskCache {
         self.urls.clear()
     }
 
+    pub(crate) fn remove_url(&self, track_id: &str) -> Result<()> {
+        self.urls.remove(track_id)
+    }
+
     pub(crate) fn cached_audio(&self, track_id: &str) -> Option<Stream> {
         self.audio.cached(track_id)
     }
@@ -183,6 +187,15 @@ impl UrlCache {
         remove_file_if_exists(&self.path())
     }
 
+    fn remove(&self, track_id: &str) -> Result<()> {
+        let _guard = self.lock.lock().unwrap();
+        let mut entries = read_entries(&self.path());
+        if entries.remove(track_id).is_some() {
+            self.write_entries(&entries)?;
+        }
+        Ok(())
+    }
+
     fn write_entries(&self, entries: &Map<String, Value>) -> Result<()> {
         if entries.is_empty() {
             return remove_file_if_exists(&self.path());
@@ -241,7 +254,8 @@ impl AudioCache {
     fn set_limit(&self, bytes: u64) {
         self.limit.store(bytes, Ordering::Relaxed);
         let _guard = self.evict.lock().unwrap();
-        evict_lru(&self.dir, bytes);
+        let active = self.downloads.lock().unwrap();
+        evict_lru(&self.dir, bytes, &active);
     }
 
     fn usage(&self) -> u64 {
@@ -318,6 +332,7 @@ impl AudioCache {
             finished: false,
             limit: Arc::clone(&self.limit),
             evict: Arc::clone(&self.evict),
+            downloads: Arc::clone(&self.downloads),
             _in_flight: in_flight,
         })
     }
@@ -337,10 +352,22 @@ impl AudioCache {
         let track = track_id.to_owned();
         let limit = Arc::clone(&self.limit);
         let evict = Arc::clone(&self.evict);
+        let downloads = Arc::clone(&self.downloads);
         self.rt.spawn(async move {
             let _in_flight = in_flight;
-            let result =
-                download_audio(&http, &dir, &name, &url, user_agent.as_deref(), ext, gain_db, &evict, &limit).await;
+            let result = download_audio(
+                &http,
+                &dir,
+                &name,
+                &url,
+                user_agent.as_deref(),
+                ext,
+                gain_db,
+                &evict,
+                &limit,
+                &downloads,
+            )
+            .await;
             if let Err(err) = result {
                 eprintln!("ytm: cache audio for {track}: {err}");
             }
@@ -360,6 +387,7 @@ pub(crate) struct AudioWriter {
     finished: bool,
     limit: Arc<AtomicU64>,
     evict: Arc<Mutex<()>>,
+    downloads: Arc<Mutex<HashSet<String>>>,
     _in_flight: InFlightGuard,
 }
 
@@ -397,7 +425,8 @@ impl AudioWriter {
         }
         self.finished = true;
         let _guard = self.evict.lock().unwrap();
-        evict_lru(&self.dir, self.limit.load(Ordering::Relaxed));
+        let active = self.downloads.lock().unwrap();
+        evict_lru(&self.dir, self.limit.load(Ordering::Relaxed), &active);
         Ok(())
     }
 }
@@ -446,6 +475,7 @@ async fn download_audio(
     gain_db: f64,
     evict: &Mutex<()>,
     limit: &Arc<AtomicU64>,
+    downloads: &Mutex<HashSet<String>>,
 ) -> Result<()> {
     fs::create_dir_all(dir)?;
     let final_path = dir.join(format!("{name}.{ext}"));
@@ -466,7 +496,8 @@ async fn download_audio(
     }
     drop(partial);
     let _guard = evict.lock().unwrap();
-    evict_lru(dir, limit.load(Ordering::Relaxed));
+    let active = downloads.lock().unwrap();
+    evict_lru(dir, limit.load(Ordering::Relaxed), &active);
     Ok(())
 }
 
@@ -605,25 +636,28 @@ fn remove_sidecar_for(path: &Path) {
     }
 }
 
-fn evict_lru(dir: &Path, limit: u64) {
+fn evict_lru(dir: &Path, limit: u64, active: &HashSet<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !is_audio_file(&path) {
-                return None;
-            }
-            let meta = entry.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), path))
-        })
-        .collect();
-    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    let active_names: HashSet<String> = active.iter().map(|id| safe_name(id)).collect();
+    let mut total = 0u64;
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_audio_file(&path) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total = total.saturating_add(len);
+        if !is_active_part(&path, &active_names) {
+            files.push((meta.modified().unwrap_or(UNIX_EPOCH), len, path));
+        }
+    }
     if total <= limit {
         return;
     }
@@ -637,6 +671,19 @@ fn evict_lru(dir: &Path, limit: u64) {
             remove_sidecar_for(&path);
         }
     }
+}
+
+fn is_active_part(path: &Path, active_names: &HashSet<String>) -> bool {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("part") {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let Some(name) = Path::new(stem).file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    active_names.contains(name)
 }
 
 #[cfg(test)]
@@ -730,7 +777,7 @@ mod tests {
         let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
 
-        evict_lru(&dir, 250);
+        evict_lru(&dir, 250, &HashSet::new());
 
         assert!(!dir.join("old.webm").exists());
         assert!(!dir.join("old.json").exists());
@@ -791,7 +838,9 @@ mod tests {
         let url = format!("http://{addr}/audio");
         let limit = Arc::new(AtomicU64::new(DEFAULT_AUDIO_CACHE_LIMIT));
         let evict = Mutex::new(());
-        let result = runtime.block_on(download_audio(&http, &dir, "track", &url, None, "webm", -1.0, &evict, &limit));
+        let active = Mutex::new(HashSet::new());
+        let result =
+            runtime.block_on(download_audio(&http, &dir, "track", &url, None, "webm", -1.0, &evict, &limit, &active));
         assert!(result.is_err());
         let leftovers: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.path()).collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
@@ -816,6 +865,57 @@ mod tests {
         assert!(!stale.exists());
         assert!(!audio.join("stale.json").exists());
         assert!(fresh.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn eviction_keeps_active_part_files_and_removes_their_url_entry() {
+        let dir = temp_dir("active-part");
+        let audio = AudioCache::new(
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().handle().clone(),
+            reqwest::Client::new(),
+            dir.join("audio"),
+        );
+        fs::create_dir_all(&audio.dir).unwrap();
+        let mut writer = audio.begin_write("playing", "webm", 0.0, 100).unwrap();
+        writer.write(0, &[1u8; 50]).unwrap();
+        let part = audio.dir.join("playing.webm.part");
+        let file = fs::OpenOptions::new().write(true).open(&part).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+        drop(file);
+        let old = audio.dir.join("old.webm");
+        fs::write(&old, vec![0u8; 100]).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&old).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(2)).unwrap();
+        drop(file);
+
+        audio.set_limit(120);
+        assert!(part.is_file(), "the active writer's part file must survive eviction");
+        assert!(!old.exists(), "completed files are evicted first");
+
+        writer.write(50, &[2u8; 50]).unwrap();
+        assert!(audio.path("playing").is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn url_cache_removes_a_stale_entry() {
+        let dir = temp_dir("url-remove");
+        let cache = UrlCache::new(dir.clone());
+        let now = unix_now();
+        fs::write(
+            dir.join("urls.json"),
+            json!({
+                "stale": entry("https://stale", now + 3600),
+                "keep": entry("https://keep", now + 3600),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        cache.remove("stale").unwrap();
+        let remaining: Value = serde_json::from_str(&fs::read_to_string(dir.join("urls.json")).unwrap()).unwrap();
+        assert!(remaining.get("stale").is_none());
+        assert!(remaining.get("keep").is_some());
         fs::remove_dir_all(&dir).unwrap();
     }
 

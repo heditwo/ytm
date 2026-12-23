@@ -58,7 +58,12 @@ pub(super) fn header(s: &State, t: &Theme, insets: ChromeInsets, titlebar_inset:
 }
 
 fn has_status(s: &State) -> bool {
-    s.error.is_some() || !s.is_ready() || s.browse.searching || s.account.signing_in || s.offline
+    s.error.is_some()
+        || !s.is_ready()
+        || s.browse.searching
+        || s.account.signing_in
+        || s.offline
+        || s.playback.is_retrying()
 }
 
 fn update_pill(s: &State, t: &Theme) -> Option<El> {
@@ -241,13 +246,15 @@ fn search_box(s: &State, t: &Theme) -> El {
 }
 
 fn status(s: &State, t: &Theme) -> El {
-    let (label, color) = match (&s.error, s.is_ready(), s.browse.searching, s.account.signing_in) {
-        (Some(err), ..) => (err.as_str(), danger()),
-        (None, false, ..) => ("Starting…", t.text_secondary),
-        (None, true, _, true) => ("Finish sign-in in the Google window", t.text_secondary),
-        (None, true, true, false) => ("Searching…", t.text_secondary),
-        (None, true, false, false) => ("", t.text_secondary),
-    };
+    let (label, color) =
+        match (&s.error, s.is_ready(), s.browse.searching, s.account.signing_in, s.playback.is_retrying()) {
+            (Some(err), ..) => (err.as_str(), danger()),
+            (None, false, ..) => ("Starting…", t.text_secondary),
+            (None, true, _, true, _) => ("Finish sign-in in the Google window", t.text_secondary),
+            (None, true, true, false, _) => ("Searching…", t.text_secondary),
+            (None, true, false, false, true) => ("Reconnecting…", t.text_secondary),
+            (None, true, false, false, false) => ("", t.text_secondary),
+        };
     let mut content = row()
         .key("header-status")
         .gap(8.0)

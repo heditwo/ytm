@@ -388,12 +388,19 @@ fn account_section(s: &State, t: &Theme, k: &Kit) -> El {
 }
 
 fn about_section(t: &Theme, k: &Kit) -> El {
+    let open_log = Button::new("Open log")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State| s.open_log())
+        .build(k)
+        .key("open-log-button");
     let links = row()
         .key("about-links")
         .gap(16.0)
         .items_center()
         .child(Link::new("GitHub").href(REPO_URL).build(k).key("link-repo"))
         .child(Link::new("Report an issue").href(ISSUES_URL).build(k).key("link-issues"))
+        .child(open_log)
         .child(text("GPL-3.0-only").font(type_::LABEL).color(t.text_secondary));
     let body = col()
         .key("setting-about")

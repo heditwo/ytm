@@ -3675,7 +3675,9 @@ dependencies = [
 name = "ytm"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "embed-resource",
+ "libc",
  "rune",
  "rune-kit",
  "windows 0.101.0",
