@@ -1,12 +1,5 @@
 namespace ytm.offline
 
-@derive(Copy, Eq)
-pub struct ContentRange {
-    pub start: u64
-    pub end: u64
-    pub total: Option<u64>
-}
-
 pub struct FetchedRange {
     pub body: Vec<u8>
     pub start: u64
@@ -14,92 +7,6 @@ pub struct FetchedRange {
     pub total: u64
     pub url: str
     pub status: u16
-}
-
-pub fn parse_content_range(s: str) -> Option<ContentRange> {
-    let t = s.trim()
-    if !t.starts_with("bytes ") && !t.starts_with("BYTES ") {
-        return .None
-    }
-    let rest = substr(t, 6u64, t.len())
-    let slash = rest.find("/") catch { std.NotFound { .. } => return .None }
-    let rng = substr(rest, 0u64, slash)
-    let tot_s = substr(rest, slash + 1u64, rest.len()).trim()
-    let total: Option<u64> = if tot_s == "*" {
-        Option.None
-    } else {
-        let .Some(v) = parse_u64_ascii(tot_s) else { return .None }
-        .Some(v)
-    }
-    if rng.starts_with("*") {
-        return .Some(ContentRange { start: 0u64, end: 0u64, total })
-    }
-    let dash = rng.find("-") catch { std.NotFound { .. } => return .None }
-    let .Some(a) = parse_u64_ascii(substr(rng, 0u64, dash).trim()) else { return .None }
-    let .Some(b) = parse_u64_ascii(substr(rng, dash + 1u64, rng.len()).trim()) else { return .None }
-    .Some(ContentRange { start: a, end: b, total })
-}
-
-pub fn parse_range_header(value: str) -> Option<(u64, Option<u64>)> {
-    let v = value.trim()
-    if !v.starts_with("bytes=") && !v.starts_with("BYTES=") {
-        return .None
-    }
-    let rest = substr(v, 6u64, v.len()).trim()
-    if rest.contains(",") { return .None }
-    let dash = rest.find("-") catch { std.NotFound { .. } => return .None }
-    let a = substr(rest, 0u64, dash).trim()
-    let b = substr(rest, dash + 1u64, rest.len()).trim()
-    if a.len() == 0u64 {
-        let .Some(n) = parse_u64_ascii(b) else { return .None }
-        if n == 0u64 { return .None }
-        return .Some((n, Option.None))
-    }
-    let .Some(start) = parse_u64_ascii(a) else { return .None }
-    if b.len() == 0u64 {
-        return .Some((start, Option.Some(std.u64.MAX)))
-    }
-    let .Some(end) = parse_u64_ascii(b) else { return .None }
-    if end < start { return .None }
-    .Some((start, Option.Some(end)))
-}
-
-@derive(Copy)
-pub struct RangePlan {
-    pub status: u16
-    pub start: u64
-    pub end: u64
-}
-
-/// Resolves an HTTP Range header against a known total (None when unsatisfiable).
-pub fn resolve_requested_range(range_header: Option<str>, total: u64) -> Option<RangePlan> {
-    match range_header {
-        Option.None => {
-            if total == 0u64 {
-                .Some(RangePlan { status: 200u16, start: 0u64, end: 0u64 })
-            } else {
-                .Some(RangePlan { status: 200u16, start: 0u64, end: total - 1u64 })
-            }
-        },
-        Option.Some(value) => {
-            if total == 0u64 { return .None }
-            let .Some((a, maybe_b)) = parse_range_header(value) else { return .None }
-            match maybe_b {
-                Option.None => {
-                    // suffix: bytes=-n
-                    let n = umin(a, total)
-                    .Some(RangePlan { status: 206u16, start: total - n, end: total - 1u64 })
-                },
-                Option.Some(b) => {
-                    if a >= total {
-                        .None
-                    } else {
-                        .Some(RangePlan { status: 206u16, start: a, end: umin(b, total - 1u64) })
-                    }
-                },
-            }
-        },
-    }
 }
 
 priv fn fetch_range_once(

@@ -1,0 +1,457 @@
+/// Answers the connections of mpv, from the audio cache or from YouTube.
+namespace ytm.offline
+
+/// Small, so mpv gets its first bytes soon; the next chunks grow.
+pub const PROXY_FIRST_CHUNK: u64 = 65536u64
+
+/// mpv opens a second connection for the end of a file while the first one is still busy.
+const PROXY_SERVERS: u64 = 8u64
+
+pub const PROXY_MAX_CHUNK: u64 = 10485760u64
+const BODY_SLICE: u64 = 65536u64
+
+/// Ends `Proxy.serve`: closing a listener does not wake a blocked accept, so each server gets a connection.
+pub fn Proxy.stop(p: Proxy) needs { std.sys.Net } {
+    let port = std.sync.Shared.with_mutex<ProxyState, u16>(p.state, { mut st =>
+        st.stopping = true
+        st.port
+    })
+    for _i in 0u64..PROXY_SERVERS {
+        let wake = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), Option.None) catch {
+            std.sys.IoError { .. } => return,
+        }
+        std.sys.Net.close_quiet(move wake)
+    }
+}
+
+fn tee_slice(mut writer: AudioWriter, offset: u64, data: [u8]) needs { std.sys.Fs, std.sys.Clock } {
+    if !writer.active { return }
+    if writer_write(mut writer, offset, data) { return }
+    writer_fail(mut writer)
+}
+
+fn deliver_bytes(
+    raw: i32,
+    mut writer: AudioWriter,
+    body: [u8],
+    start_pos: u64,
+    max_len: u64,
+) -> (bool, u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let off = 0u64
+    while off < max_len {
+        let take = umin(BODY_SLICE, max_len - off)
+        let piece = body[off..off + take]
+        if !net_send_raw(raw, piece) {
+            return (false, off)
+        }
+        tee_slice(mut writer, start_pos + off, piece)
+        off += take
+    }
+    (true, off)
+}
+
+fn serve_cached(
+    raw: i32,
+    path: str,
+    mime: str,
+    method: str,
+    range: Option<str>,
+) needs { std.sys.Net, std.sys.Fs } {
+    let total = file_len(path) ?? 0u64
+    let .Some(plan) = resolve_requested_range(range, total) else {
+        let _ = send_range_416(raw, true, total)
+        return
+    }
+    let headers = response_headers(plan, mime, total)
+    if !send_text(raw, headers) { return }
+    if method == "HEAD" || total == 0u64 { return }
+    let f = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch {
+        std.sys.IoError { .. } => return,
+    }
+    defer std.sys.Fs.close_quiet(move f)
+    let pos = plan.start
+    let remaining = plan.end - plan.start + 1u64
+    let buf = std.bytes.Bytes.with_capacity(BODY_SLICE)
+    while remaining > 0u64 {
+        buf.clear()
+        let want = umin(remaining, BODY_SLICE)
+        let got = std.sys.Fs.read_at(f, pos, want, mut buf) catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if got == 0u64 { break }
+        if !net_send_raw(raw, buf.view_of()) { break }
+        pos += got
+        remaining -= got
+    }
+}
+
+/// 64, 192 and 768 KiB, then 1 MiB, 2 MiB … 10 MiB: from byte 0 later chunks start on a MiB.
+fn next_chunk(size: u64) -> u64 {
+    if size == PROXY_FIRST_CHUNK { return 3u64 * PROXY_FIRST_CHUNK }
+    if size == 3u64 * PROXY_FIRST_CHUNK { return 12u64 * PROXY_FIRST_CHUNK }
+    if size == 12u64 * PROXY_FIRST_CHUNK { return 16u64 * PROXY_FIRST_CHUNK }
+    umin(size * 2u64, PROXY_MAX_CHUNK)
+}
+
+fn serve_track(
+    p: Proxy,
+    raw: i32,
+    id: str,
+    method: str,
+    range: Option<str>,
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let root = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.root.clone() })
+    if cached_path(root, id) is .Some(path) {
+        serve_cached(raw, path, mime_for_path(path), method, range)
+        return
+    }
+    let limit = std.sync.Shared.with_mutex<ProxyState, u64>(p.state, { st => st.limit })
+    let maybe_src = get_source(p, id)
+    let src = match maybe_src {
+        .Some(v) => v,
+        .None => {
+            let _ = send_status_error(raw, "404 Not Found")
+            return
+        },
+    }
+    let total = src.total
+    let have_pre = false
+    let pre = dummy_range()
+    let refreshes = 0u64
+
+    if total == 0u64 {
+        let need_probe = false
+        let fetch_a = 0u64
+        let fetch_b = PROXY_FIRST_CHUNK - 1u64
+        match range {
+            .Some(rv) => {
+                match parse_range_header(rv) {
+                    .Some((a, maybe_b)) => {
+                        match maybe_b {
+                            .None => { need_probe = true },
+                            .Some(b) => {
+                                fetch_a = a
+                                fetch_b = umin(b, a + PROXY_FIRST_CHUNK - 1u64)
+                            },
+                        }
+                    },
+                    .None => {
+                        let _ = send_range_416(raw, false, 0u64)
+                        return
+                    },
+                }
+            },
+            .None => {},
+        }
+        if need_probe {
+            let outcome = fetch_resilient(p, id, 0u64, 0u64, refreshes)
+            refreshes = outcome.refreshes
+            if !outcome.ok {
+                if outcome.last_code == 7u64 {
+                    let _ = send_range_416(raw, false, 0u64)
+                } else {
+                    let _ = send_status_error(raw, "502 Bad Gateway")
+                }
+                return
+            }
+            if outcome.fr.total > 0u64 {
+                total = outcome.fr.total
+            } else if outcome.fr.status == 200u16 {
+                total = outcome.fr.body.len()
+            }
+        } else {
+            let outcome = fetch_resilient(p, id, fetch_a, fetch_b, refreshes)
+            refreshes = outcome.refreshes
+            if !outcome.ok {
+                if outcome.last_code == 7u64 {
+                    let _ = send_range_416(raw, false, 0u64)
+                } else {
+                    let _ = send_status_error(raw, "502 Bad Gateway")
+                }
+                return
+            }
+            if outcome.fr.total > 0u64 {
+                total = outcome.fr.total
+            } else {
+                total = outcome.fr.body.len()
+            }
+            pre = outcome.fr
+            have_pre = true
+        }
+        if total == 0u64 {
+            let _ = send_status_error(raw, "502 Bad Gateway")
+            return
+        }
+    }
+
+    let .Some(plan) = resolve_requested_range(range, total) else {
+        let _ = send_range_416(raw, true, total)
+        return
+    }
+    let headers = response_headers(plan, src.mime, total)
+    if !send_text(raw, headers) { return }
+    if method == "HEAD" || total == 0u64 { return }
+
+    let maybe_writer: Option<AudioWriter> = if plan.start == 0u64 {
+        begin_write(root, id, src.ext, src.gain_db, total, limit)
+    } else {
+        Option.None
+    }
+    let writer = match maybe_writer {
+        .Some(v) => v,
+        .None => inactive_writer(root, limit),
+    }
+    let pos = plan.start
+    let chunk_size = PROXY_FIRST_CHUNK
+    if !have_pre && pos == 0u64 && get_head(p, id, total) is .Some(head) {
+        pre = FetchedRange { body: head, start: 0u64, end: 0u64, total, url: "", status: 206u16 }
+        have_pre = true
+        chunk_size = 3u64 * PROXY_FIRST_CHUNK
+    }
+    let use_pre = have_pre
+    let stalls = 0u64
+    while pos <= plan.end {
+        if client_gone(raw) { break }
+        if use_pre {
+            use_pre = false
+            if pre.start == pos {
+                let avail = umin(pre.body.len(), plan.end - pos + 1u64)
+                if avail > 0u64 {
+                    let (ok, sent) = deliver_bytes(raw, mut writer, pre.body.view_of(), pos, avail)
+                    pos += sent
+                    if !ok { break }
+                    chunk_size = next_chunk(chunk_size)
+                }
+                continue
+            }
+        }
+        let chunk_end = umin(pos + chunk_size - 1u64, plan.end)
+        let outcome = fetch_resilient(p, id, pos, chunk_end, refreshes)
+        refreshes = outcome.refreshes
+        if !outcome.ok {
+            stalls += 1u64
+            if stalls > 8u64 { break }
+            std.tasks.sleep(std.time.millis(100i64)) catch { _ => () }
+            continue
+        }
+        let fr = outcome.fr
+        if fr.start != pos { break }
+        if fr.body.len() == 0u64 {
+            stalls += 1u64
+            if stalls > 8u64 { break }
+            std.tasks.sleep(std.time.millis(100i64)) catch { _ => () }
+            continue
+        }
+        let send_len = umin(fr.body.len(), plan.end - pos + 1u64)
+        let (ok, sent) = deliver_bytes(raw, mut writer, fr.body.view_of(), pos, send_len)
+        pos += sent
+        if !ok { break }
+        stalls = 0u64
+        if pos > plan.end { break }
+        chunk_size = next_chunk(chunk_size)
+    }
+    writer_abort(move writer)
+}
+
+fn handle_connection(
+    p: Proxy,
+    raw: i32,
+) -> bool needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let maybe_head = read_request_head(raw)
+    let head = match maybe_head {
+        .Some(v) => v,
+        .None => {
+            let _ = send_status_error(raw, "400 Bad Request")
+            return false
+        },
+    }
+    let maybe_req = parse_request_head(head)
+    let req = match maybe_req {
+        .Some(v) => v,
+        .None => {
+            let _ = send_status_error(raw, "400 Bad Request")
+            return false
+        },
+    }
+    let ParsedRequest { method, target, range } = req
+    if method != "GET" && method != "HEAD" {
+        let _ = send_status_error(raw, "405 Method Not Allowed")
+        return false
+    }
+    let t_end = target.find("?") catch { std.NotFound { .. } => target.len() }
+    let path = substr(target, 0u64, t_end)
+    let segs = Vec.new<str>()
+    for part in path.split("/") {
+        if part.len() > 0u64 {
+            segs.push(part.clone())
+        }
+    }
+    if segs.len() != 2u64 {
+        let _ = send_status_error(raw, "404 Not Found")
+        return false
+    }
+    let token = segs[0].clone()
+    let track_id = segs[1].clone()
+    if !is_valid_video_id(track_id.clone()) {
+        let _ = send_status_error(raw, "404 Not Found")
+        return false
+    }
+    let want_token = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.token.clone() })
+    if token != want_token {
+        let _ = send_status_error(raw, "404 Not Found")
+        return false
+    }
+    let need_validate = claim_validation(p, track_id)
+    if need_validate {
+        let vid = track_id.clone()
+        scope {
+            let probe_task = fork {
+                validate_source(p, vid)
+            }
+            serve_track(p, raw, track_id, method, range)
+            // Finish the client response before waiting for the background probe.
+            let cfd = std.os.from_raw(raw)
+            std.sys.Net.close_quiet(move cfd)
+            let _ = std.tasks.Task.join_ok<()>(move probe_task)
+        }
+        true
+    } else {
+        serve_track(p, raw, track_id, method, range)
+        false
+    }
+}
+
+fn serve_one(
+    p: Proxy,
+) -> bool needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let lraw = std.sync.Shared.with_mutex<ProxyState, i32>(p.state, { st => st.listener_raw })
+    if lraw < 0i32 { return false }
+    let lfd = std.os.from_raw(lraw)
+    let accepted: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Net.accept(lfd)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    let _ = std.os.into_raw(move lfd)
+    let craw = match accepted {
+        .Some(client) => std.os.into_raw(move client),
+        .None => return false,
+    }
+    if std.sync.Shared.with_mutex<ProxyState, bool>(p.state, { st => st.stopping }) {
+        let wake = std.os.from_raw(craw)
+        std.sys.Net.close_quiet(move wake)
+        return false
+    }
+    let closed = handle_connection(p, craw)
+    if !closed {
+        let cfd = std.os.from_raw(craw)
+        std.sys.Net.close_quiet(move cfd)
+    }
+    true
+}
+
+/// Serves loopback connections, several at a time, until `Proxy.stop`.
+pub fn Proxy.serve(
+    p: Proxy,
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    scope {
+        let servers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _i in 0u64..PROXY_SERVERS {
+            let t = fork { while serve_one(p) {} }
+            servers.push_linear(move t)
+        }
+        std.Vec.drain_with(move servers, { move t =>
+            let _ = std.tasks.Task.join_ok<()>(move t)
+        })
+    }
+}
+
+fn cache_write_body(mut writer: AudioWriter, body: [u8], offset: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if writer_write(mut writer, offset, body) { return true }
+    writer_fail(mut writer)
+    false
+}
+
+/// Fetches the whole track into the audio cache now (blocking); `true` when cached.
+pub fn Proxy.keep(
+    p: Proxy,
+    id: str,
+) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let root = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.root.clone() })
+    if is_cached(root, id) { return true }
+    let limit = std.sync.Shared.with_mutex<ProxyState, u64>(p.state, { st => st.limit })
+    let maybe_src = get_source(p, id)
+    let src = match maybe_src {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let total = src.total
+    let have_pre = false
+    let pre = dummy_range()
+    let refreshes = 0u64
+    if total == 0u64 {
+        let outcome = fetch_resilient(p, id, 0u64, PROXY_FIRST_CHUNK - 1u64, refreshes)
+        refreshes = outcome.refreshes
+        if !outcome.ok { return false }
+        if outcome.fr.total > 0u64 {
+            total = outcome.fr.total
+        } else {
+            total = outcome.fr.body.len()
+        }
+        if total == 0u64 { return false }
+        pre = outcome.fr
+        have_pre = true
+    }
+    let maybe_writer = begin_write(root, id, src.ext, src.gain_db, total, limit)
+    let writer = match maybe_writer {
+        .Some(v) => v,
+        .None => return is_cached(root, id),
+    }
+    let pos = 0u64
+    let ok = true
+    let use_pre = have_pre
+    while pos < total {
+        if use_pre {
+            use_pre = false
+            if pre.start == pos && pre.body.len() > 0u64 {
+                let avail = umin(pre.body.len(), total - pos)
+                let pbody = pre.body.view_of()
+                if !cache_write_body(mut writer, pbody[0u64..avail], pos) {
+                    ok = false
+                    break
+                }
+                pos += avail
+                continue
+            }
+        }
+        let chunk_end = umin(pos + PROXY_MAX_CHUNK - 1u64, total - 1u64)
+        let outcome = fetch_resilient(p, id, pos, chunk_end, refreshes)
+        refreshes = outcome.refreshes
+        if !outcome.ok {
+            ok = false
+            break
+        }
+        let fr = outcome.fr
+        if fr.start != pos || fr.body.len() == 0u64 {
+            ok = false
+            break
+        }
+        if fr.total > 0u64 && fr.total != total {
+            total = fr.total
+        }
+        let send_len = umin(fr.body.len(), total - pos)
+        let fbody = fr.body.view_of()
+        if !cache_write_body(mut writer, fbody[0u64..send_len], pos) {
+            ok = false
+            break
+        }
+        pos += send_len
+    }
+    if !ok || pos < total {
+        writer_fail(mut writer)
+        writer_abort(move writer)
+        return false
+    }
+    writer_abort(move writer)
+    is_cached(root, id)
+}

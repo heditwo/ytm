@@ -1,0 +1,66 @@
+/// Finds an installed Chromium-family browser.
+namespace ytm.auth
+
+pub const BROWSER_NAMES: [str; 7] = [
+    "chromium",
+    "google-chrome-stable",
+    "google-chrome",
+    "brave",
+    "brave-browser",
+    "microsoft-edge-stable",
+    "vivaldi-stable",
+]
+
+pub const WINDOWS_BROWSER_NAMES: [str; 4] = ["chrome", "msedge", "brave", "vivaldi"]
+
+/// Windows browsers install outside `PATH`; Edge ships with Windows, so it comes last.
+pub const WINDOWS_INSTALL_DIRS: [(str, str); 10] = [
+    ("ProgramFiles", "Google/Chrome/Application/chrome.exe"),
+    ("ProgramFiles(x86)", "Google/Chrome/Application/chrome.exe"),
+    ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
+    ("ProgramFiles", "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ("ProgramFiles(x86)", "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ("LOCALAPPDATA", "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ("LOCALAPPDATA", "Vivaldi/Application/vivaldi.exe"),
+    ("ProgramFiles", "Vivaldi/Application/vivaldi.exe"),
+    ("ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"),
+    ("ProgramFiles", "Microsoft/Edge/Application/msedge.exe"),
+]
+
+/// Default install locations of Windows browsers, best first.
+pub fn windows_browser_paths() -> Vec<str> needs { std.sys.Env } {
+    let paths: Vec<str> = []
+    for (root, relative) in WINDOWS_INSTALL_DIRS {
+        if ytm.platform.env_dir(root) is .Some(dir) { paths.push(std.path.join(dir, relative)) }
+    }
+    paths
+}
+
+priv fn find_windows_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for name in WINDOWS_BROWSER_NAMES {
+        if ytm.platform.find_windows_program(.None, name) is .Some(path) { return .Some(path) }
+    }
+    for path in windows_browser_paths() {
+        if ytm.platform.is_file(path) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// Finds a Chromium-family browser on PATH (and in the Windows install folders), in the same order
+/// as the Rust client.
+pub fn find_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.host_is_windows() { return find_windows_browser() }
+    let path_env = std.sys.Env.var_non_empty("PATH") ?? ""
+    if path_env.is_empty() { return Option.None }
+    let dirs = path_env.split(":")
+    for name in BROWSER_NAMES {
+        for d in dirs {
+            let dir = if d.is_empty() { "." } else { d.clone() }
+            let candidate = std.path.join(dir, name)
+            if std.sys.Fs.exists(candidate) catch { std.sys.IoError { .. } => false } {
+                return Option.Some(candidate)
+            }
+        }
+    }
+    Option.None
+}
