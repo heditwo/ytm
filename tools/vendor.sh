@@ -84,39 +84,47 @@ run_tests() {
     (cd "$dir" && BLOOD_DB=$work/db blood test)
 }
 
+# Each letter has the command of its issue and the text that shows the problem.
 repro() {
-    local dir=$work/repro letter
+    local dir=$work/repro letter folder command expect
     fetch_source
     . "$root/tools/env.sh"
-    export BLOOD_DB=$work/db-repro
+    # Upstream looks for wgpu-native only in /usr/local.
+    export CPATH=${WGPU_NATIVE_DIR:-$HOME/.local/opt/wgpu-native}/include
     [[ $# -gt 0 ]] || set -- a b b2 c d e f g h i j k l m n o
     rm -rf "$dir"
     cp -r "$root/vendor/repro" "$dir"
     cp -r "$source/pkg/ui" "$source/pkg/abi" "$source/pkg/verify" "$dir/ui/pkg/"
     for letter in "$@"; do
-        local command env=()
+        folder=$letter
         case $letter in
-            a) command="blood pkg lock && blood build app.main -o out" env=(-u BLOOD_CC) ;;
-            b | b2) command="blood build pkg -o out" env=(-u BLOOD_CC) ;;
-            c) command="blood test pkg" env=(BLOOD_CC="$dir/c/pkg/ccwrap") ;;
-            d) command="blood test good" ;;
-            o) command="blood test app" ;;
-            h) command="blood build repro_h.main -o out && ./out --headless-render out.png && [ \"\$(magick out.png -format '%[pixel:p{100,100}]' info:)\" = 'srgb(200,0,0)' ]" ;;
-            k | m) command="blood test pkg/repro_$letter" ;;
-            [e-n]) command="blood test pkg/repro/repro_${letter}_tests.blood" ;;
+            a) command="blood pkg lock && env -u BLOOD_CC blood build app.main -o out" expect="inline assembly is disabled" ;;
+            b) command="env -u BLOOD_CC blood build pkg -o out" expect="is not allowed in 'c_flags'" ;;
+            b2) command="env -u CPATH -u BLOOD_CC blood build pkg -o out" expect="'webgpu/webgpu.h' file not found" ;;
+            c) command="env -u CI -u BLOOD_CPU BLOOD_CC=\$PWD/pkg/ccwrap blood test pkg" expect="__blood_heap_allocs: TLS definition" ;;
+            d) command="blood test good" expect="bad/bad.blood" ;;
+            o) command="blood test app" expect="a closure is second-class" ;;
+            h) command="blood build repro_h.main -o out && ./out --headless-render out.png && magick out.png -format '%[pixel:p{200,20}]' info:" expect="(0,200,0" ;;
+            k) command="blood test pkg/repro_k" expect="no method" ;;
+            m) command="blood test pkg/repro_m" expect="extra_struct_field: line_height" ;;
+            i) command="blood test pkg/repro/repro_i_tests.blood" expect="rejected dot_call: text_fit" ;;
+            e) command="blood test pkg/repro/repro_e_tests.blood" expect="repro_e_tests.blood:34" ;;
+            f) command="blood test pkg/repro/repro_f_tests.blood" expect="repro_f_tests.blood:33" ;;
+            g) command="blood test pkg/repro/repro_g_tests.blood" expect="repro_g_tests.blood:52" ;;
+            j) command="blood test pkg/repro/repro_j_tests.blood" expect="repro_j_tests.blood:9)" ;;
+            l) command="blood test pkg/repro/repro_l_tests.blood" expect="repro_l_tests.blood:34" ;;
+            n) command="blood test pkg/repro/repro_n_tests.blood" expect="repro_n_tests.blood:40" ;;
             *) usage ;;
         esac
-        local folder=$dir/$letter
-        [[ $letter == [e-n] ]] && folder=$dir/ui
-        if (cd "$folder" && env "${env[@]}" sh -c "$command") > "$dir/$letter.log" 2>&1; then
-            echo "$letter: works, no longer reproduced"
+        [[ $letter != [e-n] ]] || folder=ui
+        (cd "$dir/$folder" && BLOOD_DB=$work/db-$folder sh -c "$command") > "$dir/$letter.log" 2>&1 || true
+        if grep -qF "$expect" "$dir/$letter.log"; then
+            echo "$letter: reproduced"
         else
-            echo "$letter: reproduced: $(grep -m1 -iE 'error|refused|assert' "$dir/$letter.log" | cut -c1-140)"
+            echo "$letter: not reproduced, see $dir/$letter.log"
         fi
     done
-    echo "logs: $dir"
 }
-
 case ${1:-} in
     check) check ;;
     tree) make_tree "${2:?usage: vendor.sh tree DIR}" ;;

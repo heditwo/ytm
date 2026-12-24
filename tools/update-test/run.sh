@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end update test in the Windows 11 VM (~/Work/vms/win11).
+# End-to-end update test in the Windows 11 VM.
 #
-# Usage: scripts/test-update/run-test.sh [a] [b] [c] [d]
+# Usage: tools/update-test/run.sh [a] [b] [c] [d]
 #   a  CLI update from the install folder, then start the GUI to clean *.old
 #   b  GUI auto-update, "Update ready · Restart" pill, click Restart
 #   c  checksum mismatch is refused and changes nothing
@@ -9,7 +9,7 @@
 #   With no arguments, runs a b c d in order.
 #
 # Env:
-#   OUTDIR        packages from prepare-packages.sh (default ~/Work/worktrees/ytm/update-test-out)
+#   OUTDIR        packages from prepare.sh (default ~/Work/worktrees/ytm/update-test-out)
 #   OLD_VERSION   default 0.1.2, the last Rust version
 #   NEW_VERSION   default 0.2.0
 #   PORT          good release server port (default 18080)
@@ -18,8 +18,8 @@
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-vm="$root/scripts/test-update/vm.sh"
-vm_dir=/home/hedi/Work/vms/win11
+vm="$root/tools/update-test/vm.sh"
+vm_dir=${YTM_VM_DIR:-$HOME/Work/vms/win11}
 outdir=${OUTDIR:-$HOME/Work/worktrees/ytm/update-test-out}
 oldver=${OLD_VERSION:-0.1.2}
 newver=${NEW_VERSION:-0.2.0}
@@ -61,7 +61,7 @@ start_server() {
     rm -f "$log"
     local args=(--dir "$dir" --version "$ver" --port "$p" --log "$log")
     [[ -n $sums ]] && args+=(--sums "$sums")
-    setsid nohup python3 "$root/scripts/test-update/fake-release.py" "${args[@]}" >> "$logs/server-$p.console" 2>&1 < /dev/null &
+    setsid nohup python3 "$root/tools/update-test/fake-release.py" "${args[@]}" >> "$logs/server-$p.console" 2>&1 < /dev/null &
     server_pids[$p]=$!
     for _ in $(seq 1 50); do
         curl -sf "http://127.0.0.1:$p/health" >/dev/null 2>&1 && break
@@ -487,8 +487,8 @@ PSEOF
 }
 
 # Prepare release directories from the built packages.
-[[ -f "$outdir/v$oldver/ytm-windows-x86_64.zip" ]] || { echo "missing old package $outdir/v$oldver/ytm-windows-x86_64.zip; run prepare-packages.sh $oldver $newver" >&2; exit 2; }
-[[ -f "$outdir/v$newver/ytm-windows-x86_64.zip" ]] || { echo "missing new package $outdir/v$newver/ytm-windows-x86_64.zip; run prepare-packages.sh $oldver $newver" >&2; exit 2; }
+[[ -f "$outdir/v$oldver/ytm-windows-x86_64.zip" ]] || { echo "missing old package $outdir/v$oldver/ytm-windows-x86_64.zip; run prepare.sh $oldver $newver" >&2; exit 2; }
+[[ -f "$outdir/v$newver/ytm-windows-x86_64.zip" ]] || { echo "missing new package $outdir/v$newver/ytm-windows-x86_64.zip; run prepare.sh $oldver $newver" >&2; exit 2; }
 
 work="$logs/release"
 rel_good="$work/good"

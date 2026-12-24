@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Helpers to drive the Windows 11 VM in ~/Work/vms/win11 for update tests.
+# Helpers to drive the Windows 11 VM for the update test.
 #
 #   vm.sh ssh <command...>          run a raw command over SSH (remote default shell is PowerShell)
 #   vm.sh ps <script>               run a PowerShell script passed as one argument
@@ -11,7 +11,7 @@
 #   vm.sh task <script.cmd>         copy a .cmd file to C:\t\ytmtest.cmd and run it
 #                                  in the interactive desktop session as ytm
 #   vm.sh stop-ytm                  stop ytm processes and end task ytmtest
-#   vm.sh shot <name>               screenshot to ~/Work/vms/win11/logs/<name>.png
+#   vm.sh shot <name>               screenshot to $YTM_VM_DIR/logs/<name>.png
 #   vm.sh wait-file <winpath> <sec> wait until a Windows path exists
 #   vm.sh wait-gone <winpath> <sec> wait until a Windows path is gone
 #   vm.sh interactive-start         start the mouse/keyboard input helper in the session
@@ -20,7 +20,7 @@
 #   vm.sh type <text>               type text with SendKeys
 set -euo pipefail
 
-vm_dir=/home/hedi/Work/vms/win11
+vm_dir=${YTM_VM_DIR:-$HOME/Work/vms/win11}
 key=$vm_dir/id_ed25519
 ssh_opts=(-p 22220 -i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR)
 scp_opts=(-P 22220 -i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -q)

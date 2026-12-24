@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Collects the packages that run-test.sh updates from and to.
+# Collects the packages that run.sh updates from and to.
 #
-# Usage: scripts/test-update/prepare-packages.sh <old version> <new version> [new zip]
-#   e.g. prepare-packages.sh 0.1.2 0.2.0
+# Usage: tools/update-test/prepare.sh <old version> <new version> [new zip]
+#   e.g. prepare.sh 0.1.2 0.2.0
 #
 # The old version is the published release. The new one is a local build, by default
 # out/ytm-windows-x86_64.zip. Build it with that version (tools/version.sh 0.2.0), or the updated

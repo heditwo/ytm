@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Installs what CI needs on Ubuntu 24.04, at pinned versions. Also works as root in an ubuntu:24.04 container.
-#   ci-setup.sh linux     build the Linux app
-#   ci-setup.sh test      build and test it
-#   ci-setup.sh windows   cross-compile the Windows app (downloads the Windows SDK from Microsoft)
+# Installs what the build needs on Ubuntu 24.04, at pinned versions. Also works as root in an ubuntu:24.04 container.
+#   setup.sh linux     build the Linux app
+#   setup.sh test      build and test it
+#   setup.sh windows   cross-compile the Windows app (downloads the Windows SDK from Microsoft)
 set -euo pipefail
 
-mode=${1:?usage: tools/ci-setup.sh linux|test|windows}
+mode=${1:?usage: tools/setup.sh linux|test|windows}
 blood=0.0.19
 wgpu=v29.0.1.1
 wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a

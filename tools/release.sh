@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Sets the version, commits and pushes to main; CI builds and publishes v<version>, and every
 # installed copy with "Install updates automatically" on updates to it.
-# Usage: scripts/release.sh 0.2.0
+# Usage: tools/release.sh 0.2.0
 set -euo pipefail
-version=${1:?usage: scripts/release.sh <version>}
+version=${1:?usage: tools/release.sh <version>}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3" >&2; exit 1; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
