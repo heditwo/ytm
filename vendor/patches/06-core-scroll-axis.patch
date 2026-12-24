@@ -1,7 +1,32 @@
-diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
---- a/vendor/ui/a11y.blood	2026-12-23 03:49:47.692825676 -0500
-+++ b/vendor/ui/a11y.blood	2026-12-23 03:49:47.692877946 -0500
-@@ -255,7 +255,7 @@
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index e01548af07..09439bac91 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -20,7 +20,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ 
+ ## Conventions & caveats
+ 
+-- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
++- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
+ - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
+ - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
+ - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
+@@ -33,8 +33,9 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ - **Commands** — `cmds.after(delay, msg)` clamps negative durations to zero; `cmds.focus(key)` works in the same update that reveals an enabled target (dispatch refreshes the draft declaration before running effects), or clears focus when passed `ui.Id.none()`.
+ - **Single-line `TextField`** — `set`, `paste`, and `commit` normalize through `ui.field_single_line` (tabs and line breaks — CR, LF, CRLF as one, U+0085, U+2028, U+2029 — become spaces; other C0, DEL, and C1 controls are dropped). `set` moves the caret to the end and clears undo/redo; a changing `paste` adds a separate undo step and clears redo (pre-edit values exceeding `ui.FIELD_HISTORY_BYTES` clear the entire undo stack instead of being retained), and an empty normalized paste returns `.Handled` without changing selection.
+ - **Two-layer rendering & frost** — frames render in two layers (base and `Style.overlay: true`), each assigning ascending 8-bit draw bands (`0..=ui.engine.MAX_DRAW_BAND`, 255) and advancing the band when a later lower-rank primitive overlaps an earlier higher-rank primitive's clipped bounds, so `quad -> tri -> image -> stroke -> icon -> glyph` holds within each band (or once band 255 saturates). On macOS, `ui.engine.QUAD_FROST` blurs the base layer once between the base pass and the overlay render pass, paints the `PIPE_FROST` backdrops before the overlay bands in that same pass, applies only to overlay quads, caps at `MAX_FROSTED` (8) per frame, skips `kind == 1`, opaque `kind == 0` (`fill[3] >= 0.996`), frost alpha not `> 0.004`, and sub-1 pt extents, and uses per-corner `radii`.
+-- **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`), while the default wheel handler consumes only `x`, `y`, and `dy`; `Input.Wheel` omits modifiers, so decode `ui.engine.HostEvent.mods` with `ui.engine.mac_mods` (on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits; macOS and Windows populate wheel modifier bits, while native Linux sends `0`).
++- **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`, `shift`), and the default wheel handler routes `dx` and Shift+`dy` to horizontal scroll containers before `dy` to vertical ones; on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits, macOS and Windows populate wheel modifier bits, while native Linux sends `0`.
+ - **Text overflow, wrapping & measurement** — `lint_layout_frame` passes empty `run_advances` and skips `AuditKind.TextOverflow`; call `ui.audit_frame_panes` with one advance in points per `fb.runs` entry (and `check_all_text_runs: true` to cover left-aligned single-line runs). Text runs taller than `size_pt * 2.2` take the wrapped multiline path unless `Style.text_trim: .Cap` is set on a non-field label. `v.measure_text`/`v.measure_bytes` cache strings up to 4096 bytes and may trigger up to 3 resolve-and-redraw retries (4 passes total), so avoid making stateful-control existence depend on an uncached measurement; snap manual fit offsets with `ui.snap_utf8_cluster`. `v.label_fit`/`v.text_fit`/`v.text_box_fit(text, ..., max_w)` truncate a single-line text leaf on a grapheme boundary with a trailing `…` through the measure cache, with zero heap allocations on warm frames.
++- **Scroll axes** — `v.scroll(key, b)` is a vertical column viewport, `v.scroll_x(key, b)` a horizontal row viewport that keeps its content's natural width, and `v.scroll_both(key, b)` a vertical column viewport that also pans horizontally; each has `open_*`/`_ctx` forms. Wheels route `dx` horizontally, Shift+wheel converts `dy` into horizontal panning, and a horizontal-only viewport takes a plain vertical wheel until its end before bubbling to an enclosing vertical viewport.
+ 
+ ## Check & test
+ 
+diff --git a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
+index b1a2fa61b5..1fde40887e 100644
+--- a/vendor/ui/a11y.blood
++++ b/vendor/ui/a11y.blood
+@@ -255,7 +255,7 @@ priv fn role_of(k: ui.engine.Kind, seat: ui.engine.Seat, clickable: bool) -> Opt
          ui.engine.Seat.Plain => if clickable { Option<ui.engine.Role>.Some { value: ui.engine.Role.Button } } else { match k {
              ui.engine.Kind.Row { align: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack => Option<ui.engine.Role>.Some { value: ui.engine.Role.Group }
              ui.engine.Kind.Grid { at: _, cols: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.Grid }
@@ -10,7 +35,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
              ui.engine.Kind.List { at: _ } => Option<ui.engine.Role>.Some { value: ui.engine.Role.List }
              ui.engine.Kind.Text => Option<ui.engine.Role>.Some { value: ui.engine.Role.Label }
              ui.engine.Kind.Button => Option<ui.engine.Role>.Some { value: ui.engine.Role.Button }
-@@ -295,7 +295,7 @@
+@@ -295,7 +295,7 @@ priv fn seat_all(decl: ui.engine.Decl, mut a: ui.engine.Access) {
  @budget(max_heap_allocs: 0)
  priv fn a11y_clips_children(decl: ui.engine.Decl, i: u64) -> bool {
      decl.clips_children(i)
@@ -19,7 +44,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
          || decl.kind[i] is ui.engine.Kind.List { at: _ }
  }
  
-@@ -439,7 +439,7 @@
+@@ -439,7 +439,7 @@ priv fn a11y_local_area(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, in
      let p = decl.parent[i]
      while p != ui.NO_NODE {
          let px = p.to_u64()
@@ -28,7 +53,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
          if decl.clips_children(px) {
              if !clipped {
                  edges = a11y_edges_from_rect(area)
-@@ -574,7 +574,7 @@
+@@ -574,7 +574,7 @@ priv fn a11y_emitted_ancestor_overflow(
              let anc = decl.parent[cu]
              while anc != ui.NO_NODE {
                  let au = anc.to_u64()
@@ -37,7 +62,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
                      in_scroll = true
                      break
                  }
-@@ -651,7 +651,7 @@
+@@ -651,7 +651,7 @@ priv fn visibility_signature(
              if end > hidden_until { hidden_until = end }
          }
          let k = decl.kind[i]
@@ -46,7 +71,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
              if geom_ok {
                  let end = decl.end[i].to_u64()
                  if a11y_viewport_open(shown, i, area) {
-@@ -758,7 +758,7 @@
+@@ -758,7 +758,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
              vis = vis.wrapping_mul(std.hash.FNV_PRIME)
              continue
          }
@@ -55,7 +80,7 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
              let end = decl.end[i].to_u64()
              if a11y_viewport_open(shown, i, area) {
                  if end > scroll_until { scroll_until = end }
-@@ -790,11 +790,11 @@
+@@ -790,11 +790,11 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
          if i < disabled_until { flags |= ui.DISABLED }
          else if (flags & ui.DISABLED) != 0 { disabled_until = decl.end[i].to_u64() }
          let seat: Seat = if a.seat.len() == 0 { .Plain } else { a.seat[i] }
@@ -69,10 +94,11 @@ diff -ruN a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
          }
          if role is .Some(value) {
              let p = decl.parent[i]
-diff -ruN a/vendor/ui/inspect/layout_lint.blood b/vendor/ui/inspect/layout_lint.blood
---- a/vendor/ui/inspect/layout_lint.blood	2026-12-23 03:49:47.695596298 -0500
-+++ b/vendor/ui/inspect/layout_lint.blood	2026-12-23 03:49:47.695636552 -0500
-@@ -175,7 +175,7 @@
+diff --git a/vendor/ui/inspect/layout_lint.blood b/vendor/ui/inspect/layout_lint.blood
+index 371972a7a6..d75a0144f8 100644
+--- a/vendor/ui/inspect/layout_lint.blood
++++ b/vendor/ui/inspect/layout_lint.blood
+@@ -175,7 +175,7 @@ priv fn ll_in_scroll_or_list(d: ui.engine.Decl, node: u64) -> bool {
      let p = d.parent[node]
      while p != ui.NO_NODE {
          let px = p.to_u64()
@@ -81,7 +107,7 @@ diff -ruN a/vendor/ui/inspect/layout_lint.blood b/vendor/ui/inspect/layout_lint.
          p = d.parent[px]
      }
      false
-@@ -304,7 +304,7 @@
+@@ -304,7 +304,7 @@ priv fn ll_check_rows_and_leaves(d: ui.engine.Decl, l: ui.engine.Laid, s: ui.eng
          let r = s.presented[i]
          let vis = s.alpha[i] > 0.02
          let dis = (marks[i] & LL_DISABLED) != 0u8
@@ -90,7 +116,7 @@ diff -ruN a/vendor/ui/inspect/layout_lint.blood b/vendor/ui/inspect/layout_lint.
          if interactive_ctrl && !dis && vis {
              if !(r.w > 0.0 && r.h > 0.0) {
                  ll_push(mut out, .ZeroSizeInteractive, i, i, "enabled interactive control collapsed to zero width or height", r, cfg.viewport, std.num.min<f32>(r.w, r.h), 0.0)
-@@ -564,7 +564,7 @@
+@@ -564,7 +564,7 @@ priv fn ll_check_squircle_clips(d: ui.engine.Decl, s: ui.engine.Shown, mut out:
      for i in 0..n {
          if !(s.alpha[i] > 0.02) { continue }
          let st = s.style[i]
@@ -99,10 +125,11 @@ diff -ruN a/vendor/ui/inspect/layout_lint.blood b/vendor/ui/inspect/layout_lint.
          let r = s.presented[i]
          if !ll_rect_finite(r) || !(r.w > 0.0 && r.h > 0.0) { continue }
          let (outer_rads, is_sq) = ui.engine.resolve_corners(st, r)
-diff -ruN a/vendor/ui/ios/surface.blood b/vendor/ui/ios/surface.blood
---- a/vendor/ui/ios/surface.blood	2026-12-23 03:49:47.695709712 -0500
-+++ b/vendor/ui/ios/surface.blood	2026-12-23 03:49:47.695721886 -0500
-@@ -83,11 +83,20 @@
+diff --git a/vendor/ui/ios/surface.blood b/vendor/ui/ios/surface.blood
+index 9d6a1621ea..1d643c0084 100644
+--- a/vendor/ui/ios/surface.blood
++++ b/vendor/ui/ios/surface.blood
+@@ -83,11 +83,20 @@ pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
  priv fn clamp_scroll<Msg>(mut w: ui.Scene<Msg>) -> bool {
      let moved = false
      for h in w.slab.out.hits {
@@ -127,10 +154,11 @@ diff -ruN a/vendor/ui/ios/surface.blood b/vendor/ui/ios/surface.blood
          }
      }
      moved
-diff -ruN a/vendor/ui/motion/morph.blood b/vendor/ui/motion/morph.blood
---- a/vendor/ui/motion/morph.blood	2026-12-23 03:49:47.695762873 -0500
-+++ b/vendor/ui/motion/morph.blood	2026-12-23 03:49:47.695775255 -0500
-@@ -60,7 +60,13 @@
+diff --git a/vendor/ui/motion/morph.blood b/vendor/ui/motion/morph.blood
+index b582dc1bdc..9932f50119 100644
+--- a/vendor/ui/motion/morph.blood
++++ b/vendor/ui/motion/morph.blood
+@@ -60,7 +60,13 @@ fn inherited(t: Tracks, e: Ephemera, d: Decl, row: u64, now: u64) -> [f32; 4] {
          offset[1] += y.x
          offset[2] += x.v
          offset[3] += y.v
@@ -145,33 +173,11 @@ diff -ruN a/vendor/ui/motion/morph.blood b/vendor/ui/motion/morph.blood
              let scroll = e.scroll_at(d.id[i], now)
              offset[1] -= scroll.x
              offset[3] -= scroll.v
-diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 03:49:47.690040573 -0500
-+++ b/vendor/ui/README.md	2026-12-23 03:49:47.690062100 -0500
-@@ -20,7 +20,7 @@
- 
- ## Conventions & caveats
- 
--- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
-+- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
- - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
- - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
- - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
-@@ -33,8 +33,9 @@
- - **Commands** — `cmds.after(delay, msg)` clamps negative durations to zero; `cmds.focus(key)` works in the same update that reveals an enabled target (dispatch refreshes the draft declaration before running effects), or clears focus when passed `ui.Id.none()`.
- - **Single-line `TextField`** — `set`, `paste`, and `commit` normalize through `ui.field_single_line` (tabs and line breaks — CR, LF, CRLF as one, U+0085, U+2028, U+2029 — become spaces; other C0, DEL, and C1 controls are dropped). `set` moves the caret to the end and clears undo/redo; a changing `paste` adds a separate undo step and clears redo (pre-edit values exceeding `ui.FIELD_HISTORY_BYTES` clear the entire undo stack instead of being retained), and an empty normalized paste returns `.Handled` without changing selection.
- - **Two-layer rendering & frost** — frames render in two layers (base and `Style.overlay: true`), each assigning ascending 8-bit draw bands (`0..=ui.engine.MAX_DRAW_BAND`, 255) and advancing the band when a later lower-rank primitive overlaps an earlier higher-rank primitive's clipped bounds, so `quad -> tri -> image -> stroke -> icon -> glyph` holds within each band (or once band 255 saturates). On macOS, `ui.engine.QUAD_FROST` blurs the base layer once between the base pass and the overlay render pass, paints the `PIPE_FROST` backdrops before the overlay bands in that same pass, applies only to overlay quads, caps at `MAX_FROSTED` (8) per frame, skips `kind == 1`, opaque `kind == 0` (`fill[3] >= 0.996`), frost alpha not `> 0.004`, and sub-1 pt extents, and uses per-corner `radii`.
--- **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`), while the default wheel handler consumes only `x`, `y`, and `dy`; `Input.Wheel` omits modifiers, so decode `ui.engine.HostEvent.mods` with `ui.engine.mac_mods` (on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits; macOS and Windows populate wheel modifier bits, while native Linux sends `0`).
-+- **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`, `shift`), and the default wheel handler routes `dx` and Shift+`dy` to horizontal scroll containers before `dy` to vertical ones; on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits, macOS and Windows populate wheel modifier bits, while native Linux sends `0`.
- - **Text overflow, wrapping & measurement** — `lint_layout_frame` passes empty `run_advances` and skips `AuditKind.TextOverflow`; call `ui.audit_frame_panes` with one advance in points per `fb.runs` entry (and `check_all_text_runs: true` to cover left-aligned single-line runs). Text runs taller than `size_pt * 2.2` take the wrapped multiline path unless `Style.text_trim: .Cap` is set on a non-field label. `v.measure_text`/`v.measure_bytes` cache strings up to 4096 bytes and may trigger up to 3 resolve-and-redraw retries (4 passes total), so avoid making stateful-control existence depend on an uncached measurement; snap manual fit offsets with `ui.snap_utf8_cluster`. `v.label_fit`/`v.text_fit`/`v.text_box_fit(text, ..., max_w)` truncate a single-line text leaf on a grapheme boundary with a trailing `…` through the measure cache, with zero heap allocations on warm frames.
-+- **Scroll axes** — `v.scroll(key, b)` is a vertical column viewport, `v.scroll_x(key, b)` a horizontal row viewport that keeps its content's natural width, and `v.scroll_both(key, b)` a vertical column viewport that also pans horizontally; each has `open_*`/`_ctx` forms. Wheels route `dx` horizontally, Shift+wheel converts `dy` into horizontal panning, and a horizontal-only viewport takes a plain vertical wheel until its end before bubbling to an enclosing vertical viewport.
- 
- ## Check & test
- 
-diff -ruN a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.blood
---- a/vendor/ui/routing/authority.blood	2026-12-23 03:49:47.695994445 -0500
-+++ b/vendor/ui/routing/authority.blood	2026-12-23 03:49:47.696012205 -0500
-@@ -124,7 +124,7 @@
+diff --git a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.blood
+index 9a5bb5d7d3..72f8972363 100644
+--- a/vendor/ui/routing/authority.blood
++++ b/vendor/ui/routing/authority.blood
+@@ -124,7 +124,7 @@ priv fn set_node_editor(mut m: Membership, i: u64, ed: EditorTarget) {
  
  @budget(max_heap_allocs: 0)
  fn role_tag(d: Decl, i: u64) -> Action {
@@ -180,7 +186,7 @@ diff -ruN a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.bloo
      if d.msg[i] is .Some(_) { return .Press }
      if d.kind[i] is .Button {
          if is_draggable_node(d, i) { .Press } else { .Field }
-@@ -219,14 +219,14 @@
+@@ -219,14 +219,14 @@ fn mark_paths(mut m: Membership, d: Decl, fields: [FieldBinding]) {
      let have = m.flags.len()
      let keep = if have < n { have } else { n }
      for i in 0..keep {
@@ -197,10 +203,11 @@ diff -ruN a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.bloo
          }
      }
      reset_slots(mut m.mark, n)
-diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
---- a/vendor/ui/routing/ephemera.blood	2026-12-23 03:49:47.696080139 -0500
-+++ b/vendor/ui/routing/ephemera.blood	2026-12-23 03:49:47.696095152 -0500
-@@ -30,9 +30,10 @@
+diff --git a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
+index 0d2f22e2bf..0e89f3f2a9 100644
+--- a/vendor/ui/routing/ephemera.blood
++++ b/vendor/ui/routing/ephemera.blood
+@@ -30,9 +30,10 @@ pub struct Preedit {
      end: u64 = 0
  }
  
@@ -213,7 +220,7 @@ diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
  
  /// Active pointer-drag gesture latched on `Input.Down`, capturing the owner and start geometry.
  @derive(Copy, Eq)
-@@ -411,7 +412,7 @@
+@@ -411,7 +412,7 @@ priv fn scroll_victim(scroll: Vec<ui.engine.ScrollAt>, t_ns: u64) -> u64 {
      for i in 0..scroll.len() {
          let s = scroll[i]
          if s.touched < any_ts { any_ts = s.touched; any_ix = i }
@@ -222,7 +229,7 @@ diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
              has_idle = true
              idle_ts = s.touched
              idle_ix = i
-@@ -420,52 +421,83 @@
+@@ -420,52 +421,83 @@ priv fn scroll_victim(scroll: Vec<ui.engine.ScrollAt>, t_ns: u64) -> u64 {
      if has_idle { idle_ix } else { any_ix }
  }
  
@@ -321,7 +328,7 @@ diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
      if i < n {
          if changed { e.scroll[i] = entry }
      } else if n < e.scroll_cap {
-@@ -476,16 +508,29 @@
+@@ -476,16 +508,29 @@ priv fn scroll_set(mut e: ui.engine.Ephemera, id: ui.Id, y: ui.engine.Sprung, t_
      } else {
          return false
      }
@@ -355,7 +362,7 @@ diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
  }
  
  /// A trackpad pan by `dy` over a view `view` tall: past either end of `0..most` the content
-@@ -497,5 +542,18 @@
+@@ -497,5 +542,18 @@ pub fn Ephemera.pan(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, vi
      let top = ui.nonneg_f32(most)
      let y = ui.engine.band(ui.engine.unband(e.scroll_at(id, t_ns).x, top, view) + dy, top, view)
      let moving = if spring is .Some(_) { y } else { ui.engine.clamp(y, top) }
@@ -375,10 +382,11 @@ diff -ruN a/vendor/ui/routing/ephemera.blood b/vendor/ui/routing/ephemera.blood
 +    let y = scroll_y_spring(e, id)
 +    scroll_set(mut e, id, ui.engine.Sprung.from(spring, ui.motion.Pose { x: moving, v: 0.0 }, ui.engine.clamp(x, top), t_ns, 0.01), y, t_ns)
  }
-diff -ruN a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
---- a/vendor/ui/routing/projection.blood	2026-12-23 03:49:47.696151277 -0500
-+++ b/vendor/ui/routing/projection.blood	2026-12-23 03:49:47.696173443 -0500
-@@ -382,13 +382,17 @@
+diff --git a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
+index 661be3c02f..25a9374334 100644
+--- a/vendor/ui/routing/projection.blood
++++ b/vendor/ui/routing/projection.blood
+@@ -382,13 +382,17 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
                  let p_pres = shown.presented[p_ix]
                  p_dx = p_pres.x - laid.target[p_ix].x
                  p_dy = p_pres.y - laid.target[p_ix].y
@@ -399,7 +407,7 @@ diff -ruN a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.bl
                  if clips {
                      let (inner, own_r) = inner_clip_box(shown.style[p_ix], p_pres)
                      let (nc, nr) = clip_rounded_to(shown.clip[p_ix], shown.clip_radii_at(p_ix), inner, own_r)
-@@ -639,7 +643,7 @@
+@@ -639,7 +643,7 @@ fn is_container(k: ui.engine.Kind) -> bool {
  
  @budget(max_heap_allocs: 0)
  priv fn is_clickable(decl: ui.engine.Decl, i: u64, k: ui.engine.Kind) -> bool {
@@ -408,7 +416,7 @@ diff -ruN a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.bl
          || (decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable_node(decl, i) || is_input_handler_node(decl, i))))
  }
  
-@@ -738,7 +742,7 @@
+@@ -738,7 +742,7 @@ pub fn project_frame(decl: ui.engine.Decl, shown: ui.engine.Shown, mode: Project
          let run = live && (k is ui.engine.Kind.Text || k is ui.engine.Kind.Button)
          if live && std.f32.is_finite(alpha) && alpha > 0.0 {
              let clickable = is_clickable(decl, i, k)
@@ -417,7 +425,7 @@ diff -ruN a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.bl
              let backdrop = any_overlay && is_modal_backdrop(decl, i)
              if interactive || backdrop {
                  let clipped = clip_to(clip, at)
-@@ -806,7 +810,7 @@
+@@ -806,7 +810,7 @@ priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
  
  @budget(max_heap_allocs: 0)
  priv fn is_focusable_node(d: Decl, i: u64) -> bool {
@@ -426,10 +434,11 @@ diff -ruN a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.bl
  }
  
  /// Choose a focus ring against the same clipped button and modal rules as
-diff -ruN a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
---- a/vendor/ui/routing/routes.blood	2026-12-23 03:49:47.696396440 -0500
-+++ b/vendor/ui/routing/routes.blood	2026-12-23 03:49:47.696422027 -0500
-@@ -68,7 +68,7 @@
+diff --git a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
+index d99ff3e680..865c47342f 100644
+--- a/vendor/ui/routing/routes.blood
++++ b/vendor/ui/routing/routes.blood
+@@ -68,7 +68,7 @@ pub fn Scene.bind_messages<Msg>(mut w: Scene<Msg>) {
  namespace ui.engine
  
  @derive(Copy)
@@ -438,7 +447,7 @@ diff -ruN a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
  
  /// Unclipped presented bounds of one draggable control captured under a confirmed route stamp.
  @derive(Copy, Eq)
-@@ -281,18 +281,27 @@
+@@ -281,18 +281,27 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
          ui.authority.Region { x: rect.x, y: rect.y, w: rect.w, h: rect.h, target: .None }
      }
      if h.blocks { add_region(mut r, h.overlay, area) }
@@ -472,7 +481,7 @@ diff -ruN a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
      } else if target.action == Action.Field.to_u32() {
          push_field(mut r, target, decl, laid, shown, fields, stops, mut slide)
      } else if is_draggable_node(decl, h.node.to_u64()) {
-@@ -300,7 +309,7 @@
+@@ -300,7 +309,7 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
          let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
          r.staged.drags.push(DisplayedDrag { key: target.owner.key, rect: at })
      }
@@ -481,7 +490,7 @@ diff -ruN a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
          let i = h.node.to_u64()
          let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
          r.staged.inputs.push(DisplayedInput { key: target.owner.key, rect: at })
-@@ -359,7 +368,7 @@
+@@ -359,7 +368,7 @@ priv fn focused_offscreen_input(window: u64, m: Membership, d: Decl, shown: Show
      if i >= n || i >= shown.id.len() || i >= shown.presented.len() || i >= shown.alpha.len() || i >= shown.clip.len() {
          return .None
      }
@@ -490,9 +499,11 @@ diff -ruN a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
      if !std.f32.is_finite(shown.alpha[i]) || !(shown.alpha[i] > 0.0) { return .None }
      let at = shown.presented[i]
      if !std.f32.is_finite(at.w) || !std.f32.is_finite(at.h) || !(at.w > 0.0 && at.h > 0.0) { return .None }
-diff -ruN a/vendor/ui/scroll_axis_tests.blood b/vendor/ui/scroll_axis_tests.blood
---- a/vendor/ui/scroll_axis_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/scroll_axis_tests.blood	2026-12-23 03:49:47.696467969 -0500
+diff --git a/vendor/ui/scroll_axis_tests.blood b/vendor/ui/scroll_axis_tests.blood
+new file mode 100644
+index 0000000000..eee80983d9
+--- /dev/null
++++ b/vendor/ui/scroll_axis_tests.blood
 @@ -0,0 +1,271 @@
 +namespace ui.scroll_axis_tests
 +
@@ -765,10 +776,11 @@ diff -ruN a/vendor/ui/scroll_axis_tests.blood b/vendor/ui/scroll_axis_tests.bloo
 +    warm_axis_scroll_frames(mut w, mut app2, mut sh)
 +    assert std.perf.heap_allocs() == before
 +}
-diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
---- a/vendor/ui/slab/layout.blood	2026-12-23 03:49:47.696728627 -0500
-+++ b/vendor/ui/slab/layout.blood	2026-12-23 03:49:47.696756192 -0500
-@@ -93,7 +93,7 @@
+diff --git a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
+index 7c42b0cfcf..3c5ab1ae1c 100644
+--- a/vendor/ui/slab/layout.blood
++++ b/vendor/ui/slab/layout.blood
+@@ -93,7 +93,7 @@ priv fn resolved_base_at(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, laid: ui
      let inner = ui.nonneg_f32(h - pad_y(pad))
      let c0 = j + 1
      match kind {
@@ -777,7 +789,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let u: f32 = 0.0
              let d: f32 = 0.0
              loop (c: u64 = c0) {
-@@ -123,7 +123,7 @@
+@@ -123,7 +123,7 @@ priv fn resolved_base_at(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, laid: ui
              }
              pt + lead + resolved_base_at(decl, heights, laid, c0, ch, true)
          }
@@ -786,7 +798,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let (sy0, view_h) = inset_span(0.0, h, border_w_of(decl, j))
              let s_inner = ui.nonneg_f32(view_h - pad_y(pad))
              let ch = clamp_h(decl, c0, if heights[c0] is ui.Sizing.Fill { col_fill_share(decl, heights, laid, j, s_inner) } else { laid.nat[c0].h })
-@@ -517,7 +517,7 @@
+@@ -517,7 +517,7 @@ priv fn fit_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizi
              laid.base[i] = laid.nat[i].h
              0.0
          }
@@ -795,7 +807,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let sum: f32 = 0.0
              let count: u64 = 0
              loop (j: u64 = i + 1) {
-@@ -530,7 +530,7 @@
+@@ -530,7 +530,7 @@ priv fn fit_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizi
              sum + gaps(decl, i, count) + px
          }
          ui.engine.Kind.Grid { at, cols } => fit_tracks(decl, i, at.to_u64(), cols.to_u64(), mut laid) + px
@@ -804,7 +816,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
      }
      laid.nat[i].w = clamp_w(decl, i, fixed_or(widths[i], content))
  }
-@@ -607,7 +607,12 @@
+@@ -607,7 +607,12 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
                  laid.nat[i].h = clamp_h(decl, i, fixed_or(heights[i], ink.h + pad_y(pad)))
              }
          }
@@ -818,7 +830,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let fixed_total: f32 = 0.0
              let hug_wanted: f32 = 0.0
              let fill_nat: f32 = 0.0
-@@ -639,9 +644,9 @@
+@@ -639,9 +644,9 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
              }
              let gap = gap_of(decl, i)
              let gap_total = gaps(decl, i, count)
@@ -831,7 +843,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let hug_cap = if !hugs_fit && hugs > 1u64 {
                  row_hug_cap(decl, widths, laid, i, end, hug_total, hugs)
              } else { hug_total }
-@@ -682,7 +687,7 @@
+@@ -682,7 +687,7 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
              }
              let justify = decl.justify[i]
              if !(justify is ui.Justify.Start) && count > 0u64 {
@@ -840,7 +852,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
                  if lead != 0.0 || extra_gap > 0.0 {
                      let step_gap = gap + extra_gap
                      let jx = x0 + lead
-@@ -736,7 +741,7 @@
+@@ -736,7 +741,7 @@ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Siz
              let room = if unnarrowed && px > 0.0 { more(inner_w, widest(decl, i, laid)) } else { inner_w }
              stretch_w(decl, widths, i, x0, room, align, mut laid)
          }
@@ -849,7 +861,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let room = if unnarrowed && px > 0.0 { more(inner_w, widest(decl, i, laid)) } else { inner_w }
              stretch_w(decl, widths, i, x0, room, ui.Align.Start, mut laid)
          }
-@@ -833,7 +838,7 @@
+@@ -833,7 +838,7 @@ priv fn fit_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: u
      let py = pad_y(pad)
      let natural = match decl.kind[i] {
          ui.engine.Kind.Text | ui.engine.Kind.Button | ui.engine.Kind.Spacer | ui.engine.Kind.Icon | ui.engine.Kind.Surface { slot: _ } => return
@@ -858,7 +870,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let up: f32 = 0.0
              let down: f32 = 0.0
              let tall: f32 = 0.0
-@@ -871,7 +876,7 @@
+@@ -871,7 +876,7 @@ priv fn fit_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: u
              }
              tall + py
          }
@@ -867,7 +879,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
      }
      let h = clamp_h(decl, i, fixed_or(heights[i], natural))
      laid.nat[i].h = h
-@@ -900,6 +905,46 @@
+@@ -900,6 +905,46 @@ pub fn scroll_viewport_h(decl: ui.engine.Decl, i: u64, r: ui.Rect) -> f32 {
      if vw > 0.0 && vh > 0.0 { vh } else { 0.0 }
  }
  
@@ -914,7 +926,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
  /// Pass 2 down: node `i` has its height; each child gets its height and y.
  @budget(max_heap_allocs: 0)
  priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: ui.engine.Laid) {
-@@ -913,7 +958,7 @@
+@@ -913,7 +958,7 @@ priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid:
      let y0 = r.y + ui.nonneg_f32(pad.top)
      match decl.kind[i] {
          ui.engine.Kind.Col { align: _ } => stack_h(decl, heights, i, mut laid, y0, inner_h, true, decl.justify[i])
@@ -923,7 +935,7 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let (sy0, view_h) = inset_span(r.y, r.h, border_w_of(decl, i))
              stack_h(decl, heights, i, mut laid, sy0 + ui.nonneg_f32(pad.top), ui.nonneg_f32(view_h - pad_y(pad)), true, ui.Justify.Start)
          }
-@@ -953,7 +998,7 @@
+@@ -953,7 +998,7 @@ priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid:
                  }
              }
          }
@@ -932,10 +944,11 @@ diff -ruN a/vendor/ui/slab/layout.blood b/vendor/ui/slab/layout.blood
              let row_base: f32 = if align == ui.Align.Baseline { resolved_base_at(decl, heights, laid, i, r.h, false) } else { 0.0 }
              loop (j: u64 = i + 1) {
                  if j >= end { break () }
-diff -ruN a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
---- a/vendor/ui/slab/slab.blood	2026-12-23 03:49:47.696845480 -0500
-+++ b/vendor/ui/slab/slab.blood	2026-12-23 03:49:47.696888995 -0500
-@@ -63,7 +63,8 @@
+diff --git a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
+index dc7d10a4a2..02e0ac90a3 100644
+--- a/vendor/ui/slab/slab.blood
++++ b/vendor/ui/slab/slab.blood
+@@ -63,7 +63,8 @@ pub fn GridTrack.auto() -> ui.GridTrack { ui.GridTrack.Auto }
  
  namespace ui.engine
  
@@ -945,7 +958,7 @@ diff -ruN a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
  /// `Stack` lays its children over each other; a `Grid`'s columns are `cols` tracks of
  /// `Decl.tracks` from `at`, filled row by row; a `List` realizes a window of a `VList` whose
  /// placement is `Decl.lists[at]`.
-@@ -74,6 +75,8 @@
+@@ -74,6 +75,8 @@ pub enum Kind {
      Stack
      Grid { at: u32, cols: u32 }
      Scroll
@@ -954,7 +967,7 @@ diff -ruN a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
      List { at: u32 }
      Text
      Button
-@@ -82,6 +85,27 @@
+@@ -82,6 +85,27 @@ pub enum Kind {
      Surface { slot: u32 }
  }
  
@@ -982,10 +995,11 @@ diff -ruN a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
  namespace ui
  
  /// What a `Kind.Icon` leaf renders into `FrameBuffers.icons`.
-diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
---- a/vendor/ui/step.blood	2026-12-23 03:49:47.696935486 -0500
-+++ b/vendor/ui/step.blood	2026-12-23 03:49:47.696990833 -0500
-@@ -96,9 +96,11 @@
+diff --git a/vendor/ui/step.blood b/vendor/ui/step.blood
+index 1a1eab2eb3..28e550d487 100644
+--- a/vendor/ui/step.blood
++++ b/vendor/ui/step.blood
+@@ -96,9 +96,11 @@ pub enum Input {
          phase: ui.ScrollPhase = ui.ScrollPhase.None
          momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None
          precise: bool = false
@@ -998,7 +1012,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
      Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
      /// Active IME preedit updated in the focused field; an empty `text` clears composition.
      Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
-@@ -1845,8 +1847,8 @@
+@@ -1845,8 +1847,8 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
          ui.Input.Move { x, y } => ui.Input.Move { x, y }
          ui.Input.Down { x, y } => ui.Input.Down { x, y }
          ui.Input.Up { x, y } => ui.Input.Up { x, y }
@@ -1009,7 +1023,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
          ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
          ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
          ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
-@@ -2664,10 +2666,10 @@
+@@ -2664,10 +2666,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
              let p = apply_input_plan(mut d, mut w, move plan)
              return (move d, move p)
          }
@@ -1022,7 +1036,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
                  return (move d, move pr)
              }
              let plan = ui.input_begin(mut w, ev, serial)
-@@ -3657,6 +3659,10 @@
+@@ -3657,6 +3659,10 @@ pub fn Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
      w.slab.v.springs.rebase(now_ns)
      w.draft.springs.rebase(now_ns)
      for sc in mut w.eph.scroll {
@@ -1033,7 +1047,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
          if sc.y.start_ns == 0u64 && sc.y.end_ns > 0u64 {
              sc.y.start_ns = now_ns
              sc.y.end_ns = sat_add_u64(sc.y.end_ns, now_ns)
-@@ -3691,19 +3697,31 @@
+@@ -3691,19 +3697,31 @@ priv fn sync_hover_state(mut shown: ui.engine.Shown, mut out: ui.engine.Projecte
  }
  
  @budget(max_heap_allocs: 0)
@@ -1071,7 +1085,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
          cursor = idx
      }
      if moved { w.scroll_moved = true }
-@@ -3711,12 +3729,25 @@
+@@ -3711,12 +3729,25 @@ fn on_wheel<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameK
  }
  
  @budget(max_heap_allocs: 0)
@@ -1099,7 +1113,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
      if moved { w.scroll_moved = true }
      paint_if(moved)
  }
-@@ -3895,8 +3926,8 @@
+@@ -3895,8 +3926,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
              }
              (need, .Done)
          }
@@ -1110,10 +1124,11 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
          ui.Input.Key { key, mods } => {
              let reveal = w.eph.pointer_focus
              w.eph.pointer_focus = false
-diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
---- a/vendor/ui/view.blood	2026-12-23 03:49:47.697118820 -0500
-+++ b/vendor/ui/view.blood	2026-12-23 03:49:47.697212821 -0500
-@@ -681,6 +681,22 @@
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index ccc336d964..5fa8bbc6ea 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -681,6 +681,22 @@ pub fn View.open_scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Gro
      open_box_id(mut v, id, ui.engine.Kind.Scroll, b.gap, b)
  }
  
@@ -1136,7 +1151,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// Opens a grid whose columns are `cols`, filled row by row. Close with `View.end`.
  pub fn View.open_grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack]) -> ui.Group {
      let at = v.decl.tracks.len().to_u32()
-@@ -766,6 +782,22 @@
+@@ -766,6 +782,22 @@ pub fn View.scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.
      body(mut v)
  }
  
@@ -1159,7 +1174,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// Declares a scoped repeated row keyed by `ix` (same identity domain as `item`).
  @inline
  pub fn View.row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
-@@ -916,6 +948,22 @@
+@@ -916,6 +948,22 @@ pub fn View.scroll_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C,
      body(mut v, ctx)
  }
  
@@ -1182,7 +1197,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// Declares a scoped grid whose columns are `cols`, forwarding borrowed context `ctx` into `body`.
  @inline
  pub fn View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], ctx: C, body: |mut ui.View<Msg>, C| -> ()) {
-@@ -1518,7 +1566,7 @@
+@@ -1518,7 +1566,7 @@ priv fn last_click_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
  pub fn View.on_click<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
      let .Some(node) = last_click_node(v) else { return }
      let ix = node.to_u64()
@@ -1191,7 +1206,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      if v.decl.kind[ix] is ui.engine.Kind.Button && v.decl.msg[ix] is .None && ui.engine.field_flags(v.decl, ix).1 {
          return
      }
-@@ -1807,7 +1855,7 @@
+@@ -1807,7 +1855,7 @@ pub fn mark_draggable_last<Msg>(mut v: ui.View<Msg>) -> bool {
      let ix = n - 1u64
      let node = ix.to_u32()
      let k = v.decl.kind[ix]
@@ -1200,7 +1215,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      if k is ui.engine.Kind.Button && v.decl.msg[ix] is .None && ui.engine.field_flags(v.decl, ix).1 {
          return false
      }
-@@ -1846,7 +1894,7 @@
+@@ -1846,7 +1894,7 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
      let node = v.last_closed
      let ix = node.to_u64()
      if ix < v.msg_floor || ix >= v.decl.len() { return false }
@@ -1209,10 +1224,11 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      let n = v.decl.marks.len()
      let lo: u64 = 0u64
      let hi: u64 = n
-diff -ruN a/vendor/ui/window/core.blood b/vendor/ui/window/core.blood
---- a/vendor/ui/window/core.blood	2026-12-23 03:49:47.697551441 -0500
-+++ b/vendor/ui/window/core.blood	2026-12-23 03:49:47.697601157 -0500
-@@ -474,7 +474,8 @@
+diff --git a/vendor/ui/window/core.blood b/vendor/ui/window/core.blood
+index a97863c120..23dc4569cf 100644
+--- a/vendor/ui/window/core.blood
++++ b/vendor/ui/window/core.blood
+@@ -474,7 +474,8 @@ pub fn ShellCore.present_args(c: ui.engine.ShellCore, kind: ui.engine.FrameKind,
  
  /// This event as the input a frame takes, if it maps directly. Desktop, iOS, and Web hosts share
  /// one `EV_SCROLL` wire (content-motion sign: `+a` content right, `+b` content down); this decoder
@@ -1222,7 +1238,7 @@ diff -ruN a/vendor/ui/window/core.blood b/vendor/ui/window/core.blood
  pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32) -> Option<ui.Input> {
      if ev.kind == ui.engine.EV_TICK {
          Option<ui.Input>.Some { value: ui.Input.Tick { now_ns: ev.t_ns } }
-@@ -496,6 +497,7 @@
+@@ -496,6 +497,7 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32)
                  phase: ui.engine.wheel_phase(ev.mods)
                  momentum_phase: ui.engine.wheel_momentum_phase(ev.mods)
                  precise: ui.engine.wheel_precise(ev.mods)

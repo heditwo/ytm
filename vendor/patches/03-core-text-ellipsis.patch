@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 03:49:47.677121454 -0500
-+++ b/vendor/ui/README.md	2026-12-23 03:49:47.677141295 -0500
-@@ -33,7 +33,7 @@
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index e54a2541bf..1161704fb6 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -33,7 +33,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
  - **Single-line `TextField`** — `set`, `paste`, and `commit` normalize through `ui.field_single_line` (tabs and line breaks — CR, LF, CRLF as one, U+0085, U+2028, U+2029 — become spaces; other C0, DEL, and C1 controls are dropped). `set` moves the caret to the end and clears undo/redo; a changing `paste` adds a separate undo step and clears redo (pre-edit values exceeding `ui.FIELD_HISTORY_BYTES` clear the entire undo stack instead of being retained), and an empty normalized paste returns `.Handled` without changing selection.
  - **Two-layer rendering & frost** — frames render in two layers (base and `Style.overlay: true`), each assigning ascending 8-bit draw bands (`0..=ui.engine.MAX_DRAW_BAND`, 255) and advancing the band when a later lower-rank primitive overlaps an earlier higher-rank primitive's clipped bounds, so `quad -> tri -> image -> stroke -> icon -> glyph` holds within each band (or once band 255 saturates). On macOS, `ui.engine.QUAD_FROST` blurs the base layer once between the base pass and the overlay render pass, paints the `PIPE_FROST` backdrops before the overlay bands in that same pass, applies only to overlay quads, caps at `MAX_FROSTED` (8) per frame, skips `kind == 1`, opaque `kind == 0` (`fill[3] >= 0.996`), frost alpha not `> 0.004`, and sub-1 pt extents, and uses per-corner `radii`.
  - **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`), while the default wheel handler consumes only `x`, `y`, and `dy`; `Input.Wheel` omits modifiers, so decode `ui.engine.HostEvent.mods` with `ui.engine.mac_mods` (on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits; macOS and Windows populate wheel modifier bits, while native Linux sends `0`).
@@ -10,9 +11,11 @@ diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
  
  ## Check & test
  
-diff -ruN a/vendor/ui/text_fit_tests.blood b/vendor/ui/text_fit_tests.blood
---- a/vendor/ui/text_fit_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/text_fit_tests.blood	2026-12-23 03:49:47.677194215 -0500
+diff --git a/vendor/ui/text_fit_tests.blood b/vendor/ui/text_fit_tests.blood
+new file mode 100644
+index 0000000000..c2f77cf23b
+--- /dev/null
++++ b/vendor/ui/text_fit_tests.blood
 @@ -0,0 +1,110 @@
 +namespace ui.text_fit_tests
 +
@@ -124,10 +127,11 @@ diff -ruN a/vendor/ui/text_fit_tests.blood b/vendor/ui/text_fit_tests.blood
 +    let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
 +    true
 +}
-diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
---- a/vendor/ui/view.blood	2026-12-23 03:49:47.677231189 -0500
-+++ b/vendor/ui/view.blood	2026-12-23 03:49:47.677360020 -0500
-@@ -460,6 +460,9 @@
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index 71748138e9..e7a7e71ae2 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -460,6 +460,9 @@ priv fn resolve_style_slot(d: ui.engine.Decl, style: ui.StyleId) -> u32 {
  }
  
  /// Appends one node under the open container: its `Id` is the container's `Id` and `key`.
@@ -137,7 +141,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  priv fn put<Msg>(mut v: ui.View<Msg>, key: str, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str) -> u32 {
      let id = scope_id(v).child(key)
      put_id_styled(mut v, id, kind, w, h, gap, msg, text, ui.Font.body(), 0u32)
-@@ -477,6 +480,13 @@
+@@ -477,6 +480,13 @@ priv fn put_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.
  }
  
  priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str, font: ui.Font, style_slot: u32) -> u32 {
@@ -151,7 +155,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      let ix = v.decl.id.len()
      let depth = v.open.len()
      let parent = if depth > 0 { v.open[depth - 1] } else { ui.NO_NODE }
-@@ -496,15 +506,58 @@
+@@ -496,15 +506,58 @@ priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind,
      v.decl.snap.push(false)
      v.decl.pad.push(ui.Insets.unset())
      v.decl.msg.push(msg)
@@ -213,7 +217,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  // Keep `open_box_id` and `View.open_*` out-of-line (never `@inline(always)`) so caller code size
  // and L1i stay flat across dense views.
  priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, gap: f32, b: ui.Box) -> ui.Group {
-@@ -1353,12 +1406,38 @@
+@@ -1353,12 +1406,38 @@ pub fn View.label_styled<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId)
      let _ = put_id_styled(mut v, id, ui.engine.Kind.Text, ui.Sizing.Hug, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot)
  }
  

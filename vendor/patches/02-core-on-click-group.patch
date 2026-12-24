@@ -1,6 +1,21 @@
-diff -ruN a/vendor/ui/on_click_group_tests.blood b/vendor/ui/on_click_group_tests.blood
---- a/vendor/ui/on_click_group_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/on_click_group_tests.blood	2026-12-23 03:49:47.675391466 -0500
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index e8bac11839..e54a2541bf 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -20,7 +20,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ 
+ ## Conventions & caveats
+ 
+-- **`v.on_click(move msg)`** — attaches to the last declared node in the current `View.scope`, makes it pointer- and keyboard-focusable, and replaces any prior message in place; it is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
++- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
+ - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
+ - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
+ - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
+diff --git a/vendor/ui/on_click_group_tests.blood b/vendor/ui/on_click_group_tests.blood
+new file mode 100644
+index 0000000000..febaa4da38
+--- /dev/null
++++ b/vendor/ui/on_click_group_tests.blood
 @@ -0,0 +1,120 @@
 +namespace ui.on_click_group_tests
 +
@@ -122,22 +137,11 @@ diff -ruN a/vendor/ui/on_click_group_tests.blood b/vendor/ui/on_click_group_test
 +    let app = App {}
 +    warm_rebuilds(mut w, mut app, mut sh)
 +}
-diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 03:49:47.675316869 -0500
-+++ b/vendor/ui/README.md	2026-12-23 03:49:47.675345217 -0500
-@@ -20,7 +20,7 @@
- 
- ## Conventions & caveats
- 
--- **`v.on_click(move msg)`** — attaches to the last declared node in the current `View.scope`, makes it pointer- and keyboard-focusable, and replaces any prior message in place; it is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
-+- **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll` container, or on a text-field `Button`.
- - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
- - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
- - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
-diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
---- a/vendor/ui/view.blood	2026-12-23 03:49:47.675536357 -0500
-+++ b/vendor/ui/view.blood	2026-12-23 03:49:47.675613311 -0500
-@@ -1407,11 +1407,11 @@
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index 59de170f6c..71748138e9 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -1407,11 +1407,11 @@ pub fn View.button_box<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: ui.Siz
      let _ = put_styled(mut v, key, .Button, w, h, 0.0, .Some(at), label, style)
  }
  
@@ -153,7 +157,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// `Button` (which owns a field binding rather than a press message).
  /// Index of the last node declared in the current `View.scope`, or `.None` when none exists yet.
  @inline(always)
-@@ -1421,8 +1421,19 @@
+@@ -1421,8 +1421,19 @@ fn last_scoped_node<Msg>(v: ui.View<Msg>) -> Option<u32> {
      if n <= v.msg_floor { .None } else { .Some((n - 1u64).to_u32()) }
  }
  

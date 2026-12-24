@@ -1,6 +1,8 @@
+diff --git a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
+index ce6091b53d..5fd0003007 100644
 --- a/vendor/ui/linux/text_linux.c
 +++ b/vendor/ui/linux/text_linux.c
-@@ -69,6 +69,118 @@
+@@ -69,6 +69,118 @@ typedef struct {
      bool     fb;
  } Shaped;
  
@@ -119,7 +121,7 @@
  struct UiText {
      FT_Library   ft;
      float        scale;
-@@ -84,6 +196,7 @@
+@@ -84,6 +196,7 @@ struct UiText {
      bool         atlas_full;
      hb_buffer_t *buf;
      Shaped       shaped[SHAPE_CAP];
@@ -127,7 +129,7 @@
  };
  
  static float srgb_to_lin(uint8_t c) {
-@@ -136,6 +249,7 @@
+@@ -136,6 +249,7 @@ static bool fc_find(const char *object, const char *name, int weight, bool exact
  
  static void forget_glyphs(UiText *t) {
      memset(t->glyphs, 0, sizeof(t->glyphs));
@@ -135,7 +137,7 @@
      memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
      t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
      t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
-@@ -194,6 +308,7 @@
+@@ -194,6 +308,7 @@ void ui_text_set_scale(UiText *t, float scale) {
          if (t->fonts[i].used) drop_font(&t->fonts[i]);
      }
      t->atlas_full = true;
@@ -143,7 +145,7 @@
  }
  
  void ui_text_begin_frame(UiText *t) {
-@@ -224,6 +339,7 @@
+@@ -224,6 +339,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
          if (t->fonts[i].used && (t->fonts[i].key >> 16) == face) drop_font(&t->fonts[i]);
      }
      t->atlas_full = true;
@@ -151,7 +153,7 @@
      t->faces[face] = found;
      return found.set;
  }
-@@ -579,31 +695,52 @@
+@@ -579,31 +695,52 @@ uint32_t ui_text_shape_band(
          if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
@@ -216,7 +218,7 @@
          float a = (float)tr->rgba[3] / 255.0f;
          em.color = (blood_f16x4){
              (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
-@@ -612,10 +749,23 @@
+@@ -612,10 +749,23 @@ uint32_t ui_text_shape_band(
          // Making f may have evicted fb; the fallback is optional, so look it up once more.
          if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          if (fb == f) fb = NULL;
@@ -241,9 +243,11 @@
      }
      return em.n - start;
  }
+diff --git a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
+index 16ef41f2bb..86a164a6be 100644
 --- a/vendor/ui/linux_shell_tests.blood
 +++ b/vendor/ui/linux_shell_tests.blood
-@@ -3000,3 +3000,133 @@
+@@ -3000,3 +3000,133 @@ int main(void) {
          assert ran.status is std.sys.Exit.Code { code: 0 }
      }
  }

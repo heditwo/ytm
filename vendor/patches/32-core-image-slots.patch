@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
---- a/vendor/ui/linux/wgpu_linux.c	2026-12-23 14:31:25.553279391 -0500
-+++ b/vendor/ui/linux/wgpu_linux.c	2026-12-23 14:31:25.558298590 -0500
-@@ -49,7 +49,7 @@
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index ad36251da6..ef6ae51481 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -49,7 +49,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
  _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
  #define MAX_IMAGE_INSTS 1024u
  // Image ids are 1..MAX_IMAGES; 0 names none.
@@ -10,9 +11,10 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
  #define MAX_IMAGE_DIM   16384u
  
  // One uploaded image: its texture and the bind group image_fs reads it through. Releasing them
-diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
---- a/vendor/ui/win/d3d12_win.c	2026-12-23 14:31:25.553938928 -0500
-+++ b/vendor/ui/win/d3d12_win.c	2026-12-23 14:31:25.558902472 -0500
+diff --git a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+index edf8483c00..c2ad605223 100644
+--- a/vendor/ui/win/d3d12_win.c
++++ b/vendor/ui/win/d3d12_win.c
 @@ -45,15 +45,15 @@
  _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
  #define MAX_STROKES        4096u

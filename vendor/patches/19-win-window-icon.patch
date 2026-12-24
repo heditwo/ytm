@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.053423736 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.056423731 -0500
-@@ -199,6 +199,11 @@
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index 08659210c2..6d2e7b765c 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
+@@ -199,6 +199,11 @@ static BOOL CALLBACK win_global_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx
      wc.lpfnWndProc = blood_win_wndproc;
      wc.hInstance = GetModuleHandleW(NULL);
      wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR

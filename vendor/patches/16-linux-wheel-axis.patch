@@ -1,6 +1,8 @@
+diff --git a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
+index f2f301f78b..1a8b1a9307 100644
 --- a/vendor/ui/linux/shell_linux.h
 +++ b/vendor/ui/linux/shell_linux.h
-@@ -161,6 +161,11 @@
+@@ -161,6 +161,11 @@ typedef struct LinuxShell {
      bool                  pending_full;
      double                ptr_x, ptr_y;
      bool                  axis_fine;
@@ -12,9 +14,11 @@
  
      // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
      struct xkb_context   *xkb_ctx;
+diff --git a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+index b2a002a75f..13d8919e0e 100644
 --- a/vendor/ui/linux/wayland_linux.c
 +++ b/vendor/ui/linux/wayland_linux.c
-@@ -451,7 +451,16 @@
+@@ -451,7 +451,16 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
      s->ptr_x = wl_fixed_to_double(x) / us;
      s->ptr_y = wl_fixed_to_double(y) / us;
  }
@@ -32,7 +36,7 @@
  static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
      (void)p; (void)t;
      LinuxShell *s = d;
-@@ -467,24 +476,82 @@
+@@ -471,24 +480,82 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
      if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
      if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);
  }
@@ -121,7 +125,7 @@
  };
  
  static void release_wl_keyboard(LinuxShell *s) {
-@@ -728,7 +795,11 @@
+@@ -732,7 +799,11 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
              }
          }
      } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
@@ -134,9 +138,11 @@
          s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
          if (s->wl_seat) {
              s->wl_seat_ver = bind_ver;
+diff --git a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
+index 4524db871b..5f452cfdb3 100644
 --- a/vendor/ui/linux/x11_linux.c
 +++ b/vendor/ui/linux/x11_linux.c
-@@ -1069,6 +1069,28 @@
+@@ -1069,6 +1069,28 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
      return s->gpu != NULL;
  }
  
@@ -165,8 +171,8 @@
  // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
  UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      X11ClipState *cs = x11_clip_find(s);
-@@ -1139,8 +1161,12 @@
-                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+@@ -1143,8 +1165,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 }
                  if (bp->detail == 1) {
                      push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
 -                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
@@ -180,9 +186,11 @@
                  }
              }
          } else if (type == XCB_SELECTION_CLEAR) {
+diff --git a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
+index aa2d3cd111..16ef41f2bb 100644
 --- a/vendor/ui/linux_shell_tests.blood
 +++ b/vendor/ui/linux_shell_tests.blood
-@@ -2853,3 +2853,150 @@
+@@ -2853,3 +2853,150 @@ int main(void) {
          assert ran.status is std.sys.Exit.Code { code: 0 }
      }
  }

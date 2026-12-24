@@ -1,6 +1,20 @@
-diff -ruN a/vendor/ui/font_rebind_tests.blood b/vendor/ui/font_rebind_tests.blood
---- a/vendor/ui/font_rebind_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/font_rebind_tests.blood	2026-12-23 03:49:47.678712203 -0500
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index 1161704fb6..e01548af07 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -24,6 +24,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
+ - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
+ - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
++- **Font faces** — `Window.font(face, spec, weight)` rebinds system/default slots `0..=6` as well as `ui.FACE_USER+`; hosts that reject system-slot rebinding register the face in a reserved `FACE_USER` slot (`ui.FACE_REMAP_BASE..`) and the window remaps it through declaration, measurement, paint, encode, and `HostText`.
+ - **Styles & state colors** — `ui.Style` is reusable across frames, whereas a 4-byte `ui.StyleId` is frame-scoped and must not be cached across rebuilds; `Style.with_*` helpers are not `@inline` and return whole-`Style` copies, and fields without `with_*` helpers (such as `overlay`, `blocks_input`, `clip_children`, `frost`, `glass`, `glass_rim`, `gradient`, `radii`, `squircle`, and `shadow_*`) use literals or `ui.Style { ..., ..base }`, so hoist reused values and `StyleId`s out of loops. Explicit `bg` paints exact with no auto-tint, `bg: .None` leaves containers transparent and steps buttons through `ui.Theme` `bg`/`surface`/`border`, and pressed or visibly focused (pointer-suppressed focus is stripped first) `bg`/`border`/`color` overrides fall back to `hover_*` when `pressed_*` is `.None`.
+ - **Shortcuts** — `v.key(key, mods, msg)` matches `mods` exactly and runs before built-in editing, Tab traversal, and Enter/Space activation, but loses to a matching `v.on_key` on the focused node; topmost admitted overlay beats base bindings, the first admitted base binding in declaration order wins, and disabled or duplicate-id bindings never shadow another. Use `ui.engine.mac_mods` for host modifier bits (Linux and Windows map Ctrl to Cmd and Super/Win to Ctrl).
+ - **Virtual lists & viewport reads** — `ui.VList.from` takes `heights` in 1/64-point list units (`ui.engine.units(pt)`) and `view`/`over` in points, requiring `heights.len() == heads.len()`, `cap < std.u64.MAX`, and `front <= cap && heights.len() <= cap - front`; `scroll_to` also takes list units. `v.width()`, `v.height()`, and `v.list`/`v.open_list` mark the frame viewport-dependent (forcing resize rebuilds and disabling synchronous live relayout), while `v.vp()` reads dimensions without setting that flag.
+diff --git a/vendor/ui/font_rebind_tests.blood b/vendor/ui/font_rebind_tests.blood
+new file mode 100644
+index 0000000000..6ed603b7a8
+--- /dev/null
++++ b/vendor/ui/font_rebind_tests.blood
 @@ -0,0 +1,114 @@
 +namespace ui.font_rebind_tests
 +
@@ -116,10 +130,11 @@ diff -ruN a/vendor/ui/font_rebind_tests.blood b/vendor/ui/font_rebind_tests.bloo
 +        assert ui.Window.host_text(sh).face_map == map
 +    }
 +}
-diff -ruN a/vendor/ui/gpu/abi.blood b/vendor/ui/gpu/abi.blood
---- a/vendor/ui/gpu/abi.blood	2026-12-23 03:49:47.678791947 -0500
-+++ b/vendor/ui/gpu/abi.blood	2026-12-23 03:49:47.678830810 -0500
-@@ -605,6 +605,36 @@
+diff --git a/vendor/ui/gpu/abi.blood b/vendor/ui/gpu/abi.blood
+index 363ce94651..61ca332602 100644
+--- a/vendor/ui/gpu/abi.blood
++++ b/vendor/ui/gpu/abi.blood
+@@ -605,6 +605,36 @@ pub const FACE_MONO: u8 = 4u8
  pub const FACE_LIGHT: u8 = 5u8
  pub const FACE_TABULAR_MONO: u8 = 6u8
  pub const FACE_USER: u8 = 16u8
@@ -156,10 +171,11 @@ diff -ruN a/vendor/ui/gpu/abi.blood b/vendor/ui/gpu/abi.blood
  
  namespace ui.engine
  
-diff -ruN a/vendor/ui/gpu/paint_text.blood b/vendor/ui/gpu/paint_text.blood
---- a/vendor/ui/gpu/paint_text.blood	2026-12-23 03:49:47.678898632 -0500
-+++ b/vendor/ui/gpu/paint_text.blood	2026-12-23 03:49:47.678910233 -0500
-@@ -168,8 +168,9 @@
+diff --git a/vendor/ui/gpu/paint_text.blood b/vendor/ui/gpu/paint_text.blood
+index f11fd1c6f7..a2d9349321 100644
+--- a/vendor/ui/gpu/paint_text.blood
++++ b/vendor/ui/gpu/paint_text.blood
+@@ -168,8 +168,9 @@ pub fn View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText)
      v.memo_edit(node.to_u64())
      let size_pt = mark.font.effective_pt()
      if tlen > 0u64 && mark.color.a > 0.0 && size_pt > 0.0 && mark.at.w > 0.0 && mark.at.h > 0.0 {
@@ -171,10 +187,11 @@ diff -ruN a/vendor/ui/gpu/paint_text.blood b/vendor/ui/gpu/paint_text.blood
          } else {
              ui.FACE_REGULAR
          }
-diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
---- a/vendor/ui/host/text.blood	2026-12-23 03:49:47.678957930 -0500
-+++ b/vendor/ui/host/text.blood	2026-12-23 03:49:47.678973395 -0500
-@@ -10,11 +10,13 @@
+diff --git a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
+index 44e7f08bb1..71d34e6d75 100644
+--- a/vendor/ui/host/text.blood
++++ b/vendor/ui/host/text.blood
+@@ -10,11 +10,13 @@ pub struct HostText {
      handle: u64 = 0u64
      fallback_adv: f32 = 7.8
      fontset_rev: u64 = 0u64
@@ -189,7 +206,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
  }
  
  namespace ui
-@@ -22,7 +24,7 @@
+@@ -22,7 +24,7 @@ namespace ui
  /// Returns a `HostText` bound to `sh` (`fallback_adv` when headless/closed).
  @budget(max_heap_allocs: 0)
  pub fn Window.host_text(sh: ui.Window) -> ui.engine.HostText {
@@ -198,7 +215,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
  }
  
  /// Returns the host's vertical metrics (`ascent`, `descent`, `leading`, `cap_height` in points)
-@@ -32,7 +34,7 @@
+@@ -32,7 +34,7 @@ pub fn Window.host_text(sh: ui.Window) -> ui.engine.HostText {
  /// `ui.FONT_METRICS_LEN` or any non-finite or invalid slot.
  @budget(max_heap_allocs: 0)
  pub fn Window.font_metrics(sh: ui.Window, size_pt: f32, face: u8) -> Option<ui.FontMetrics> needs { ui.WindowHost } {
@@ -207,7 +224,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
  }
  
  namespace ui.engine
-@@ -82,6 +84,12 @@
+@@ -82,6 +84,12 @@ pub fn txa_metrics_from_host(got: u64, slots: [f32], sc: f32) -> ui.FontMetrics
  
  /// Exactly one metrics lookup per `line`/`wrap`: ask the host once when there is a live handle
  /// and a positive finite point size, and fall back deterministically otherwise.
@@ -220,7 +237,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
  @budget(max_heap_allocs: 0)
  priv fn txa_resolve(t: ui.engine.HostText, font: ui.Font) -> TxaMetrics needs { ui.WindowHost } {
      let sc = font.effective_scale()
-@@ -395,6 +403,7 @@
+@@ -395,6 +403,7 @@ priv fn host_place_word(
  /// Measures `len` bytes of `bytes` from `at` in `font` on one line via `WindowHost`.
  @budget(max_heap_allocs: 0)
  pub fn HostText.line(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics needs { ui.WindowHost } {
@@ -228,7 +245,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
      let sc = font.effective_scale()
      let size_pt = font.effective_pt()
      let resolved = txa_resolve(t, font)
-@@ -407,6 +416,7 @@
+@@ -407,6 +416,7 @@ pub fn HostText.line(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u
  /// Measures `len` bytes of `bytes` from `at` in `font`, wrapped to `width`, via `WindowHost`.
  @budget(max_heap_allocs: 0)
  pub fn HostText.wrap(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics needs { ui.WindowHost } {
@@ -236,7 +253,7 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
      let sc = font.effective_scale()
      let size_pt = font.effective_pt()
      let resolved = txa_resolve(t, font)
-@@ -455,6 +465,7 @@
+@@ -455,6 +465,7 @@ pub fn HostText.wrap(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u
  /// Empty-line vertical metrics for `font` via `WindowHost`.
  @budget(max_heap_allocs: 0)
  pub fn HostText.empty(t: ui.engine.HostText, font: ui.Font) -> ui.engine.GlyphMetrics needs { ui.WindowHost } {
@@ -244,21 +261,11 @@ diff -ruN a/vendor/ui/host/text.blood b/vendor/ui/host/text.blood
      txa_ink(txa_resolve(t, font), font.effective_scale(), 0.0, 1u64)
  }
  
-diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 03:49:47.678644297 -0500
-+++ b/vendor/ui/README.md	2026-12-23 03:49:47.678665204 -0500
-@@ -24,6 +24,7 @@
- - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
- - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
- - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
-+- **Font faces** — `Window.font(face, spec, weight)` rebinds system/default slots `0..=6` as well as `ui.FACE_USER+`; hosts that reject system-slot rebinding register the face in a reserved `FACE_USER` slot (`ui.FACE_REMAP_BASE..`) and the window remaps it through declaration, measurement, paint, encode, and `HostText`.
- - **Styles & state colors** — `ui.Style` is reusable across frames, whereas a 4-byte `ui.StyleId` is frame-scoped and must not be cached across rebuilds; `Style.with_*` helpers are not `@inline` and return whole-`Style` copies, and fields without `with_*` helpers (such as `overlay`, `blocks_input`, `clip_children`, `frost`, `glass`, `glass_rim`, `gradient`, `radii`, `squircle`, and `shadow_*`) use literals or `ui.Style { ..., ..base }`, so hoist reused values and `StyleId`s out of loops. Explicit `bg` paints exact with no auto-tint, `bg: .None` leaves containers transparent and steps buttons through `ui.Theme` `bg`/`surface`/`border`, and pressed or visibly focused (pointer-suppressed focus is stripped first) `bg`/`border`/`color` overrides fall back to `hover_*` when `pressed_*` is `.None`.
- - **Shortcuts** — `v.key(key, mods, msg)` matches `mods` exactly and runs before built-in editing, Tab traversal, and Enter/Space activation, but loses to a matching `v.on_key` on the focused node; topmost admitted overlay beats base bindings, the first admitted base binding in declaration order wins, and disabled or duplicate-id bindings never shadow another. Use `ui.engine.mac_mods` for host modifier bits (Linux and Windows map Ctrl to Cmd and Super/Win to Ctrl).
- - **Virtual lists & viewport reads** — `ui.VList.from` takes `heights` in 1/64-point list units (`ui.engine.units(pt)`) and `view`/`over` in points, requiring `heights.len() == heads.len()`, `cap < std.u64.MAX`, and `front <= cap && heights.len() <= cap - front`; `scroll_to` also takes list units. `v.width()`, `v.height()`, and `v.list`/`v.open_list` mark the frame viewport-dependent (forcing resize rebuilds and disabling synchronous live relayout), while `v.vp()` reads dimensions without setting that flag.
-diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
---- a/vendor/ui/step.blood	2026-12-23 03:49:47.679078255 -0500
-+++ b/vendor/ui/step.blood	2026-12-23 03:49:47.679190779 -0500
-@@ -677,6 +677,7 @@
+diff --git a/vendor/ui/step.blood b/vendor/ui/step.blood
+index 2ba985df63..1a1eab2eb3 100644
+--- a/vendor/ui/step.blood
++++ b/vendor/ui/step.blood
+@@ -677,6 +677,7 @@ fn begin_draft<Msg>(mut w: Scene<Msg>) {
      w.draft.vw = w.slab.v.vw
      w.draft.vh = w.slab.v.vh
      w.draft.now_ns = w.now_ns
@@ -266,7 +273,7 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
  }
  
  /// Internal to `pkg/ui`: restores a staged live `View` backed up around a scratch probe draw.
-@@ -761,6 +762,7 @@
+@@ -761,6 +762,7 @@ priv fn begin_probe_draw<Msg>(mut w: Scene<Msg>) {
      w.draft.springs.probing = true
      w.draft.begin()
      w.draft.is_probe = true
@@ -274,10 +281,11 @@ diff -ruN a/vendor/ui/step.blood b/vendor/ui/step.blood
      w.draft.seed_hover(w.slab.v.decl, w.eph.hover)
      w.draft.take_simple_fields(mut w.slab.v)
      w.draft.take_measure_for_probe(mut w.slab.v)
-diff -ruN a/vendor/ui/text/measure_cache.blood b/vendor/ui/text/measure_cache.blood
---- a/vendor/ui/text/measure_cache.blood	2026-12-23 03:49:47.679311998 -0500
-+++ b/vendor/ui/text/measure_cache.blood	2026-12-23 03:49:47.679328186 -0500
-@@ -449,6 +449,8 @@
+diff --git a/vendor/ui/text/measure_cache.blood b/vendor/ui/text/measure_cache.blood
+index b5fe583da5..89070610aa 100644
+--- a/vendor/ui/text/measure_cache.blood
++++ b/vendor/ui/text/measure_cache.blood
+@@ -449,6 +449,8 @@ namespace ui
  @budget(max_heap_allocs: 0)
  fn prepare_headless_measure<Msg>(mut w: ui.Scene<Msg>) {
      let text = ui.engine.HostText.headless()
@@ -286,7 +294,7 @@ diff -ruN a/vendor/ui/text/measure_cache.blood b/vendor/ui/text/measure_cache.bl
      if w.staged {
          w.draft.take_measure(mut w.slab.v)
          w.draft.sync_measure_host(text)
-@@ -467,6 +469,8 @@
+@@ -467,6 +469,8 @@ fn prepare_headless_measure<Msg>(mut w: ui.Scene<Msg>) {
  /// committed view had `reads_measure == false`), and upgrades `w.pending` to `Rebuild` when the
  /// active view's cached measurements are stale.
  fn prepare_host_measure<Msg>(mut w: ui.Scene<Msg>, text: ui.engine.HostText) needs { ui.engine.MeasureTextHost } {
@@ -295,19 +303,20 @@ diff -ruN a/vendor/ui/text/measure_cache.blood b/vendor/ui/text/measure_cache.bl
      if w.staged {
          w.draft.take_measure(mut w.slab.v)
          w.draft.sync_measure_host(text)
-diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
---- a/vendor/ui/view.blood	2026-12-23 03:49:47.679453752 -0500
-+++ b/vendor/ui/view.blood	2026-12-23 03:49:47.679572748 -0500
-@@ -44,6 +44,8 @@
-     now_ns: u64
-     /// Control `Id` hovered when this `View` began drawing (`ui.Id.none()` when none).
-     priv hovered: ui.Id = ui.Id.none()
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index e7a7e71ae2..ccc336d964 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -66,6 +66,8 @@ pub struct View<Msg> {
+     priv memo_uncached: bool = false
+     /// Process-unique nonzero token stamped on `ui.Group` handles for this view and draw/scope.
+     priv group_gen: u64 = 0u64
 +    /// Packed default-face remap table synced from the host window before each draw.
 +    face_map: u64 = 0u64
-     /// Set when `draw` read the viewport, so a resize rebuilds instead of relaying out.
-     reads_viewport: bool
-     /// Set when `draw` queried hover state, so hover changes rebuild instead of painting in place.
-@@ -283,7 +285,8 @@
+ }
+ 
+ @budget(max_heap_allocs: 0)
+@@ -283,7 +285,8 @@ pub fn View.measure_bytes<Msg>(mut v: ui.View<Msg>, text: [u8], font: ui.Font) -
      let size_pt = font.effective_pt()
      if !(sc > 0.0) || !(size_pt > 0.0) { return 0.0 }
      v.reads_measure = true
@@ -317,7 +326,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      if missed { v.measure_miss = true }
      w
  }
-@@ -508,7 +511,7 @@
+@@ -508,7 +511,7 @@ priv fn push_node_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Ki
      v.decl.msg.push(msg)
      v.decl.text_at.push(text_at)
      v.decl.text_len.push(text_len)
@@ -326,7 +335,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      v.edit_gen = v.edit_gen.wrapping_add(1u64)
      v.last_closed = ix.to_u32()
      ix.to_u32()
-@@ -583,7 +586,7 @@
+@@ -583,7 +586,7 @@ priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, g
      v.decl.msg.push(Option<u32>.None)
      v.decl.text_at.push(v.decl.bytes.len().to_u32())
      v.decl.text_len.push(0u32)
@@ -335,7 +344,7 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      let node = ix.to_u32()
      v.open.push(node)
      v.next_ord.push(0u32)
-@@ -1121,6 +1124,7 @@
+@@ -1121,6 +1124,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64,
          edit_gen: v.edit_gen
          memo_uncached: true
          group_gen: next_group_gen()
@@ -343,10 +352,11 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
      }
  }
  
-diff -ruN a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
---- a/vendor/ui/window/shell.blood	2026-12-23 03:49:47.679719829 -0500
-+++ b/vendor/ui/window/shell.blood	2026-12-23 03:49:47.679772281 -0500
-@@ -36,8 +36,11 @@
+diff --git a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
+index 9c41093d23..5b4697037b 100644
+--- a/vendor/ui/window/shell.blood
++++ b/vendor/ui/window/shell.blood
+@@ -36,8 +36,11 @@ pub struct Window {
      /// Active pointer cursor shape applied to the native host (starts at `Default`).
      cursor: ui.PointerCursor
      /// Monotonic revision bumped whenever `Window.font` binds or rebinds a face slot,
@@ -359,7 +369,7 @@ diff -ruN a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
      /// Persistent hot-box slot for synchronous live-resize state: holds a `Vec<LiveRelayoutBox>`
      /// (one entry for `poll_window`, or every parked window during multi-window live resize),
      /// kept empty with retained capacity between calls so warm polls allocate nothing.
-@@ -77,6 +80,7 @@
+@@ -77,6 +80,7 @@ priv fn new_window_shell(move core: ui.engine.ShellCore, mode: ui.SurfaceMode, c
          a11y_dirty: false
          cursor: ui.PointerCursor.Default
          fontset_rev: 0u64
@@ -367,7 +377,7 @@ diff -ruN a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
          live_box
      }
  }
-@@ -871,12 +875,41 @@
+@@ -871,12 +875,41 @@ pub fn LiveRelayoutPool.unpark_last<Msg>(mut p: ui.LiveRelayoutPool, mut sh: ui.
      }
  }
  
@@ -411,7 +421,7 @@ diff -ruN a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
  }
  
  /// Configures comma-separated OpenType features (e.g. `calt,liga,-dlig,ss01=1`) on `face`;
-@@ -887,7 +920,8 @@
+@@ -887,7 +920,8 @@ pub fn Window.font(mut sh: ui.Window, face: u8, spec: str, weight: u8) -> bool n
  pub fn Window.font_features(mut sh: ui.Window, face: u8, features: str) -> bool needs { ui.WindowHost } {
      if sh.core.host_handle() == 0u64 { return false }
      let bytes = ui.engine.shell_bytes(features)

@@ -1,6 +1,8 @@
-diff -ruN a/vendor/ui.app/image_api_tests.blood b/vendor/ui.app/image_api_tests.blood
---- a/vendor/ui.app/image_api_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui.app/image_api_tests.blood	2026-12-23 03:49:47.681642199 -0500
+diff --git a/vendor/ui.app/image_api_tests.blood b/vendor/ui.app/image_api_tests.blood
+new file mode 100644
+index 0000000000..4e3cc358ae
+--- /dev/null
++++ b/vendor/ui.app/image_api_tests.blood
 @@ -0,0 +1,17 @@
 +namespace ui.app.image_tests
 +
@@ -19,10 +21,11 @@ diff -ruN a/vendor/ui.app/image_api_tests.blood b/vendor/ui.app/image_api_tests.
 +        r.close()
 +    }
 +}
-diff -ruN a/vendor/ui.app/runner.blood b/vendor/ui.app/runner.blood
---- a/vendor/ui.app/runner.blood	2026-12-23 03:49:47.688641182 -0500
-+++ b/vendor/ui.app/runner.blood	2026-12-23 03:49:47.688759812 -0500
-@@ -551,6 +551,44 @@
+diff --git a/vendor/ui.app/runner.blood b/vendor/ui.app/runner.blood
+index 8b742349ae..e944a55bf8 100644
+--- a/vendor/ui.app/runner.blood
++++ b/vendor/ui.app/runner.blood
+@@ -551,6 +551,44 @@ pub fn Runner.set_fonts<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, move fonts
      }
  }
  

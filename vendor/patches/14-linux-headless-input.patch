@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+diff --git a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+index 34c50ceddb..d245fa84bf 100644
 --- a/vendor/ui/linux/shell_linux.c
 +++ b/vendor/ui/linux/shell_linux.c
-@@ -669,6 +669,15 @@
+@@ -673,6 +673,15 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
          s->title[n] = 0;
      }
      read_cmdline(s);
@@ -17,10 +18,11 @@ diff -ruN a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
      s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
      bool ok = false;
      if (s->png_path || s->headless_daemon) {
-diff -ruN a/vendor/ui/linux/smoke_linux.c b/vendor/ui/linux/smoke_linux.c
+diff --git a/vendor/ui/linux/smoke_linux.c b/vendor/ui/linux/smoke_linux.c
+index 47b64009ef..12498fa20b 100644
 --- a/vendor/ui/linux/smoke_linux.c
 +++ b/vendor/ui/linux/smoke_linux.c
-@@ -357,6 +357,8 @@
+@@ -357,6 +357,8 @@ static void count_pass(void *ctx, void *device, void *encoder, void *target, uin
  }
  
  int main(int argc, char **argv) {
@@ -29,8 +31,10 @@ diff -ruN a/vendor/ui/linux/smoke_linux.c b/vendor/ui/linux/smoke_linux.c
      const char *png = NULL;
      for (int i = 1; i + 1 < argc; i++) if (strcmp(argv[i], "--headless-render") == 0) png = argv[i + 1];
      if (!png) { fprintf(stderr, "usage: smoke_linux --headless-render out.png [--frames N]\n"); return 2; }
-diff -ruN a/vendor/ui/static_render_tests.blood b/vendor/ui/static_render_tests.blood
---- a/vendor/ui/static_render_tests.blood
+diff --git a/vendor/ui/static_render_tests.blood b/vendor/ui/static_render_tests.blood
+new file mode 100644
+index 0000000000..15b70c5a75
+--- /dev/null
 +++ b/vendor/ui/static_render_tests.blood
 @@ -0,0 +1,97 @@
 +/// Headless host mode: `--headless-render` is silent/inbox-only by default (no synthetic

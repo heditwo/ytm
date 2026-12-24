@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
---- a/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.766351412 -0500
-+++ b/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.780925758 -0500
-@@ -87,6 +87,8 @@
+diff --git a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
+index 4487f18ea1..833ad1649a 100644
+--- a/vendor/ui/win/dwrite_c.h
++++ b/vendor/ui/win/dwrite_c.h
+@@ -87,6 +87,8 @@ typedef enum DWRITE_SCRIPT_SHAPES {
      DWRITE_SCRIPT_SHAPES_NO_VISUAL = 1
  } DWRITE_SCRIPT_SHAPES;
  
@@ -10,7 +11,7 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
  typedef struct DWRITE_FONT_METRICS {
      UINT16 designUnitsPerEm;
      UINT16 ascent;
-@@ -219,6 +221,8 @@
+@@ -219,6 +221,8 @@ typedef struct IDWriteFontFaceVtbl {
      UINT16  (STDMETHODCALLTYPE *GetGlyphCount)(IDWriteFontFace *This);                                 // 9
      HRESULT (STDMETHODCALLTYPE *GetDesignGlyphMetrics)(IDWriteFontFace *This, const UINT16 *g, UINT32 n, DWRITE_GLYPH_METRICS *m, BOOL sideways); // 10
      HRESULT (STDMETHODCALLTYPE *GetGlyphIndices)(IDWriteFontFace *This, const UINT32 *cps, UINT32 n, UINT16 *out); // 11
@@ -19,9 +20,10 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
  } IDWriteFontFaceVtbl;
  struct IDWriteFontFace { const IDWriteFontFaceVtbl *lpVtbl; };
  
-diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
---- a/vendor/ui/win/text_win.c	2026-12-23 13:33:51.766324686 -0500
-+++ b/vendor/ui/win/text_win.c	2026-12-23 13:33:51.780894014 -0500
+diff --git a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
+index 8652d5abfc..5a3f063a8f 100644
+--- a/vendor/ui/win/text_win.c
++++ b/vendor/ui/win/text_win.c
 @@ -1,8 +1,8 @@
  // Owned DirectWrite grayscale R8 text engine for ui on Windows (pkg/ui/win/text_win.c):
 -// - IDWriteFactory3::CreateGlyphRunAnalysis with DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
@@ -35,7 +37,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  // - 1:1 logical pixel sizing: fontEmSize = (size_milli / 16.0f) * scale, pixelsPerDip = 1.0f
  //   (never scaled by 96/72).
  // - UTF-16 IDWriteFontFallback::MapCharacters (Segoe UI / Cascadia Mono / Consolas + custom
-@@ -45,6 +45,8 @@
+@@ -45,6 +45,8 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
  #define FAMILY_CAP            128u
  #define PATH_CAP              1024u
  #define SCRIPT_CAP            128u
@@ -44,7 +46,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  #define UI_CLUSTER_SPACE      0x80000000u
  
  // Bounded <= 4 MB shaped-glyph + width cache (~3.59 MB total footprint).
-@@ -67,9 +69,17 @@
+@@ -67,9 +69,17 @@ typedef struct FaceSlot {
      bool                   builtin;
  } FaceSlot;
  
@@ -62,7 +64,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      uint16_t            id;
  } FaceCacheEntry;
  
-@@ -130,7 +140,8 @@
+@@ -130,7 +140,8 @@ struct UiText {
      uint16_t               next_face_id;
      GlyphEntry             glyphs[GLYPH_CAP];
      uint8_t               *atlas;
@@ -72,7 +74,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      IDWriteInMemoryFontFileLoader *mem_loader; // Made for the first built-in font
      uint32_t               shelf_x, shelf_y, shelf_h;
      uint32_t               dirty_y0, dirty_y1;
-@@ -368,6 +379,80 @@
+@@ -368,6 +379,80 @@ static const IDWriteTextAnalysisSinkVtbl g_sink_vtbl = {
  // -----------------------------------------------------------------------------
  // Face cache & glyph atlas management
  // -----------------------------------------------------------------------------
@@ -153,7 +155,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  static void clear_face_cache(UiText *t) {
      for (uint32_t i = 0u; i < t->face_cache_n; i++) {
          DW_RELEASE(t->face_cache[i].face);
-@@ -394,7 +479,9 @@
+@@ -394,7 +479,9 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
      face->lpVtbl->GetMetrics(face, &fm);
      uint16_t id = t->next_face_id++;
      if (id == 0u) id = t->next_face_id++;
@@ -164,7 +166,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      if (out_metrics) *out_metrics = fm;
      return id;
  }
-@@ -608,7 +695,8 @@
+@@ -608,7 +695,8 @@ UiText *ui_text_create(float scale) {
      UiText *t = calloc(1, sizeof(UiText));
      if (!t) return NULL;
      t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1u);
@@ -174,7 +176,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      t->sc_entries = calloc(SHAPE_CACHE_SLOTS, sizeof(ShapeCacheEntry));
      t->sc_glyphs = malloc((size_t)SHAPE_CACHE_GLYPH_CAP * sizeof(ShapedGlyph));
      t->sc_text = malloc(SHAPE_CACHE_TEXT_CAP);
-@@ -792,10 +880,10 @@
+@@ -792,10 +880,10 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
  // -----------------------------------------------------------------------------
  // DirectWrite R8 glyph rasterization (4 horizontal subbins, one mask per ink luminance)
  // -----------------------------------------------------------------------------
@@ -188,7 +190,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
                     ((uint64_t)gid << 2) | (uint64_t)(subbin & 3u);
      uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
      uint32_t ix = GLYPH_CAP;
-@@ -811,6 +899,7 @@
+@@ -811,6 +899,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
      GlyphEntry *e = &t->glyphs[ix];
  
      float em_px = (float)em_q4 * 0.25f;
@@ -196,7 +198,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      UINT16 indices[1] = { gid };
      FLOAT advances[1] = { 0.0f };
      DWRITE_GLYPH_OFFSET offsets[1] = { { 0.0f, 0.0f } };
-@@ -830,10 +919,10 @@
+@@ -830,10 +919,10 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
          t->factory,
          &gr,
          NULL,
@@ -209,7 +211,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
          (FLOAT)(subbin & 3u) * 0.25f,
          0.0f,
          &analysis
-@@ -844,7 +933,7 @@
+@@ -844,7 +933,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
      }
  
      RECT bounds = { 0, 0, 0, 0 };
@@ -218,7 +220,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      int32_t bw = bounds.right - bounds.left;
      int32_t bh = bounds.bottom - bounds.top;
      if (FAILED(hr) || bw <= 0 || bh <= 0 || (uint32_t)bw > GLYPH_MAX_PX || (uint32_t)bh > GLYPH_MAX_PX) {
-@@ -854,7 +943,7 @@
+@@ -854,7 +943,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
      }
      uint32_t gw = (uint32_t)bw;
      uint32_t gh = (uint32_t)bh;
@@ -227,7 +229,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      DW_RELEASE(analysis);
      if (FAILED(hr)) {
          *e = (GlyphEntry){ .key = key, .used = true };
-@@ -872,7 +961,11 @@
+@@ -872,7 +961,11 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
      }
      uint32_t ax = t->shelf_x, ay = t->shelf_y;
      for (uint32_t r = 0u; r < gh; r++) {
@@ -240,7 +242,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      }
      t->shelf_x += gw + 1u;
      if (gh > t->shelf_h) t->shelf_h = gh;
-@@ -1153,9 +1246,11 @@
+@@ -1153,9 +1246,11 @@ typedef struct EmitCtx {
  
  static void emit_glyph(UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, float gx, float base_px, float dy) {
      if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
@@ -255,7 +257,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      if (!e || e->w == 0u || e->h == 0u) return;
      float inv = 1.0f / (float)UI_ATLAS_DIM;
      GlyphInst *g = &em->out[em->n++];
-@@ -1394,6 +1489,7 @@
+@@ -1394,6 +1489,7 @@ static uint32_t text_shape_impl(
          uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
          em.clip_ix = clip_ix | (pol << 30);
          float a = (float)tr->rgba[3] / 255.0f;

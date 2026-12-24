@@ -1,6 +1,8 @@
-diff -ruN a/vendor/ui/builtin_font_tests.blood b/vendor/ui/builtin_font_tests.blood
---- a/vendor/ui/builtin_font_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/builtin_font_tests.blood	2026-12-23 13:33:51.766219710 -0500
+diff --git a/vendor/ui/builtin_font_tests.blood b/vendor/ui/builtin_font_tests.blood
+new file mode 100644
+index 0000000000..6272236f85
+--- /dev/null
++++ b/vendor/ui/builtin_font_tests.blood
 @@ -0,0 +1,30 @@
 +namespace ui.builtin_font_tests
 +
@@ -32,9 +34,10 @@ diff -ruN a/vendor/ui/builtin_font_tests.blood b/vendor/ui/builtin_font_tests.bl
 +        assert width(text, "iiii", sans) * 2.0 < width(text, "WWWW", sans)
 +    }
 +}
-diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
---- a/vendor/ui/linux/text_linux.c	2026-12-23 11:58:44.804048340 -0500
-+++ b/vendor/ui/linux/text_linux.c	2026-12-23 13:33:51.766296590 -0500
+diff --git a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
+index 5fd0003007..4c2e2ac1a4 100644
+--- a/vendor/ui/linux/text_linux.c
++++ b/vendor/ui/linux/text_linux.c
 @@ -8,6 +8,8 @@
  #include "../ui_ime.h"
  #include "../ui_clips.h"
@@ -44,7 +47,7 @@ diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
  UI_LINUX_DEP_LIB("harfbuzz");
  UI_LINUX_DEP_LIB("fontconfig");
  UI_LINUX_DEP_LIB("freetype");
-@@ -39,6 +41,8 @@
+@@ -39,6 +41,8 @@ typedef struct {
      char path[PATH_CAP];
      int  index;
      bool set;
@@ -53,7 +56,7 @@ diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
  } FaceFile;
  
  // One face at one pixel size. key is (slot << 16) | (pixel size in quarter pixels).
-@@ -322,7 +326,14 @@
+@@ -322,7 +326,14 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
      memcpy(name, spec, (size_t)spec_len);
      name[spec_len] = 0;
      FaceFile found = { .set = false };
@@ -69,7 +72,7 @@ diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
          // A spec with a slash is a font file; it counts only when FreeType opens a face in it.
          FT_Face probe = NULL;
          if (FT_New_Face(t->ft, name, 0, &probe) == 0) {
-@@ -379,7 +390,10 @@
+@@ -379,7 +390,10 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
      if (f->used) drop_font(f);
      FT_Face face = NULL;
@@ -81,7 +84,7 @@ diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
      if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
          FT_Done_Face(face);
          return NULL;
-@@ -394,7 +408,8 @@
+@@ -394,7 +408,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
      f->hb = hb;
      f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
      f->descent_px = -(float)face->size->metrics.descender / 64.0f;
@@ -91,10 +94,11 @@ diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
      float cap_px = 0.0f;
      const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
      if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
-diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
---- a/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.715439956 -0500
-+++ b/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.766261118 -0500
-@@ -39,6 +39,7 @@
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index 019e591f13..ad36251da6 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -39,6 +39,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
  // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
  #include "shaders_wgsl.h"
  #include "../ui_clips.h"
@@ -102,7 +106,7 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
  
  #define MAX_QUADS       4096u
  #define MAX_TRIS        4096u
-@@ -1615,6 +1616,7 @@
+@@ -1615,6 +1616,7 @@ typedef struct {
      uint64_t path_hash;
      int      face_ix;
      bool     set;
@@ -110,7 +114,7 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
  } MeasureFaceFile;
  
  typedef struct {
-@@ -1696,6 +1698,14 @@
+@@ -1696,6 +1698,14 @@ static bool ui_measure_fc_find(const char *object, const char *name, int weight,
  
  static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len, uint32_t weight, bool allow_alias, MeasureFaceFile *out) {
      memset(out, 0, sizeof(*out));
@@ -125,7 +129,7 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
      if (memchr(name, '/', len) != NULL) {
          FT_Face probe = NULL;
          if (FT_New_Face(ft, name, 0, &probe) == 0) {
-@@ -1769,7 +1779,10 @@
+@@ -1769,7 +1779,10 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff,
          memset(slot, 0, sizeof(*slot));
      }
      FT_Face ft_face = NULL;
@@ -137,9 +141,11 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
      if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
          bool selected = false;
          if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
-diff -ruN a/vendor/ui/ui_builtin_fonts.h b/vendor/ui/ui_builtin_fonts.h
---- a/vendor/ui/ui_builtin_fonts.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/ui_builtin_fonts.h	2026-12-23 13:33:51.766190119 -0500
+diff --git a/vendor/ui/ui_builtin_fonts.h b/vendor/ui/ui_builtin_fonts.h
+new file mode 100644
+index 0000000000..a08974c431
+--- /dev/null
++++ b/vendor/ui/ui_builtin_fonts.h
 @@ -0,0 +1,71 @@
 +// Fonts compiled into the program, so a window looks the same on systems without them.
 +// A host's text engine defines UI_BUILTIN_FONTS_IMPL before it includes this and holds the files.
@@ -212,10 +218,11 @@ diff -ruN a/vendor/ui/ui_builtin_fonts.h b/vendor/ui/ui_builtin_fonts.h
 +#endif
 +
 +#endif
-diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
---- a/vendor/ui/win/dwrite_c.h	2026-12-23 11:58:44.815553444 -0500
-+++ b/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.766351412 -0500
-@@ -161,6 +161,8 @@
+diff --git a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
+index e6b530063c..4487f18ea1 100644
+--- a/vendor/ui/win/dwrite_c.h
++++ b/vendor/ui/win/dwrite_c.h
+@@ -161,6 +161,8 @@ typedef struct IDWriteTextAnalysisSource IDWriteTextAnalysisSource;
  typedef struct IDWriteTextAnalysisSink  IDWriteTextAnalysisSink;
  typedef struct IDWriteTextAnalyzer      IDWriteTextAnalyzer;
  typedef struct IDWriteFactory3          IDWriteFactory3;
@@ -224,7 +231,7 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
  
  typedef struct DWRITE_GLYPH_RUN {
      IDWriteFontFace           *fontFace;
-@@ -180,6 +182,9 @@
+@@ -180,6 +182,9 @@ _Static_assert(offsetof(DWRITE_GLYPH_RUN, isSideways) == 40, "DWRITE_GLYPH_RUN.i
  static const GUID UI_IID_IDWriteFactory3 = {
      0x9A1B41C3, 0xD3BB, 0x466A, { 0x87, 0xFC, 0xFE, 0x67, 0x55, 0x6A, 0x3B, 0x65 }
  };
@@ -234,7 +241,7 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
  static const GUID UI_IID_IDWriteFontSetBuilder1 = {
      0x3FF7715F, 0x3CDC, 0x4DC6, { 0x9B, 0x72, 0xEC, 0x56, 0x21, 0xDC, 0xCA, 0xFD }
  };
-@@ -371,8 +376,8 @@
+@@ -371,8 +376,8 @@ typedef struct IDWriteFactory3Vtbl {
      void   *slot10_CreateRenderingParams;                                                              // 10
      void   *slot11_CreateMonitorRenderingParams;                                                       // 11
      void   *slot12_CreateCustomRenderingParams;                                                        // 12
@@ -245,7 +252,7 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
      void   *slot15_CreateTextFormat;                                                                   // 15
      void   *slot16_CreateTypography;                                                                   // 16
      void   *slot17_GetGdiInterop;                                                                      // 17
-@@ -404,6 +409,26 @@
+@@ -404,6 +409,26 @@ typedef struct IDWriteFactory3Vtbl {
  } IDWriteFactory3Vtbl;
  struct IDWriteFactory3 { const IDWriteFactory3Vtbl *lpVtbl; };
  
@@ -272,9 +279,10 @@ diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
  // Exported by dwrite.lib.
  HRESULT WINAPI DWriteCreateFactory(DWRITE_FACTORY_TYPE factoryType, REFIID iid, IUnknown **factory);
  
-diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
---- a/vendor/ui/win/text_win.c	2026-12-23 11:58:44.818595786 -0500
-+++ b/vendor/ui/win/text_win.c	2026-12-23 13:33:51.766324686 -0500
+diff --git a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
+index 32f226b794..8652d5abfc 100644
+--- a/vendor/ui/win/text_win.c
++++ b/vendor/ui/win/text_win.c
 @@ -28,6 +28,8 @@
  #include "dwrite_c.h"
  #include "../ui_ime.h"
@@ -284,7 +292,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  #include <math.h>
  #include <stdio.h>
  #include <stdlib.h>
-@@ -62,6 +64,7 @@
+@@ -62,6 +64,7 @@ typedef struct FaceSlot {
      DWRITE_FONT_METRICS    metrics;
      uint16_t               face_id;
      bool                   set;
@@ -292,7 +300,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  } FaceSlot;
  
  typedef struct FaceCacheEntry {
-@@ -128,6 +131,7 @@
+@@ -128,6 +131,7 @@ struct UiText {
      GlyphEntry             glyphs[GLYPH_CAP];
      uint8_t               *atlas;
      uint8_t               *scratch; // GLYPH_MAX_PX * GLYPH_MAX_PX
@@ -300,7 +308,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      uint32_t               shelf_x, shelf_y, shelf_h;
      uint32_t               dirty_y0, dirty_y1;
      bool                   atlas_full;
-@@ -395,6 +399,11 @@
+@@ -395,6 +399,11 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
      return id;
  }
  
@@ -312,7 +320,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  static void forget_glyphs(UiText *t) {
      clear_shape_cache(t);
      memset(t->glyphs, 0, sizeof(t->glyphs));
-@@ -409,6 +418,7 @@
+@@ -409,6 +418,7 @@ static void forget_glyphs(UiText *t) {
      for (uint32_t i = 0u; i < UI_FACE_SLOTS; i++) {
          if (t->slots[i].set && t->slots[i].face) {
              t->slots[i].face_id = intern_face(t, t->slots[i].face, &t->slots[i].metrics);
@@ -320,7 +328,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
          }
      }
  }
-@@ -488,14 +498,50 @@
+@@ -488,14 +498,50 @@ static bool resolve_family_in_collection(
      return true;
  }
  
@@ -372,7 +380,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      if (FAILED(hr) || !b0) { DW_RELEASE(ffile); return false; }
  
      IDWriteFontSetBuilder1 *b1 = NULL;
-@@ -653,6 +699,10 @@
+@@ -653,6 +699,10 @@ void ui_text_destroy(UiText *t) {
      DW_RELEASE(t->fallback);
      DW_RELEASE(t->analyzer);
      DW_RELEASE(t->sys_col);
@@ -383,7 +391,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
      DW_RELEASE(t->factory);
      free(t->sc_text);
      free(t->sc_glyphs);
-@@ -725,7 +775,9 @@
+@@ -725,7 +775,9 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
      FaceSlot found;
      memset(&found, 0, sizeof(found));
      bool ok = false;
@@ -394,7 +402,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
          ok = resolve_font_file(t, wspec, dw_w, &found);
      } else {
          ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
-@@ -738,7 +790,7 @@
+@@ -738,7 +790,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
  }
  
  // -----------------------------------------------------------------------------
@@ -403,7 +411,7 @@ diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
  // -----------------------------------------------------------------------------
  static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, uint32_t subbin) {
      if (!t || !face || face_id == 0u) return NULL;
-@@ -1092,6 +1144,7 @@
+@@ -1092,6 +1144,7 @@ static uint32_t shape_cached(
  typedef struct EmitCtx {
      blood_f16x4 color;
      uint32_t    clip_ix;

@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
---- a/vendor/ui/svg_icon.blood	2026-12-23 11:58:44.827595321 -0500
-+++ b/vendor/ui/svg_icon.blood	2026-12-23 13:33:51.691044218 -0500
-@@ -42,6 +42,10 @@
+diff --git a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
+index fa568bc7f1..0211feb3a1 100644
+--- a/vendor/ui/svg_icon.blood
++++ b/vendor/ui/svg_icon.blood
+@@ -42,6 +42,10 @@ pub struct StrokeSeg {
      pub width: f32
      pub round: bool = true
      pub alpha: f32 = 1.0
@@ -12,7 +13,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
  }
  
  pub struct CacheEntry {
-@@ -97,6 +101,10 @@
+@@ -97,6 +101,10 @@ struct Attrs {
  }
  
  priv const FLAT_TOL: f64 = 0.04
@@ -23,7 +24,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
  priv const PI: f64 = 3.141592653589793
  priv const TAU: f64 = 6.283185307179586
  
-@@ -544,13 +552,70 @@
+@@ -544,11 +552,68 @@ priv fn emit_stroke_contour(contour: ui.svg.Contour, mut out: Vec<ui.svg.StrokeS
          let q = pts[(i + 1u64) % n]
          let dx = q.x - p.x
          let dy = q.y - p.y
@@ -56,9 +57,9 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
 +                x1: (q.x + ex / elen * trim1).to_f32(), y1: (q.y + ey / elen * trim1).to_f32(),
 +                width: width.to_f32(), round: false, alpha, curved: true, cx: q.x.to_f32(), cy: q.y.to_f32(), })
 +        }
-     }
- }
- 
++    }
++}
++
 +/// How far from vertex `i` its two edges give way to a curve: half the shorter edge where a
 +/// flattened curve bends a little, 0 at corners and ends. Butt segments of a polyline leave
 +/// wedges at every joint, which show as jagged circles below 2x; curves meet along a tangent.
@@ -85,7 +86,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
 +        let dy = s.y0 - 12.0
 +        let r = std.f32.sqrt(dx * dx + dy * dy)
 +        assert r > 7.9 && r < 8.01
-+    }
+     }
 +    for i in 0..ring.len() {
 +        let next = ring[(i + 1u64) % ring.len()]
 +        assert (ring[i].x1 - next.x0).abs() < 0.001 && (ring[i].y1 - next.y0).abs() < 0.001
@@ -93,12 +94,10 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
 +    let (_, square) = build_icon(r#"<path fill="none" stroke="currentColor" d="M4 4h16v16h-16z"/>"#)
 +    assert square.len() == 4u64
 +    for s in square { assert !s.curved }
-+}
-+
+ }
+ 
  priv fn finish_element(mut contours: Vec<ui.svg.Contour>, attrs: ui.svg.Attrs, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui.svg.StrokeSeg>) {
-     let fill_alpha = clamp01(attrs.opacity * attrs.fill_opacity).to_f32()
-     let stroke_alpha = clamp01(attrs.opacity * attrs.stroke_opacity).to_f32()
-@@ -674,7 +739,7 @@
+@@ -674,7 +739,7 @@ priv fn parse_path_d(d: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui
                  push_pt(mut cur_pts, cur)
                  active = true
              }
@@ -107,7 +106,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
              cur = end
              last_ctrl = c2
              prev_cmd = cmd
-@@ -700,7 +765,7 @@
+@@ -700,7 +765,7 @@ priv fn parse_path_d(d: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui
                  push_pt(mut cur_pts, cur)
                  active = true
              }
@@ -116,7 +115,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
              cur = end
              last_ctrl = c1
              prev_cmd = cmd
-@@ -718,7 +783,7 @@
+@@ -718,7 +783,7 @@ priv fn parse_path_d(d: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui
              }
              let nx = if rel_ok { cur.x + xv } else { xv }
              let ny = if rel_ok { cur.y + yv } else { yv }
@@ -125,7 +124,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
              cur = pt(nx, ny)
              last_ctrl = cur
              prev_cmd = cmd
-@@ -864,18 +929,18 @@
+@@ -864,18 +929,18 @@ priv fn parse_svg_body(body: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: V
              parse_path_d(attrs.d, mut fills, mut strokes, attrs)
          } else if tag == "rect" {
              let pts: Vec<ui.svg.Pt> = []
@@ -147,7 +146,7 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
  let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: true }]
              finish_element(mut cs, attrs, mut fills, mut strokes)
          } else if tag == "line" {
-@@ -955,8 +1020,13 @@
+@@ -955,8 +1020,13 @@ pub fn View.svg_icon_styled<Msg>(mut v: ui.View<Msg>, key: str, size: f32, icon:
                      ink
                      caps: if seg.round { ui.CAP_ROUND } else { 0u32 }
                  }

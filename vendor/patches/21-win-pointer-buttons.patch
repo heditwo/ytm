@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 10:03:57.129423614 -0500
-+++ b/vendor/ui/README.md	2026-12-23 10:03:57.130423613 -0500
-@@ -22,7 +22,7 @@
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index f89e053454..81df23cf34 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -22,7 +22,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
  
  - **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
  - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
@@ -10,10 +11,11 @@ diff -ruN a/vendor/ui/README.md b/vendor/ui/README.md
  - **`v.on_hover(send)`** — `View.on_hover<Msg>(mut v, send: |move ui.HoverEvent| -> Option<Msg>)` attaches to the node just closed (or open container) like `View.on_click`; it delivers `ui.HoverKind.Enter`, `Move`, and `Leave` with `HoverEvent.x`/`y` local to `rect`, dispatches the returned `.Some(msg)`, and returning `.None` emits no message or rebuild (warm moves allocate zero heap memory). No-op on empty scopes, `Scroll` containers, and text-field buttons; the first handler on a node wins.
  - **`ui.kit.popover` anchoring & scrim** — `PopoverConfig.anchor` (`Option<ui.Rect>`) places the panel beside that node rect using `side`/`align` inside the viewport margin instead of against the viewport edge; `PopoverConfig.scrim: false` keeps the transparent full-bleed backdrop click target (blocking background hits and emitting `on_close`) while painting no dimming scrim.
  - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
-diff -ruN a/vendor/ui/secondary_click_tests.blood b/vendor/ui/secondary_click_tests.blood
---- a/vendor/ui/secondary_click_tests.blood	2026-12-23 10:03:57.131423611 -0500
-+++ b/vendor/ui/secondary_click_tests.blood	2026-12-23 10:03:57.133423608 -0500
-@@ -84,3 +84,15 @@
+diff --git a/vendor/ui/secondary_click_tests.blood b/vendor/ui/secondary_click_tests.blood
+index c6c4a3b703..71bede078e 100644
+--- a/vendor/ui/secondary_click_tests.blood
++++ b/vendor/ui/secondary_click_tests.blood
+@@ -84,3 +84,15 @@ test "Linux Wayland and X11 shells encode right and middle pointer buttons in EV
          assert x11.contains("push_point_mods(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), bmods);")
      }
  }
@@ -29,9 +31,10 @@ diff -ruN a/vendor/ui/secondary_click_tests.blood b/vendor/ui/secondary_click_te
 +        assert c.contains("if ((wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {")
 +    }
 +}
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.125423621 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.127423618 -0500
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index 92fc3a26c5..d9e06affcb 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
 @@ -56,6 +56,10 @@
  #define EV_MENU           9u
  #define EV_QUIT           10u
@@ -43,7 +46,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  _Static_assert(EV_TICK == UI_INBOX_EV_TICK, "EV_TICK must match UI_INBOX_EV_TICK");
  _Static_assert(EV_RESIZE == UI_INBOX_EV_RESIZE, "EV_RESIZE must match UI_INBOX_EV_RESIZE");
  _Static_assert(EV_MOVE == UI_INBOX_EV_MOVE, "EV_MOVE must match UI_INBOX_EV_MOVE");
-@@ -1017,6 +1021,27 @@
+@@ -1017,6 +1021,27 @@ static inline LRESULT def_window_proc_unborrowed(
      return DefWindowProcW(hwnd, msg, wp, lp);
  }
  
@@ -71,7 +74,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
      UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
      if (msg == WM_NCCREATE) {
-@@ -1240,37 +1265,23 @@
+@@ -1240,37 +1265,23 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              }
              return 0;
  
@@ -122,10 +125,11 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  
          case WM_MOUSEWHEEL: {
              short delta = (short)HIWORD(wp);
-diff -ruN a/vendor/ui/win_shell_tests.blood b/vendor/ui/win_shell_tests.blood
---- a/vendor/ui/win_shell_tests.blood	2026-12-23 10:20:29.406690533 -0500
-+++ b/vendor/ui/win_shell_tests.blood	2026-12-23 10:20:29.408690532 -0500
-@@ -468,17 +468,16 @@
+diff --git a/vendor/ui/win_shell_tests.blood b/vendor/ui/win_shell_tests.blood
+index b7be901b2b..d8701a2cf3 100644
+--- a/vendor/ui/win_shell_tests.blood
++++ b/vendor/ui/win_shell_tests.blood
+@@ -468,17 +468,16 @@ test "Windows render helpers match FACE_ID_CAP, chunk >128 script runs, reverse-
      }
  }
  

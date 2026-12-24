@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/package.blood b/vendor/ui/package.blood
---- a/vendor/ui/package.blood	2026-12-23 11:58:44.824191379 -0500
-+++ b/vendor/ui/package.blood	2026-12-23 13:33:51.810660669 -0500
-@@ -49,7 +49,7 @@
+diff --git a/vendor/ui/package.blood b/vendor/ui/package.blood
+index e1205b3660..d6121b1dc7 100644
+--- a/vendor/ui/package.blood
++++ b/vendor/ui/package.blood
+@@ -48,7 +48,7 @@ Package {
              c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
              include_dirs: ["win", "mac"]
              c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
@@ -10,9 +11,10 @@ diff -ruN a/vendor/ui/package.blood b/vendor/ui/package.blood
          }
      } }
  }
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 13:33:51.796304279 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 13:33:51.810589151 -0500
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index f94b9c9cad..0d8aa674bc 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
 @@ -27,6 +27,7 @@
  #include <objbase.h>
  #include <dwmapi.h>
@@ -21,7 +23,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  #include <math.h>
  #include <stdbool.h>
  #include <stddef.h>
-@@ -263,6 +264,10 @@
+@@ -263,6 +264,10 @@ typedef struct WinHotkeySlot {
      uint32_t id;
  } WinHotkeySlot;
  
@@ -32,7 +34,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  typedef struct WinShell {
      SRWLOCK           mu;
      // Serializes a11y readers/update/announce against adopt; lock order is always a11y_mu -> mu.
-@@ -294,6 +299,13 @@
+@@ -294,6 +299,13 @@ typedef struct WinShell {
      bool              has_origin;
      bool              theme_light;
  
@@ -46,7 +48,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
      uint32_t          w_pt;
      uint32_t          h_pt;
      float             min_w_pt;
-@@ -987,6 +999,66 @@
+@@ -987,6 +999,66 @@ static uint64_t toggle_fullscreen_shell(WinShell *s) {
      return 1uLL;
  }
  
@@ -113,7 +115,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  // Follows the window's DPI even when no WM_DPICHANGED reached this shell, as when the window moved
  // to another display while it was opening.
  static void sync_window_dpi(WinShell *s, HWND hwnd) {
-@@ -1016,7 +1088,7 @@
+@@ -1016,7 +1088,7 @@ static void resize_hwnd_for_shell(WinShell *s) {
      DWORD ex_style = (DWORD)GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE);
      UINT dpi = GetDpiForWindow(s->hwnd);
      if (dpi < 48u) dpi = 96u;
@@ -122,7 +124,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
      s->resizing_programmatic_depth++;
      SetWindowPos(s->hwnd, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
      if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
-@@ -1087,6 +1159,87 @@
+@@ -1087,6 +1159,87 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
  
          case WM_NCHITTEST:
              if (s->ignores_mouse) return HTTRANSPARENT;
@@ -210,7 +212,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
  
          case WM_SYSCOMMAND:
-@@ -1101,6 +1254,8 @@
+@@ -1101,6 +1254,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return MAKELRESULT(0, MNC_CLOSE);
  
          case WM_GETOBJECT: {
@@ -219,7 +221,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              if ((long)lp == -25L) {
                  LRESULT lr = 0;
                  bool handled = false;
-@@ -1135,7 +1290,7 @@
+@@ -1135,7 +1290,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                  DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                  UINT dpi = GetDpiForWindow(hwnd);
                  if (dpi < 48u) dpi = 96u;
@@ -228,7 +230,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
                  if (s->min_w_pt > 0.0f) mmi->ptMinTrackSize.x = rc.right - rc.left;
                  if (s->min_h_pt > 0.0f) mmi->ptMinTrackSize.y = rc.bottom - rc.top;
                  return 0;
-@@ -1287,6 +1442,20 @@
+@@ -1287,6 +1442,20 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
          case WM_LBUTTONUP:
          case WM_RBUTTONUP:
          case WM_MBUTTONUP:
@@ -249,7 +251,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              // Another held button keeps the capture, so its own release still reaches this window.
              if ((wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
                  if (GetCapture() == hwnd) ReleaseCapture();
-@@ -1697,7 +1866,7 @@
+@@ -1697,7 +1866,7 @@ static bool init_windowed_surface(WinShell *s) {
          DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
  
          RECT wr = { 0, 0, (LONG)s->w_pt, (LONG)s->h_pt };
@@ -258,7 +260,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
          tl_win_creating_hwnd = NULL;
          HWND hwnd = CreateWindowExW(
              ex_style,
-@@ -1728,7 +1897,7 @@
+@@ -1728,7 +1897,7 @@ static bool init_windowed_surface(WinShell *s) {
                  (LONG)llround((double)s->w_pt * (double)s->scale),
                  (LONG)llround((double)s->h_pt * (double)s->scale),
              };
@@ -267,7 +269,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              s->resizing_programmatic_depth++;
              SetWindowPos(hwnd, NULL, 0, 0, dr.right - dr.left, dr.bottom - dr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
              if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
-@@ -2077,6 +2246,7 @@
+@@ -2077,6 +2246,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
          s->custom_headless = true;
      }
      s->theme_light = (kind & UI_WINDOW_LIGHT) != 0uLL;
@@ -275,7 +277,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  
      s->w_pt = (w == 0uLL) ? 800u : (w > 16384uLL ? 16384u : (uint32_t)w);
      s->h_pt = (h == 0uLL) ? 600u : (h > 16384uLL ? 16384u : (uint32_t)h);
-@@ -3305,6 +3475,27 @@
+@@ -3305,6 +3475,27 @@ uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t
      return fill_win_display_metrics(mon, s->hwnd, out) ? 1uLL : 0uLL;
  }
  

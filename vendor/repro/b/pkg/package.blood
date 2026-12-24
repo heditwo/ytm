@@ -6,9 +6,9 @@ Package {
         symbols: ["wgpu*"]
         linux: Link {
             c_sources: ["use_wgpu.c"]
-            c_flags: ["-I/home/hedi/.local/opt/wgpu-native/include"]
+            c_flags: ["-I/opt/wgpu-native/include"]
             libs: ["wgpu_native"]
-            ld_flags: ["-L/home/hedi/.local/opt/wgpu-native/lib", "-Wl,-rpath,/home/hedi/.local/opt/wgpu-native/lib"]
+            ld_flags: ["-L/opt/wgpu-native/lib", "-Wl,-rpath,/opt/wgpu-native/lib"]
         }
     } }
 }

@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/gpu/encode.blood b/vendor/ui/gpu/encode.blood
+diff --git a/vendor/ui/gpu/encode.blood b/vendor/ui/gpu/encode.blood
+index f0a0346be7..98e1b61fd5 100644
 --- a/vendor/ui/gpu/encode.blood
 +++ b/vendor/ui/gpu/encode.blood
-@@ -861,8 +861,15 @@
+@@ -861,8 +861,15 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
                  }
                  let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
                      | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
@@ -19,8 +20,10 @@ diff -ruN a/vendor/ui/gpu/encode.blood b/vendor/ui/gpu/encode.blood
              }
          }
      }
-diff -ruN a/vendor/ui/image_clip_tests.blood b/vendor/ui/image_clip_tests.blood
---- a/vendor/ui/image_clip_tests.blood
+diff --git a/vendor/ui/image_clip_tests.blood b/vendor/ui/image_clip_tests.blood
+new file mode 100644
+index 0000000000..d2041b4f17
+--- /dev/null
 +++ b/vendor/ui/image_clip_tests.blood
 @@ -0,0 +1,118 @@
 +namespace ui.image_clip_tests

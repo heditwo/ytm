@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
---- a/vendor/ui/linux/wgpu_linux.c	2026-12-23 11:58:44.804742848 -0500
-+++ b/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.715439956 -0500
-@@ -1001,6 +1001,7 @@
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index e988589ec0..019e591f13 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -1001,6 +1001,7 @@ uint64_t ui_gpu_render_scene(
      }
      FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
      wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
@@ -9,9 +10,11 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
      if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
      if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
      if (sn) {
-diff -ruN a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
---- a/vendor/ui/pixel_snap_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/pixel_snap_tests.blood	2026-12-23 13:33:51.715472490 -0500
+diff --git a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
+new file mode 100644
+index 0000000000..b884753a15
+--- /dev/null
++++ b/vendor/ui/pixel_snap_tests.blood
 @@ -0,0 +1,41 @@
 +namespace ui.pixel_snap_tests
 +
@@ -54,10 +57,11 @@ diff -ruN a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
 +        assert lit == 26u64
 +    }
 +}
-diff -ruN a/vendor/ui/ui_clips.h b/vendor/ui/ui_clips.h
---- a/vendor/ui/ui_clips.h	2026-12-23 11:58:44.828670198 -0500
-+++ b/vendor/ui/ui_clips.h	2026-12-23 13:33:51.715354974 -0500
-@@ -412,6 +412,31 @@
+diff --git a/vendor/ui/ui_clips.h b/vendor/ui/ui_clips.h
+index 5e728e72ea..414c9e5a3d 100644
+--- a/vendor/ui/ui_clips.h
++++ b/vendor/ui/ui_clips.h
+@@ -412,6 +412,31 @@ static inline ClipRect ui_clip_intersect_aabb(ClipRect parent, float x, float y,
      return out;
  }
  
@@ -89,10 +93,11 @@ diff -ruN a/vendor/ui/ui_clips.h b/vendor/ui/ui_clips.h
  // Whether strokes[0..sn] upload as they are: base strokes before overlay strokes, no overlay
  // stroke cut off past cap, and every clip index in 0..fb_cn. When so, *base_n is the base count.
  static inline bool strokes_direct(
-diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
---- a/vendor/ui/win/d3d12_win.c	2026-12-23 11:58:44.815360226 -0500
-+++ b/vendor/ui/win/d3d12_win.c	2026-12-23 13:33:51.715399291 -0500
-@@ -1538,6 +1538,7 @@
+diff --git a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+index 2af9410dc9..edf8483c00 100644
+--- a/vendor/ui/win/d3d12_win.c
++++ b/vendor/ui/win/d3d12_win.c
+@@ -1538,6 +1538,7 @@ uint64_t ui_gpu_render(
          .frame_ix = g->frame_ix++,
      };
      memcpy(slot_cpu + g->off_uni, &u, sizeof(u));

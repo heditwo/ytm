@@ -1,6 +1,8 @@
-diff -ruN -U3 a/vendor/ui/motion_shape_skip_tests.blood b/vendor/ui/motion_shape_skip_tests.blood
---- a/vendor/ui/motion_shape_skip_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/motion_shape_skip_tests.blood	2026-12-23 05:31:14.659073456 -0500
+diff --git a/vendor/ui/motion_shape_skip_tests.blood b/vendor/ui/motion_shape_skip_tests.blood
+new file mode 100644
+index 0000000000..12dcca0b39
+--- /dev/null
++++ b/vendor/ui/motion_shape_skip_tests.blood
 @@ -0,0 +1,170 @@
 +namespace ui.motion_shape_skip_tests
 +
@@ -172,10 +174,11 @@ diff -ruN -U3 a/vendor/ui/motion_shape_skip_tests.blood b/vendor/ui/motion_shape
 +    let sty = w2.slab.shown.style[w2.slab.shown.find(card) ?? 0u64]
 +    assert sty.radius > 4.0 && sty.radius < 12.0
 +}
-diff -ruN -U3 a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
---- a/vendor/ui/routing/projection.blood	2026-12-23 04:30:47.488880115 -0500
-+++ b/vendor/ui/routing/projection.blood	2026-12-23 05:28:47.581252318 -0500
-@@ -339,10 +339,18 @@
+diff --git a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
+index 12b468f34b..013a50498d 100644
+--- a/vendor/ui/routing/projection.blood
++++ b/vendor/ui/routing/projection.blood
+@@ -339,10 +339,18 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
      let instant = motion.pref is .Instant && motion.items.len() == 0 && motion.handoffs.len() == 0
          && prev.exiting_from.to_u64() == prev.id.len()
      let animate = !instant && kind == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
@@ -196,10 +199,11 @@ diff -ruN -U3 a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projectio
      shown.cell_medium = laid.is_cell_medium()
      let show_focus = focus_is_visible(decl, eph)
      shown.focus_visible = show_focus
-diff -ruN -U3 a/vendor/ui/slab/motion.blood b/vendor/ui/slab/motion.blood
---- a/vendor/ui/slab/motion.blood	2026-12-22 20:27:35.553224255 -0500
-+++ b/vendor/ui/slab/motion.blood	2026-12-23 05:34:23.000104714 -0500
-@@ -702,6 +702,37 @@
+diff --git a/vendor/ui/slab/motion.blood b/vendor/ui/slab/motion.blood
+index dd89d872e0..43dacff94e 100644
+--- a/vendor/ui/slab/motion.blood
++++ b/vendor/ui/slab/motion.blood
+@@ -702,6 +702,37 @@ priv fn ancestor_alpha_pose(decl: ui.engine.Decl, t: ui.engine.Tracks, node: u32
      }
  }
  
@@ -237,10 +241,11 @@ diff -ruN -U3 a/vendor/ui/slab/motion.blood b/vendor/ui/slab/motion.blood
  /// The tracks a message's new layout starts at `t_ns`. FLIP: a node whose target moved leaves
  /// from where `prev` showed it with its velocity kept, translating only; a ghost that came back
  /// fades back in; a new node fades in, or grows out of its shared tag's last holder.
-diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
---- a/vendor/ui/slab/slab.blood	2026-12-23 06:10:57.914297823 -0500
-+++ b/vendor/ui/slab/slab.blood	2026-12-23 05:56:19.370939131 -0500
-@@ -769,6 +769,8 @@
+diff --git a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
+index d65080d55f..14eb2806e0 100644
+--- a/vendor/ui/slab/slab.blood
++++ b/vendor/ui/slab/slab.blood
+@@ -769,6 +769,8 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      if node != NO_SLOT && d.palette.tail_node == node && node.to_u64() + 1 == d.len() {
          d.palette.buckets[d.palette.tail_bucket].gen = 0
          d.palette.tail_node = NO_SLOT
@@ -249,7 +254,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
          d.styles.truncate(d.styles.len() - 1)
          d.palette_gen = d.palette_gen.wrapping_add(1u64)
      }
-@@ -786,6 +788,7 @@
+@@ -786,6 +788,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
      }
      let slot = d.styles.len().to_u32()
      d.styles.push(s)
@@ -257,7 +262,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
      if s.overlay { d.has_overlay = true }
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
-@@ -911,6 +914,9 @@
+@@ -911,6 +914,9 @@ pub struct Decl {
      /// Monotonic wrapping counter incremented whenever `Decl.intern_style` mutates `styles`
      /// (including private-tail truncation/reuse); intentionally never reset by `Decl.clear`.
      palette_gen: u64 = 0u64
@@ -267,7 +272,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
      /// Each canvas box this frame declared, and the strokes its painter emitted.
      canvases: Vec<ui.canvas.Rec>
      strokes: Vec<ui.engine.StrokeInst>
-@@ -995,6 +1001,7 @@
+@@ -995,6 +1001,7 @@ pub fn Decl.new(cap: u64) -> ui.engine.Decl {
          sprung: Vec.with_capacity(cap)
          owner_gen: Vec.with_capacity(cap)
          palette: StyleIndex.new(styles_cap)
@@ -275,7 +280,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
          styles
      }
  }
-@@ -1109,6 +1116,7 @@
+@@ -1109,6 +1116,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
      d.sprung.clear()
      d.owner_gen.clear()
      d.styles.push(ui.Style.plain())
@@ -283,7 +288,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
  }
  
  /// Phase 2: each node's natural size, the rect layout gave it, and its first baseline below its
-@@ -1278,6 +1286,9 @@
+@@ -1278,6 +1286,9 @@ pub struct Shown {
      fade_bytes_cap: u64 = 0u64
      ghost_payload_cap: u64 = 0u64
      exiting_from: u32
@@ -293,7 +298,7 @@ diff -ruN -U3 a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
      /// Count of live rows in `0..exiting_from` carrying `fade_exit` on ghost-eligible kinds.
      fade_exit_count: u64 = 0u64
      focus_anchor: u32 = ui.NO_NODE
-@@ -1364,6 +1375,7 @@
+@@ -1364,6 +1375,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
      s.bounds_settled = false
      s.cell_medium = false
      s.exiting_from = 0u32

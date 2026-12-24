@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
---- a/vendor/ui/linux/shaders.wgsl.inc	2026-12-23 11:58:44.803172483 -0500
-+++ b/vendor/ui/linux/shaders.wgsl.inc	2026-12-23 13:33:51.730701377 -0500
-@@ -812,7 +812,9 @@
+diff --git a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
+index 87c444a4bc..e34536492e 100644
+--- a/vendor/ui/linux/shaders.wgsl.inc
++++ b/vendor/ui/linux/shaders.wgsl.inc
+@@ -812,7 +812,9 @@ fn tri_edge_cov(d: f32, e: vec2f, sgn: f32, aa: f32, sharp: bool) -> f32 {
      }
      let dir = e * sgn;
      let tl = dir.y < 0.0 || (dir.y == 0.0 && dir.x > 0.0);
@@ -12,10 +13,11 @@ diff -ruN a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
      return 0.0;
  }
  
-diff -ruN a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
---- a/vendor/ui/pixel_snap_tests.blood	2026-12-23 13:33:51.715472490 -0500
-+++ b/vendor/ui/pixel_snap_tests.blood	2026-12-23 13:33:51.730722834 -0500
-@@ -39,3 +39,38 @@
+diff --git a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
+index b884753a15..eb1ad2fbb4 100644
+--- a/vendor/ui/pixel_snap_tests.blood
++++ b/vendor/ui/pixel_snap_tests.blood
+@@ -39,3 +39,38 @@ test "at 125% a box between pixels moves onto them instead of blurring" {
          assert lit == 26u64
      }
  }
@@ -54,9 +56,25 @@ diff -ruN a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
 +        }
 +    }
 +}
-diff -ruN a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
---- a/vendor/ui/win/shaders_dxil.inc	2026-12-23 11:58:44.816501501 -0500
-+++ b/vendor/ui/win/shaders_dxil.inc	2026-12-23 13:33:51.730604246 -0500
+diff --git a/vendor/ui/win/shaders.hlsl b/vendor/ui/win/shaders.hlsl
+index 50ce6ff185..f80791c6dc 100644
+--- a/vendor/ui/win/shaders.hlsl
++++ b/vendor/ui/win/shaders.hlsl
+@@ -449,7 +449,9 @@ float tri_edge_cov(float d, float2 e, float sgn, float aa, bool sharp) {
+     }
+     float2 dir = e * sgn;
+     bool tl = (dir.y < 0.0) || (dir.y == 0.0 && dir.x > 0.0);
+-    return (d > 0.0 || (d == 0.0 && tl)) ? 1.0 : 0.0;
++    // Both triangles at an edge round `d` on their own: near zero the top-left rule decides, or
++    // both would leave the pixel empty.
++    return (d > 1e-3 || (d >= -1e-3 && tl)) ? 1.0 : 0.0;
+ }
+ 
+ QuadVOut tri_vs(uint vid : SV_VertexID, uint inst_id : SV_InstanceID) {
+diff --git a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
+index 9ba6e5f9e5..7969b72488 100644
+--- a/vendor/ui/win/shaders_dxil.inc
++++ b/vendor/ui/win/shaders_dxil.inc
 @@ -1,7 +1,7 @@
  // Offline-compiled signed DXIL (Shader Model 6.0) bytecode for pkg/ui/win/shaders.hlsl.
  // Regenerate with sh pkg/ui/win/build-dxil.sh (dxc -T vs_6_0 / ps_6_0 -O3 -WX -Qstrip_debug -Qstrip_reflect).
@@ -67,7 +85,7 @@ diff -ruN a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
  // Runtime startup compiles 0 shaders and loads 0 external shader-compiler DLLs.
  #pragma once
  #include <stdint.h>
-@@ -1387,8 +1387,8 @@
+@@ -1387,8 +1387,8 @@ static const uint8_t ui_dxil_tri_vs[] = {
  };
  
  static const uint8_t ui_dxil_tri_fs[] = {
@@ -78,7 +96,7 @@ diff -ruN a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
      0x38, 0x00, 0x00, 0x00, 0x48, 0x00, 0x00, 0x00, 0xD0, 0x00, 0x00, 0x00, 0x0C, 0x01, 0x00, 0x00,
      0x5C, 0x02, 0x00, 0x00, 0x78, 0x02, 0x00, 0x00, 0x53, 0x46, 0x49, 0x30, 0x08, 0x00, 0x00, 0x00,
      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0x53, 0x47, 0x31, 0x80, 0x00, 0x00, 0x00,
-@@ -1425,11 +1425,11 @@
+@@ -1425,11 +1425,11 @@ static const uint8_t ui_dxil_tri_fs[] = {
      0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00,
      0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00,
      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0x41, 0x53, 0x48,
@@ -95,7 +113,7 @@ diff -ruN a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
      0x07, 0x81, 0x23, 0x91, 0x41, 0xC8, 0x04, 0x49, 0x06, 0x10, 0x32, 0x39, 0x92, 0x01, 0x84, 0x0C,
      0x25, 0x05, 0x08, 0x19, 0x1E, 0x04, 0x8B, 0x62, 0x80, 0x18, 0x45, 0x02, 0x42, 0x92, 0x0B, 0x42,
      0xC4, 0x10, 0x32, 0x14, 0x38, 0x08, 0x18, 0x4B, 0x0A, 0x32, 0x62, 0x88, 0x48, 0x90, 0x14, 0x20,
-@@ -1555,193 +1555,194 @@
+@@ -1555,193 +1555,194 @@ static const uint8_t ui_dxil_tri_fs[] = {
      0x26, 0x30, 0x0D, 0x97, 0xEF, 0x3C, 0xFE, 0xE2, 0x00, 0x83, 0xD8, 0x3C, 0xD4, 0xE4, 0x23, 0xB7,
      0x6D, 0x03, 0xD5, 0x70, 0xF9, 0xCE, 0xE3, 0x4B, 0x93, 0x13, 0x11, 0x28, 0x35, 0x3D, 0xD4, 0xE4,
      0x17, 0xB7, 0x6D, 0x06, 0xCF, 0x70, 0xF9, 0xCE, 0xE3, 0x53, 0x0D, 0x10, 0x61, 0x7E, 0x71, 0xDB,
@@ -472,17 +490,3 @@ diff -ruN a/vendor/ui/win/shaders_dxil.inc b/vendor/ui/win/shaders_dxil.inc
  };
  
  static const uint8_t ui_dxil_glyph_vs[] = {
-diff -ruN a/vendor/ui/win/shaders.hlsl b/vendor/ui/win/shaders.hlsl
---- a/vendor/ui/win/shaders.hlsl	2026-12-23 11:58:44.815729060 -0500
-+++ b/vendor/ui/win/shaders.hlsl	2026-12-23 13:33:51.730476572 -0500
-@@ -449,7 +449,9 @@
-     }
-     float2 dir = e * sgn;
-     bool tl = (dir.y < 0.0) || (dir.y == 0.0 && dir.x > 0.0);
--    return (d > 0.0 || (d == 0.0 && tl)) ? 1.0 : 0.0;
-+    // Both triangles at an edge round `d` on their own: near zero the top-left rule decides, or
-+    // both would leave the pixel empty.
-+    return (d > 1e-3 || (d >= -1e-3 && tl)) ? 1.0 : 0.0;
- }
- 
- QuadVOut tri_vs(uint vid : SV_VertexID, uint inst_id : SV_InstanceID) {

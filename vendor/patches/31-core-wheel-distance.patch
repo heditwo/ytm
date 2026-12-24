@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
---- a/vendor/ui/linux/wayland_linux.c	2026-12-23 14:04:01.389014042 -0500
-+++ b/vendor/ui/linux/wayland_linux.c	2026-12-23 14:23:58.190654851 -0500
-@@ -491,13 +491,15 @@
+diff --git a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+index 1d4578c78d..a61002cbd3 100644
+--- a/vendor/ui/linux/wayland_linux.c
++++ b/vendor/ui/linux/wayland_linux.c
+@@ -491,13 +491,15 @@ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, w
      s->ptr_axis_seen[ix] = true;
      s->ptr_axis_smooth[ix] = wl_fixed_to_double(v);
  }
@@ -18,7 +19,7 @@ diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
      double dx = 0.0, dy = 0.0;
      bool any = false, precise = false;
      for (uint32_t ix = 0u; ix < 2u; ix++) {
-@@ -506,7 +508,7 @@
+@@ -506,7 +508,7 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
          if (!has_axis && !has_wheel) continue;
          double delta = 0.0;
          if (has_wheel) {
@@ -27,10 +28,11 @@ diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
          } else if (has_axis) {
              delta = -s->ptr_axis_smooth[ix] * smooth_mul;
              if (s->axis_fine) precise = true;
-diff -ruN a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
---- a/vendor/ui/linux/x11_linux.c	2026-12-23 14:04:01.389133667 -0500
-+++ b/vendor/ui/linux/x11_linux.c	2026-12-23 14:04:07.923837727 -0500
-@@ -1080,7 +1080,7 @@
+diff --git a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
+index 5f452cfdb3..d4e8e91c16 100644
+--- a/vendor/ui/linux/x11_linux.c
++++ b/vendor/ui/linux/x11_linux.c
+@@ -1080,7 +1080,7 @@ static inline uint32_t x11_host_mods(uint16_t state) {
  }
  static inline bool x11_button_scroll(uint32_t detail, uint16_t state, int32_t *a, int32_t *b, uint32_t *mods) {
      if (detail < 4u || detail > 7u) return false;
@@ -39,10 +41,11 @@ diff -ruN a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
      if (a) *a = 0;
      if (b) *b = 0;
      if (detail == 4u) { if (b) *b = step; }
-diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
---- a/vendor/ui/linux_shell_tests.blood	2026-12-23 14:23:58.162663778 -0500
-+++ b/vendor/ui/linux_shell_tests.blood	2026-12-23 14:23:58.190005294 -0500
-@@ -2931,16 +2931,16 @@
+diff --git a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
+index 3e12f59ee1..6f0a9af9ff 100644
+--- a/vendor/ui/linux_shell_tests.blood
++++ b/vendor/ui/linux_shell_tests.blood
+@@ -2931,16 +2931,16 @@ int main(void) {
      static char key_state_marker;
      s.xkb_st = (struct xkb_state *)(void *)&key_state_marker;
  
@@ -63,7 +66,7 @@ diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.bloo
      reset_events();
  
      // Both axes in one frame combine into one event; Shift and Ctrl modifiers ride along.
-@@ -2948,7 +2948,7 @@
+@@ -2948,7 +2948,7 @@ int main(void) {
      ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(10.0));
      ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(10.0));
      ptr_frame(&s, NULL);
@@ -72,7 +75,7 @@ diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.bloo
      reset_events();
  
      // Touchpad finger scroll is precise: 1 px = 1 pt and UI_WHEEL_PRECISE is set.
-@@ -2965,23 +2965,23 @@
+@@ -2965,23 +2965,23 @@ int main(void) {
      ptr_frame(&s, NULL);
      if (g_n != 0) return 5;
  
@@ -101,7 +104,7 @@ diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.bloo
      reset_events();
  #endif
  
-@@ -2993,12 +2993,12 @@
+@@ -2993,12 +2993,12 @@ int main(void) {
      // X11 core buttons 4/5 vertical, 6/7 horizontal, with modifier state in HostEvent.mods bits.
      int32_t a = 0, b = 0;
      uint32_t m = 0u;
@@ -119,10 +122,11 @@ diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.bloo
      if (x11_button_scroll(1u, st, &a, &b, &m)) return 25;
      if (x11_button_scroll(8u, st, &a, &b, &m)) return 26;
      return 0;
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 14:04:01.388014043 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 14:04:07.923157444 -0500
-@@ -578,6 +578,21 @@
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index 0d8aa674bc..05ee5a5427 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
+@@ -578,6 +578,21 @@ static bool win_is_altgr(void) {
      return ((GetKeyState(VK_CONTROL) & 0x8000) != 0) && ((GetKeyState(VK_RMENU) & 0x8000) != 0);
  }
  
@@ -144,7 +148,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  static uint32_t win_current_mods(void) {
      uint32_t m = 0u;
      if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) m |= UI_MOD_CMD;
-@@ -1466,7 +1481,7 @@
+@@ -1466,7 +1481,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
  
          case WM_MOUSEWHEEL: {
              short delta = (short)HIWORD(wp);
@@ -153,7 +157,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              (void)push_event_shell(s, (HostEvent){
                  .kind = EV_SCROLL,
                  .mods = win_current_mods(),
-@@ -1479,7 +1494,7 @@
+@@ -1479,7 +1494,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
  
          case WM_MOUSEHWHEEL: {
              short delta = (short)HIWORD(wp);

@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 11:58:44.817515327 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 13:33:51.796304279 -0500
-@@ -987,6 +987,17 @@
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index d9e06affcb..f94b9c9cad 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
+@@ -987,6 +987,17 @@ static uint64_t toggle_fullscreen_shell(WinShell *s) {
      return 1uLL;
  }
  
@@ -19,7 +20,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  static void resize_gpu_for_shell(WinShell *s) {
      if (!s || !s->gpu) return;
      (void)ui_gpu_resize(s->gpu, s->w_pt, s->h_pt, effective_scale(s));
-@@ -1176,6 +1187,7 @@
+@@ -1176,6 +1187,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              uint32_t px_w = (uint32_t)LOWORD(lp);
              uint32_t px_h = (uint32_t)HIWORD(lp);
              if (px_w == 0u || px_h == 0u) return 0;

@@ -1,7 +1,20 @@
-diff -ruN -U3 a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
---- a/vendor/ui/a11y.blood	2026-12-23 04:21:09.704369281 -0500
-+++ b/vendor/ui/a11y.blood	2026-12-23 04:21:09.704413194 -0500
-@@ -937,6 +937,7 @@
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index 09439bac91..7ce1ed7715 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -23,6 +23,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ - **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
+ - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
+ - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
++- **`v.on_hover(send)`** — `View.on_hover<Msg>(mut v, send: |move ui.HoverEvent| -> Option<Msg>)` attaches to the node just closed (or open container) like `View.on_click`; it delivers `ui.HoverKind.Enter`, `Move`, and `Leave` with `HoverEvent.x`/`y` local to `rect`, dispatches the returned `.Some(msg)`, and returning `.None` emits no message or rebuild (warm moves allocate zero heap memory). No-op on empty scopes, `Scroll` containers, and text-field buttons; the first handler on a node wins.
+ - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
+ - **Font faces** — `Window.font(face, spec, weight)` rebinds system/default slots `0..=6` as well as `ui.FACE_USER+`; hosts that reject system-slot rebinding register the face in a reserved `FACE_USER` slot (`ui.FACE_REMAP_BASE..`) and the window remaps it through declaration, measurement, paint, encode, and `HostText`.
+ - **Styles & state colors** — `ui.Style` is reusable across frames, whereas a 4-byte `ui.StyleId` is frame-scoped and must not be cached across rebuilds; `Style.with_*` helpers are not `@inline` and return whole-`Style` copies, and fields without `with_*` helpers (such as `overlay`, `blocks_input`, `clip_children`, `frost`, `glass`, `glass_rim`, `gradient`, `radii`, `squircle`, and `shadow_*`) use literals or `ui.Style { ..., ..base }`, so hoist reused values and `StyleId`s out of loops. Explicit `bg` paints exact with no auto-tint, `bg: .None` leaves containers transparent and steps buttons through `ui.Theme` `bg`/`surface`/`border`, and pressed or visibly focused (pointer-suppressed focus is stripped first) `bg`/`border`/`color` overrides fall back to `hover_*` when `pressed_*` is `.None`.
+diff --git a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
+index 1fde40887e..b57a4ab551 100644
+--- a/vendor/ui/a11y.blood
++++ b/vendor/ui/a11y.blood
+@@ -937,6 +937,7 @@ fn mark_signature(decl: Decl) -> u64 {
              | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
              | (if mark.draggable { 32u64 } else { 0u64 })
              | (if mark.input_handler { 64u64 } else { 0u64 })
@@ -9,9 +22,11 @@ diff -ruN -U3 a/vendor/ui/a11y.blood b/vendor/ui/a11y.blood
          h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
          h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
          if mark.field_label is .Some((lat, llen)) {
-diff -ruN -U3 a/vendor/ui/hover_handler_tests.blood b/vendor/ui/hover_handler_tests.blood
---- a/vendor/ui/hover_handler_tests.blood	1969-12-31 19:00:00.000000000 -0500
-+++ b/vendor/ui/hover_handler_tests.blood	2026-12-23 04:21:09.704459144 -0500
+diff --git a/vendor/ui/hover_handler_tests.blood b/vendor/ui/hover_handler_tests.blood
+new file mode 100644
+index 0000000000..7676eda13d
+--- /dev/null
++++ b/vendor/ui/hover_handler_tests.blood
 @@ -0,0 +1,143 @@
 +namespace ui.hover_handler_tests
 +
@@ -156,21 +171,11 @@ diff -ruN -U3 a/vendor/ui/hover_handler_tests.blood b/vendor/ui/hover_handler_te
 +    w.input_with(mut app, .Up { x: b.x + 5.0, y: b.y + 5.0 }, draw, on)
 +    assert app.clicks == 1u64
 +}
-diff -ruN -U3 a/vendor/ui/README.md b/vendor/ui/README.md
---- a/vendor/ui/README.md	2026-12-23 04:21:09.704136597 -0500
-+++ b/vendor/ui/README.md	2026-12-23 04:21:09.704174463 -0500
-@@ -23,6 +23,7 @@
- - **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
- - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
- - **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
-+- **`v.on_hover(send)`** — `View.on_hover<Msg>(mut v, send: |move ui.HoverEvent| -> Option<Msg>)` attaches to the node just closed (or open container) like `View.on_click`; it delivers `ui.HoverKind.Enter`, `Move`, and `Leave` with `HoverEvent.x`/`y` local to `rect`, dispatches the returned `.Some(msg)`, and returning `.None` emits no message or rebuild (warm moves allocate zero heap memory). No-op on empty scopes, `Scroll` containers, and text-field buttons; the first handler on a node wins.
- - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
- - **Font faces** — `Window.font(face, spec, weight)` rebinds system/default slots `0..=6` as well as `ui.FACE_USER+`; hosts that reject system-slot rebinding register the face in a reserved `FACE_USER` slot (`ui.FACE_REMAP_BASE..`) and the window remaps it through declaration, measurement, paint, encode, and `HostText`.
- - **Styles & state colors** — `ui.Style` is reusable across frames, whereas a 4-byte `ui.StyleId` is frame-scoped and must not be cached across rebuilds; `Style.with_*` helpers are not `@inline` and return whole-`Style` copies, and fields without `with_*` helpers (such as `overlay`, `blocks_input`, `clip_children`, `frost`, `glass`, `glass_rim`, `gradient`, `radii`, `squircle`, and `shadow_*`) use literals or `ui.Style { ..., ..base }`, so hoist reused values and `StyleId`s out of loops. Explicit `bg` paints exact with no auto-tint, `bg: .None` leaves containers transparent and steps buttons through `ui.Theme` `bg`/`surface`/`border`, and pressed or visibly focused (pointer-suppressed focus is stripped first) `bg`/`border`/`color` overrides fall back to `hover_*` when `pressed_*` is `.None`.
-diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.blood
---- a/vendor/ui/routing/authority.blood	2026-12-23 04:21:09.704518127 -0500
-+++ b/vendor/ui/routing/authority.blood	2026-12-23 04:21:09.704535036 -0500
-@@ -26,6 +26,7 @@
+diff --git a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.blood
+index 72f8972363..b14223dcfd 100644
+--- a/vendor/ui/routing/authority.blood
++++ b/vendor/ui/routing/authority.blood
+@@ -26,6 +26,7 @@ struct Managed {
      blocked: bool = false
      draggable: bool = false
      input_handler: bool = false
@@ -178,7 +183,7 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
      /// The resolved parent this incarnation was last bound under.
      parent: Option<ui.authority.Owner> = .None
  }
-@@ -36,6 +37,7 @@
+@@ -36,6 +37,7 @@ priv const MOUNT_BLOCKED: u8 = 4u8
  priv const MOUNT_KEPT: u8 = 8u8
  priv const MOUNT_DRAGGABLE: u8 = 16u8
  priv const MOUNT_INPUT_HANDLER: u8 = 32u8
@@ -186,7 +191,7 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
  
  /// Cold per-node mount state allocated only for nodes with non-default fields
  /// (an editor link, a kept parent, or a live mounted owner/target).
-@@ -128,7 +130,7 @@
+@@ -128,7 +130,7 @@ fn role_tag(d: Decl, i: u64) -> Action {
      if d.msg[i] is .Some(_) { return .Press }
      if d.kind[i] is .Button {
          if is_draggable_node(d, i) { .Press } else { .Field }
@@ -195,10 +200,11 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
          .Press
      } else {
          .Scope
-@@ -173,13 +175,37 @@
+@@ -172,6 +174,30 @@ fn is_member_input_handler(m: Membership, owner: ui.authority.Owner) -> bool {
+     false
  }
  
- @budget(max_heap_allocs: 0)
++@budget(max_heap_allocs: 0)
 +fn is_member_hover_handler(m: Membership, owner: ui.authority.Owner) -> bool {
 +    if m.ids.len() > 0 && m.index.find(m.ids, ui.Id { bits: owner.key }) is .Some(i) && i < m.live_at.len() {
 +        let slot = m.live_at[i]
@@ -222,10 +228,10 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
 +    false
 +}
 +
-+@budget(max_heap_allocs: 0)
+ @budget(max_heap_allocs: 0)
  fn input_owner_live(a: ui.authority.ControlRegistry, m: Membership, tgt: InputTarget) -> bool {
      a.right(tgt.owner.key) is .Some(r) && r.enabled
-         && r.target.owner == tgt.owner
+@@ -179,7 +205,7 @@ fn input_owner_live(a: ui.authority.ControlRegistry, m: Membership, tgt: InputTa
          && r.target.window == tgt.window
          && r.target.epoch == tgt.epoch
          && (r.target.action == Action.Press.to_u32() || r.target.action == Action.Field.to_u32())
@@ -234,7 +240,7 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
  }
  
  @budget(max_heap_allocs: 0)
-@@ -247,6 +273,7 @@
+@@ -247,6 +273,7 @@ fn mark_paths(mut m: Membership, d: Decl, fields: [FieldBinding]) {
          if (mk.flags & ui.DISABLED) != 0 { m.flags[at] |= MOUNT_DISABLED }
          if mk.draggable { m.flags[at] |= MOUNT_WANTED | MOUNT_DRAGGABLE }
          if mk.input_handler { m.flags[at] |= MOUNT_WANTED | MOUNT_INPUT_HANDLER }
@@ -242,7 +248,7 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
      }
      for offset in 0..d.len() {
          let i = d.len() - offset - 1
-@@ -340,6 +367,7 @@
+@@ -340,6 +367,7 @@ pub fn Membership.sync(mut m: Membership, mut a: ui.authority.ControlRegistry, w
          let blocked = (f & MOUNT_BLOCKED) != 0u8
          let draggable = (f & MOUNT_DRAGGABLE) != 0u8
          let input_handler = (f & MOUNT_INPUT_HANDLER) != 0u8
@@ -250,7 +256,7 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
          let _ = a.set_enabled(owner, !disabled && !blocked)
          let cx = if cx0 != NO_SLOT { cx0.to_u64() } else { ensure_cold(mut m, i) }
          m.cold[cx].owner = .Some(owner)
-@@ -351,7 +379,7 @@
+@@ -351,7 +379,7 @@ pub fn Membership.sync(mut m: Membership, mut a: ui.authority.ControlRegistry, w
          m.live_at[i] = m.live.len().to_u32()
          let ex = m.cold[cx].editor_ix
          let editor: Option<EditorTarget> = if ex == NO_SLOT { .None } else { .Some(m.cold_editors[ex.to_u64()]) }
@@ -259,10 +265,11 @@ diff -ruN -U3 a/vendor/ui/routing/authority.blood b/vendor/ui/routing/authority.
      }
      m.has_key_dups = check_key_dups
      sync_keys(mut m, mut a, window, d, check_key_dups)
-diff -ruN -U3 a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
---- a/vendor/ui/routing/projection.blood	2026-12-23 04:21:09.704594487 -0500
-+++ b/vendor/ui/routing/projection.blood	2026-12-23 04:21:09.704619512 -0500
-@@ -644,7 +644,7 @@
+diff --git a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
+index 25a9374334..12b468f34b 100644
+--- a/vendor/ui/routing/projection.blood
++++ b/vendor/ui/routing/projection.blood
+@@ -644,7 +644,7 @@ fn is_container(k: ui.engine.Kind) -> bool {
  @budget(max_heap_allocs: 0)
  priv fn is_clickable(decl: ui.engine.Decl, i: u64, k: ui.engine.Kind) -> bool {
      !k.is_scroll() && (k is ui.engine.Kind.Button
@@ -271,10 +278,11 @@ diff -ruN -U3 a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projectio
  }
  
  /// Point hits already stop at backdrops. Remove buttons hidden entirely behind
-diff -ruN -U3 a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
---- a/vendor/ui/routing/routes.blood	2026-12-23 04:21:09.704690062 -0500
-+++ b/vendor/ui/routing/routes.blood	2026-12-23 04:21:09.704724252 -0500
-@@ -287,7 +287,13 @@
+diff --git a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
+index 865c47342f..1dbedd64e6 100644
+--- a/vendor/ui/routing/routes.blood
++++ b/vendor/ui/routing/routes.blood
+@@ -287,7 +287,13 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
      if target.window != r.window { return }
      let lane: ui.authority.Lane = if scroll_node { .Scroll } else { .Control }
      add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..area })
@@ -289,7 +297,7 @@ diff -ruN -U3 a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
      if scroll_node {
          let i = h.node.to_u64()
          let height = scroll_viewport_h(decl, i, laid.target[i])
-@@ -309,7 +315,7 @@
+@@ -309,7 +315,7 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
          let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
          r.staged.drags.push(DisplayedDrag { key: target.owner.key, rect: at })
      }
@@ -298,10 +306,11 @@ diff -ruN -U3 a/vendor/ui/routing/routes.blood b/vendor/ui/routing/routes.blood
          let i = h.node.to_u64()
          let at = if i < shown.presented.len() { shown.presented[i] } else { h.at }
          r.staged.inputs.push(DisplayedInput { key: target.owner.key, rect: at })
-diff -ruN -U3 a/vendor/ui/slab/memo.blood b/vendor/ui/slab/memo.blood
---- a/vendor/ui/slab/memo.blood	2026-12-23 04:21:09.704823636 -0500
-+++ b/vendor/ui/slab/memo.blood	2026-12-23 04:21:09.704845548 -0500
-@@ -520,8 +520,8 @@
+diff --git a/vendor/ui/slab/memo.blood b/vendor/ui/slab/memo.blood
+index 9a76e4e3e3..42a1fa827c 100644
+--- a/vendor/ui/slab/memo.blood
++++ b/vendor/ui/slab/memo.blood
+@@ -520,8 +520,8 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
      reserve_tail(src.marks.len(), a.marks, mut dst.marks)
      for i in a.marks..src.marks.len() {
          let m = src.marks[i]
@@ -312,10 +321,11 @@ diff -ruN -U3 a/vendor/ui/slab/memo.blood b/vendor/ui/slab/memo.blood
          dst.marks.push(Mark { node: shifted_index(m.node, a.nodes, base), value_at, ..m })
      }
      reserve_tail(src.shares.len(), a.shares, mut dst.shares)
-diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
---- a/vendor/ui/step.blood	2026-12-23 04:21:09.705031546 -0500
-+++ b/vendor/ui/step.blood	2026-12-23 04:21:09.705111652 -0500
-@@ -1419,7 +1419,7 @@
+diff --git a/vendor/ui/step.blood b/vendor/ui/step.blood
+index 28e550d487..895f656658 100644
+--- a/vendor/ui/step.blood
++++ b/vendor/ui/step.blood
+@@ -1419,7 +1419,7 @@ fn Scene.sync_pending_input_leave<Msg>(mut w: ui.Scene<Msg>, picked: Option<ui.a
              && p.target.owner == prev_ih.owner
              && p.target.window == prev_ih.window
              && p.target.epoch == prev_ih.epoch
@@ -324,7 +334,7 @@ diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
          .None => false
      }
      if !still_ih && ui.engine.input_owner_live(w.authority, w.members, prev_ih) {
-@@ -2042,7 +2042,7 @@
+@@ -2042,7 +2042,7 @@ priv fn stage_deferred_input_leave<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>
          && cp.target.owner == lo.owner
          && cp.target.window == lo.window
          && cp.target.epoch == lo.epoch
@@ -333,7 +343,7 @@ diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
      if !still_under {
          queue_input_leave(mut d, mut w, lo)
      }
-@@ -2294,12 +2294,14 @@
+@@ -2294,12 +2294,14 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
          }
          ui.Input.Move { x, y } => {
              if w.eph.drag is .None && w.pick(.Control, x, y) is .Some(p)
@@ -350,7 +360,7 @@ diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
              }
              let had_drag = w.eph.drag is .Some(_)
              let plan = ui.input_begin(mut w, ev, d.input_serial)
-@@ -2512,7 +2514,7 @@
+@@ -2512,7 +2514,7 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
              }
              if w.eph.drag is .None && w.eph.input_hover is .Some(prev) {
                  let cur_tgt: Option<InputTarget> = if w.pick(.Control, x, y) is .Some(cp)
@@ -359,10 +369,11 @@ diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
                      .Some(InputTarget { owner: cp.target.owner, window: cp.target.window, epoch: cp.target.epoch })
                  } else {
                      .None
-diff -ruN -U3 a/vendor/ui/view.blood b/vendor/ui/view.blood
---- a/vendor/ui/view.blood	2026-12-23 04:21:09.705526822 -0500
-+++ b/vendor/ui/view.blood	2026-12-23 04:21:09.705680720 -0500
-@@ -1649,8 +1649,58 @@
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index 5fa8bbc6ea..83cf961bd4 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -1649,8 +1649,58 @@ pub fn View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg
      }
  }
  
@@ -422,7 +433,7 @@ diff -ruN -U3 a/vendor/ui/view.blood b/vendor/ui/view.blood
  @derive(Copy, Eq, Hash, Show)
  pub enum Button {
      Left
-@@ -1675,6 +1725,8 @@
+@@ -1675,6 +1725,8 @@ pub enum Reply<Msg> {
  pub enum InputKind {
      /// Pointer button pressed; `clicks` counts consecutive presses of the same button on the same node within 400 ms and 4 pt.
      Down { button: ui.Button, clicks: u32 }
@@ -431,7 +442,7 @@ diff -ruN -U3 a/vendor/ui/view.blood b/vendor/ui/view.blood
      /// Pointer moved over the node, or anywhere while this node holds pointer capture.
      Move
      /// Captured pointer button released.
-@@ -1847,6 +1899,27 @@
+@@ -1847,6 +1899,27 @@ fn is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool {
      }
  }
  
@@ -459,7 +470,7 @@ diff -ruN -U3 a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// Marks the last scoped node in `v` draggable if eligible; returns `false` for empty scopes,
  /// `Scroll` containers, and text-field buttons.
  pub fn mark_draggable_last<Msg>(mut v: ui.View<Msg>) -> bool {
-@@ -1950,6 +2023,77 @@
+@@ -1950,6 +2023,77 @@ pub fn take_input_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.InputEvent> {
      }
  }
  
@@ -537,7 +548,7 @@ diff -ruN -U3 a/vendor/ui/view.blood b/vendor/ui/view.blood
  /// Saved `SimpleFieldBook` watermark taken when entering `View.scope`, so a caught failure
  /// inside a child scope (body or `wrap`) rolls back only that scope's mutations without
  /// disarming the enclosing outer frame.
-@@ -2857,6 +3001,7 @@
+@@ -2857,6 +3001,7 @@ pub struct Mark {
      decorative: bool = false
      draggable: bool = false
      input_handler: bool = false

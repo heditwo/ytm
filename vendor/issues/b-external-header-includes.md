@@ -8,7 +8,7 @@ An external package can point its C build at headers installed anywhere on the h
 ## Actual
 Blood rejects absolute `-I` paths in `c_flags`:
 ```
-error: pkg/package.blood: 9:23: '-I/home/hedi/.local/opt/wgpu-native/include' is not allowed in 'c_flags': a path stays inside its package, and a flag is a language, macro, warning, optimisation or system-dir flag
+error: pkg/package.blood: 9:23: '-I/opt/wgpu-native/include' is not allowed in 'c_flags': a path stays inside its package, and a flag is a language, macro, warning, optimisation or system-dir flag
 ```
 With only the system dir `-I/usr/local/include` (what `pkg/ui`'s manifest uses), the build fails:
 ```
@@ -27,9 +27,9 @@ Package {
         symbols: ["wgpu*"]
         linux: Link {
             c_sources: ["use_wgpu.c"]
-            c_flags: ["-I/home/hedi/.local/opt/wgpu-native/include"]
+            c_flags: ["-I/opt/wgpu-native/include"]
             libs: ["wgpu_native"]
-            ld_flags: ["-L/home/hedi/.local/opt/wgpu-native/lib", "-Wl,-rpath,/home/hedi/.local/opt/wgpu-native/lib"]
+            ld_flags: ["-L/opt/wgpu-native/lib", "-Wl,-rpath,/opt/wgpu-native/lib"]
         }
     } }
 }

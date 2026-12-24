@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
---- a/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.091423675 -0500
-+++ b/vendor/ui/win/shell_win.c	2026-12-23 10:03:57.094423670 -0500
-@@ -571,6 +571,17 @@
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index 6d2e7b765c..92fc3a26c5 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
+@@ -571,6 +571,17 @@ static uint32_t win_current_mods(void) {
      return m;
  }
  
@@ -19,7 +20,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
  // Win32 WM_KEYDOWN/WM_SYSKEYDOWN/WM_CHAR/WM_UNICHAR set bit 30 (previous key state down) and
  // bit 31 (KF_UP transition to released; e.g. Alt+Numpad WM_CHAR from WM_SYSKEYUP). Require
  // bit 30 set and bit 31 clear so only held-down repeats carry UI_MOD_REPEAT.
-@@ -1207,15 +1218,7 @@
+@@ -1207,15 +1218,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return 0;
  
          case WM_MOUSEMOVE: {
@@ -36,7 +37,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              float es = effective_scale(s);
              double x_pt = (double)win_lparam_x(lp) / (double)es;
              double y_pt = (double)win_lparam_y(lp) / (double)es;
-@@ -1231,6 +1234,10 @@
+@@ -1231,6 +1234,10 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
  
          case WM_MOUSELEAVE:
              s->mouse_tracked = false;
@@ -47,7 +48,7 @@ diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
              return 0;
  
          // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
-@@ -1251,6 +1258,7 @@
+@@ -1251,6 +1258,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
  
          case WM_LBUTTONUP: {
              if (GetCapture() == hwnd) ReleaseCapture();

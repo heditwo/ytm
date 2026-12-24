@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
---- a/vendor/ui/win/d3d12_win.c	2026-12-23 10:20:29.129690701 -0500
-+++ b/vendor/ui/win/d3d12_win.c	2026-12-23 10:20:29.142690693 -0500
-@@ -525,6 +525,8 @@
+diff --git a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+index a83f704b41..2af9410dc9 100644
+--- a/vendor/ui/win/d3d12_win.c
++++ b/vendor/ui/win/d3d12_win.c
+@@ -525,6 +525,8 @@ struct UiGpu {
      ImageInst                  *imgs;
      uint32_t                    prev_clip_count;
      uint32_t                    icon_run_prefix;
@@ -10,7 +11,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
  };
  
  static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
-@@ -678,7 +680,30 @@
+@@ -678,7 +680,30 @@ static void write_tex_srv(ID3D12Device *dev, ID3D12Resource *tex, DXGI_FORMAT fm
      ID3D12Device_CreateShaderResourceView(dev, tex, &d, dst);
  }
  
@@ -41,7 +42,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
      for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) COM_RELEASE(g->sc_bufs[i]);
      COM_RELEASE(g->target_tex);
      COM_RELEASE(g->readback_buf);
-@@ -1337,6 +1362,29 @@
+@@ -1337,6 +1362,29 @@ uint64_t ui_gpu_render(
      g->icon_run_prefix = 0u;
      if (ic_prefix > run_count) ic_prefix = run_count;
      if (!check_device_ok(g) || !configure_targets(g)) return 0uLL;
@@ -71,7 +72,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
      ui_text_begin_frame(g->text);
  
      // 1. Partition quads (base then overlay, band-sorted), prepending opaque sidebar backing if requested.
-@@ -1654,6 +1702,7 @@
+@@ -1654,6 +1702,7 @@ uint64_t ui_gpu_render(
      }
      g->ring_fence[ri] = sig;
      if (atlas_dirty) g->atlas_fence = sig;
@@ -79,7 +80,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
  
      uint64_t t1 = now_us();
      if (g->headless) wait_fence_value(g, sig);
-@@ -1672,13 +1721,16 @@
+@@ -1672,13 +1721,16 @@ uint64_t ui_gpu_render(
  // Faces, Uploaded Images & External Textures
  // -----------------------------------------------------------------------------
  bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
@@ -97,7 +98,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
      uint32_t slot = 0u;
      if (image == 0u) {
          for (uint32_t i = 0u; i < MAX_IMAGES; i++) {
-@@ -1702,6 +1754,7 @@
+@@ -1702,6 +1754,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
  
  void ui_gpu_release_image(UiGpu *g, uint32_t image) {
      if (!g || image == 0u || image > MAX_IMAGES) return;
@@ -105,7 +106,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
      wait_gpu_idle(g);
      COM_RELEASE(g->images[image - 1u].tex);
      memset(&g->images[image - 1u], 0, sizeof(g->images[image - 1u]));
-@@ -1717,6 +1770,7 @@
+@@ -1717,6 +1770,7 @@ bool ui_gpu_upload_external_pixels(
      }
      uint32_t rb = row_bytes >= w * 4u ? row_bytes : w * 4u;
      if ((uint64_t)rb * (uint64_t)h > pixels_len) return false;
@@ -113,7 +114,7 @@ diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
      DXGI_FORMAT fmt = (order == PixelOrder_Bgra8) ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
      ID3D12Resource *tex = NULL;
      if (!upload_rgba_to_tex(g, pixels, w, h, rb, fmt, &tex)) return false;
-@@ -1729,6 +1783,7 @@
+@@ -1729,6 +1783,7 @@ bool ui_gpu_upload_external_pixels(
  
  bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
      if (!g || slot == 0u || slot > UI_MAX_EXTERNAL) return false;

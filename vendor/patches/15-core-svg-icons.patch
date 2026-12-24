@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
+diff --git a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
+index 7957acda31..87c444a4bc 100644
 --- a/vendor/ui/linux/shaders.wgsl.inc
 +++ b/vendor/ui/linux/shaders.wgsl.inc
-@@ -793,26 +793,78 @@
+@@ -793,26 +793,78 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
  // Premultiplied linear corner colors. Fixed-function rasterization owns shared
  // edges; a diagonal never double blends when a gradient spans two triangles.
  @group(0) @binding(8) var<storage, read> triangles: array<TriInst>;
@@ -12,11 +13,11 @@ diff -ruN a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
 -    @location(1) color: vec4f,
 -    @location(2) @interpolate(flat) clip_ix: u32,
 +    @location(1) @interpolate(flat) iid: u32,
- }
++}
 +
 +fn cross2(a: vec2f, b: vec2f) -> f32 {
 +    return a.x * b.y - a.y * b.x;
-+}
+ }
 +
 +// Non-sharp edges feather over one device pixel; sharp edges use the top-left rule, so a
 +// triangulated mesh's shared internal edges never double-blend while its outline stays smooth.
@@ -91,10 +92,11 @@ diff -ruN a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
 +    }
 +    return col;
  }
-diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index 962a6171eb..88ad585dd4 100644
 --- a/vendor/ui/linux/wgpu_linux.c
 +++ b/vendor/ui/linux/wgpu_linux.c
-@@ -759,7 +759,7 @@
+@@ -759,7 +759,7 @@ static void draw_layer(
          draw_quads(g, rp, q_start, q_count);
          if (t_count) {
              wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
@@ -103,7 +105,7 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
          }
          draw_images(g, rp, i_start, i_count);
          draw(rp, g->stroke_pso, s_start, s_count);
-@@ -780,7 +780,7 @@
+@@ -780,7 +780,7 @@ static void draw_layer(
              uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
              if (t_end > ti) {
                  wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
@@ -112,8 +114,10 @@ diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
              }
              ti = t_end;
          }
-diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
---- a/vendor/ui/svg_icon.blood
+diff --git a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
+new file mode 100644
+index 0000000000..fa568bc7f1
+--- /dev/null
 +++ b/vendor/ui/svg_icon.blood
 @@ -0,0 +1,985 @@
 +/// Monochrome SVG vector icons for `ui.View` (`ui.SvgIcon`, `View.svg_icon`): a small SVG
@@ -1101,8 +1105,10 @@ diff -ruN a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
 +        }
 +    }
 +}
-diff -ruN a/vendor/ui/svg_icon_tests.blood b/vendor/ui/svg_icon_tests.blood
---- a/vendor/ui/svg_icon_tests.blood
+diff --git a/vendor/ui/svg_icon_tests.blood b/vendor/ui/svg_icon_tests.blood
+new file mode 100644
+index 0000000000..b201b71feb
+--- /dev/null
 +++ b/vendor/ui/svg_icon_tests.blood
 @@ -0,0 +1,290 @@
 +namespace ui.svg_icon_tests
@@ -1395,10 +1401,11 @@ diff -ruN a/vendor/ui/svg_icon_tests.blood b/vendor/ui/svg_icon_tests.blood
 +        assert solid_fill(px, 58u64, 26u64, 70u64, 70u64)
 +    }
 +}
-diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index f0fca1cfa8..584988794e 100644
 --- a/vendor/ui/view.blood
 +++ b/vendor/ui/view.blood
-@@ -64,6 +64,8 @@
+@@ -67,6 +67,8 @@ pub struct View<Msg> {
      priv memo_poisoned: bool = false
      /// Set on scoped child views whose `MemoBook` is discarded on exit, skipping memo claim/capture.
      priv memo_uncached: bool = false
@@ -1406,4 +1413,4 @@ diff -ruN a/vendor/ui/view.blood b/vendor/ui/view.blood
 +    svg_cache: ui.svg.IconCache = ui.svg.IconCache {}
      /// Process-unique nonzero token stamped on `ui.Group` handles for this view and draw/scope.
      priv group_gen: u64 = 0u64
- }
+     /// Packed default-face remap table synced from the host window before each draw.

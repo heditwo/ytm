@@ -1,7 +1,8 @@
-diff -ruN a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
---- a/vendor/ui/linux/shell_linux.c	2026-12-23 11:58:44.803444572 -0500
-+++ b/vendor/ui/linux/shell_linux.c	2026-12-23 13:33:51.746395994 -0500
-@@ -692,7 +692,15 @@
+diff --git a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+index d245fa84bf..74095fdcd6 100644
+--- a/vendor/ui/linux/shell_linux.c
++++ b/vendor/ui/linux/shell_linux.c
+@@ -692,7 +692,15 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
      } else {
          const char *wl = getenv("WAYLAND_DISPLAY");
          const char *x = getenv("DISPLAY");
@@ -18,10 +19,11 @@ diff -ruN a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
          if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
      }
      if (!ok) {
-diff -ruN a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
---- a/vendor/ui/linux/shell_linux.h	2026-12-23 11:58:44.803589950 -0500
-+++ b/vendor/ui/linux/shell_linux.h	2026-12-23 13:33:51.746430303 -0500
-@@ -125,6 +125,7 @@
+diff --git a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
+index 1a8b1a9307..fce98e5162 100644
+--- a/vendor/ui/linux/shell_linux.h
++++ b/vendor/ui/linux/shell_linux.h
+@@ -125,6 +125,7 @@ typedef struct LinuxShell {
      int32_t               wl_buffer_scale;
      struct xdg_wm_base   *xdg_base;
      struct zxdg_decoration_manager_v1 *deco_mgr;
@@ -29,10 +31,11 @@ diff -ruN a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
      struct zxdg_toplevel_decoration_v1 *deco;
      struct wl_seat       *wl_seat;
      uint32_t              wl_seat_ver;
-diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
---- a/vendor/ui/linux/wayland_linux.c	2026-12-23 11:58:44.804355481 -0500
-+++ b/vendor/ui/linux/wayland_linux.c	2026-12-23 13:33:51.746452630 -0500
-@@ -889,6 +889,7 @@
+diff --git a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+index 13d8919e0e..1d4578c78d 100644
+--- a/vendor/ui/linux/wayland_linux.c
++++ b/vendor/ui/linux/wayland_linux.c
+@@ -889,6 +889,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
      wl_registry_add_listener(s->wl_reg, &reg_l, s);
      if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
      if (!s->wl_comp || !s->xdg_base) goto fail;
