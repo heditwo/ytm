@@ -3,22 +3,44 @@
 ## Packages
 
 ```mermaid
-flowchart LR
-    app["app: state, navigation, workers"] --> views & theme & innertube & offline & system & player & mpris
-    views["views/*: settings, library, artist, explore, lyrics, downloads, menus"] --> theme
-    theme["theme: palette, fonts, icons"] --> ui
-    app --> ui["vendor/ui: pkg/ui with our patches"]
-    innertube["innertube: catalog, library, edits, streams"] --> auth & js
-    js["js: QuickJS and the challenge solver"]
-    offline["offline: range proxy, audio cache, downloads, library.db"] --> innertube
-    system["system: commands, updates, install, Discord"] --> auth
-    auth["auth: cookies, account, sign-in, settings, paths"]
-    player["player: libmpv, crossfade"]
-    mpris["mpris: D-Bus and Windows media controls"]
+flowchart TB
+    subgraph app["app"]
+        run["run/: main loop, lanes, window"]
+        view["view/: shell and pages"]
+        update["update/: one file for each feature"]
+        work["work/: jobs on the worker lanes"]
+        state["state/: AppState, Msg, Job"]
+        run --> view & update & work
+        view & update & work --> state
+    end
+    app --> views["views/*: pages with their own state"]
+    app --> offline & player & media & discord & system
+    views --> theme --> ui["vendor/ui"]
+    offline --> innertube --> auth & js
+    system --> auth
+    auth & system & offline & discord --> platform
+    player & media & innertube & platform --> model
 ```
 
-All packages use `model` (plain data and the version). C code is only in shims next to the package that needs it, and in `js/quickjs`.
+Arrows go down only.
 
+| Package | Job |
+| --- | --- |
+| `model` | Plain data and the version |
+| `platform` | Paths, private files, the log, processes, calls to the system |
+| `auth` | Cookies, account, sign-in |
+| `js` | QuickJS and the challenge solver |
+| `innertube` | Requests to YouTube Music and their answers, streams |
+| `offline` | Range proxy, audio cache, downloads, `library.db` |
+| `player` | libmpv and crossfade |
+| `media` | Media keys and the now-playing widget |
+| `discord` | Discord status |
+| `system` | Install, update, terminal commands |
+| `theme` | Colors, fonts, icons, shared widgets |
+| `views/*` | Pages that know nothing of the app. Each has a `State`, `Msg` and `Intent`. |
+| `app` | The state, its updates, the jobs, the shell |
+
+A click becomes a `Msg`. `update/` changes `AppState` and queues a `Job`, but does no work itself. `run/` gives the job to a lane, `work/` does it there, and its answer is a new `Msg`. `view/` draws the state.
 ## Threads
 
 The UI thread holds all state. It never waits for the network or the disk.
@@ -87,7 +109,7 @@ Google blocks sign-in in embedded views, so ytm opens a real browser with a priv
 
 ## Data
 
-Paths are in `auth/store.blood`. Files are mode 600 and folders 700 on Linux.
+Paths are in `platform/paths.blood`. Files are mode 600 and folders 700 on Linux.
 
 The formats are those of v0.1.x, which was written in Rust. Keep them readable for it:
 
@@ -122,7 +144,7 @@ sequenceDiagram
 Older versions install newer releases with their own code, so these are fixed:
 
 - Tags `v1.2.3`, assets `ytm-linux-x86_64.tar.gz`, `ytm-windows-x86_64.zip` and `SHA256SUMS`.
-- Linux: only the file `ytm` is taken from the archive, so everything else must be in it or in system libraries. `tools/build-linux.sh` checks this.
+- Linux: only the file `ytm` is taken from the archive, so everything else must be in it or in system libraries. `tools/build.sh` checks this.
 - Windows: the zip has no folders. Each file goes next to `ytm.exe`.
 
 Releases are built for baseline x86-64. Blood's default needs AVX2.
@@ -138,11 +160,11 @@ Releases are built for baseline x86-64. Blood's default needs AVX2.
 | TLS | Blood's own, system roots | Same; updates use WinHTTP |
 | Install | `~/.local/bin`, desktop entry | `%LOCALAPPDATA%\Programs\ytm`, Start menu, uninstall entry |
 
-Paths use `/` in code on both systems. `ytm.auth.native_path` converts text that other programs read.
+Paths use `/` in code on both systems. `ytm.platform.native_path` converts text that other programs read.
 
 ## pkg/ui
 
-`vendor/ui` is Blood 0.0.19's UI package with the patches in `vendor/patches`: text and image fixes, pointer events, scrolling, the Windows titlebar and faster frames. Issue drafts for the Blood team are in [vendor/upstream-qa/REPORT.md](../vendor/upstream-qa/REPORT.md).
+`vendor/ui` is Blood 0.0.19's UI package with our patches. [vendor/UPSTREAM.md](../vendor/UPSTREAM.md) lists them, with the reports for the Blood team.
 
 Blood 0.0.19 limits to know about:
 
