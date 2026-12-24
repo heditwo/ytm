@@ -20,6 +20,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             player_bar(s, mut v)
         })
         overlays(s, mut v)
+        shortcuts(s, mut v)
     })
 }
 

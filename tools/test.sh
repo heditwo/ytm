@@ -7,6 +7,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$root/tools/env.sh"
 export BLOOD_DB=${BLOOD_DB:-$root/.blood/db}
 real_home=$HOME
+export WGPU_NATIVE_DIR=${WGPU_NATIVE_DIR:-$HOME/.local/opt/wgpu-native}
 home=$(mktemp -d "${TMPDIR:-/tmp}/ytm-test-home.XXXXXX")
 trap 'rm -rf "$home"' EXIT
 mkdir -p "$home/.cache" "$real_home/.cache/blood" /tmp/opencode

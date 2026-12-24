@@ -549,7 +549,8 @@ pub enum Msg {
     SuggestionsLoaded { seq: u64, query: str, suggestions: Vec<str> }
     SetSearchText { text: str }
     DismissToast
-    SearchFocused { focused: bool }
+    FocusSearch
+    QuitApp
     SuggestionMove { delta: i64 }
     SuggestionAccept
     CloseSuggestions
@@ -1660,13 +1661,8 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.suggestion_index = .None
             }
         }
-        Msg.SearchFocused { focused } => {
-            s.query_focused = focused
-            if focused && !s.query.trim().is_empty() && !s.search_suggestions.is_empty() {
-                s.suggestions_open = true
-            }
-            if !focused { s.suggestions_open = false }
-        }
+        Msg.FocusSearch => cmds.focus(search_input_id()),
+        Msg.QuitApp => cmds.quit(),
         Msg.SuggestionMove { delta } => {
             let n = s.search_suggestions.len()
             if n == 0u64 || !s.suggestions_open { return () }

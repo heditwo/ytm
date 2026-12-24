@@ -1,0 +1,44 @@
+namespace ytm
+
+priv fn press(mut state: AppState, mut sc: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) {
+    ui.Scene.input_with(mut sc, mut state, ui.Input.Key { key: key, mods: mods }, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let cmds = move sink
+        on(mut s, move msg, mut cmds)
+        cmds
+    })
+    if note_focus(mut state, sc.focused()) { sc.invalidate() }
+}
+
+test "keys control playback, and typing in the search field does not" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "keys", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        if !sh.is_open() { return }
+        let state = ytm.fixtures.state_for("demo")
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        sc.invalidate()
+        let _ = ui.Scene.step_host_with(mut sc, state, mut sh, |s, mut v| draw(s, mut v))
+        let paused = state.playback.paused
+        let track = state.playback.index()
+        let volume = state.playback.volume
+        press(mut state, mut sc, .Space, ui.Mods {})
+        assert state.playback.paused != paused
+        press(mut state, mut sc, .Char { ch: '-' }, ui.Mods {})
+        assert state.playback.volume == volume - 5.0
+        press(mut state, mut sc, .Char { ch: '+' }, ui.Mods { shift: true })
+        assert state.playback.volume == volume
+        press(mut state, mut sc, .Char { ch: 'm' }, ui.Mods {})
+        assert state.playback.muted
+        press(mut state, mut sc, .Char { ch: 'n' }, ui.Mods {})
+        assert state.playback.index() != track
+        press(mut state, mut sc, .Char { ch: '/' }, ui.Mods {})
+        assert state.query_focused
+        let now = state.playback.index()
+        let was_paused = state.playback.paused
+        let _ = ui.Scene.step_host_with(mut sc, state, mut sh, |s, mut v| draw(s, mut v))
+        press(mut state, mut sc, .Char { ch: 'n' }, ui.Mods {})
+        press(mut state, mut sc, .Space, ui.Mods {})
+        assert state.query.contains("n")
+        assert state.playback.index() == now && state.playback.paused == was_paused
+        sh.close()
+    }
+}

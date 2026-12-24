@@ -155,6 +155,20 @@ pub fn upload_artwork(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) n
     ui.app.Runner.invalidate(mut r, ui.app.MAIN)
 }
 
+fn sync_focus(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { ui.WindowHost } {
+    let ix = match ui.app.Runner.find_slot(r, ui.app.MAIN) {
+        .Some(i) => i
+        .None => return
+    }
+    let focused = ui.Id.none()
+    let lw = ui.app.Runner.take_slot(mut r, ix)
+    if move lw is .Some(slot) {
+        focused = slot.session.scene.focused()
+        ui.app.Runner.restore_slot(mut r, ix, move slot)
+    }
+    if note_focus(mut s, focused) { ui.app.Runner.invalidate(mut r, ui.app.MAIN) }
+}
+
 fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { ytm.App, ui.WindowHost } {
     let info = match ui.app.Runner.window(r, ui.app.MAIN) {
         .Some(i) => i
@@ -373,6 +387,7 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
             upload_artwork(mut r, mut state)
             persist_if_dirty(mut state)
             sync_titlebar(mut r, mut state)
+            sync_focus(mut r, mut state)
             if !state.copy_text.is_empty() {
                 let text = std.mem.replace(mut state.copy_text, "")
                 let host = ui.app.Runner.window_handle(r, ui.app.MAIN)
