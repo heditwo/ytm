@@ -1,0 +1,27 @@
+namespace ytm.platform
+
+test "links and folders open in the desktop's default program" {
+    assert open_command(false, "https://a/b") == ["xdg-open", "https://a/b"]
+    assert open_command(true, r"C:\a") == ["rundll32.exe", "url.dll,FileProtocolHandler", r"C:\a"]
+}
+
+test "only https links go to the desktop" {
+    provide { std.sys.SystemProcess } {
+        for url in ["file:///etc/passwd", "http://x", "javascript:1", "/bin/sh", ""] { assert !open_url(url) }
+    }
+}
+
+test "a detached program runs on its own" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("ytm-detach")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let mark = std.path.join(std.r#test.TempDir.path(t), "mark")
+        let cmd = std.sys.command("touch")
+        std.sys.arg(mut cmd, mark)
+        assert spawn_detached(cmd)
+        let deadline = std.sys.Clock.now() + 5_000_000_000u64
+        while !std.sys.Fs.exists(mark)? && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(10)) }
+        assert std.sys.Fs.exists(mark)?
+        assert !spawn_detached(std.sys.command("/nonexistent/program"))
+    }
+}

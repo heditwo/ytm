@@ -44,15 +44,6 @@ priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> http.Cl
     }
 }
 
-priv fn now_secs() -> u64 needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    if ns > 0 {
-        (ns / 1_000_000_000).to_u64()
-    } else {
-        0
-    }
-}
-
 priv fn context_json(visitor: Option<str>) -> str {
     let vd = ""
     if visitor is .Some(v) {
@@ -124,7 +115,7 @@ priv fn request_with_visitor_full(
     }
     if session is .Some(s) {
         req = add_header(move req, "cookie", s.cookie_header)?
-        let maybe_auth = ytm.auth.authorization(s, ORIGIN, now_secs())
+        let maybe_auth = ytm.auth.authorization(s, ORIGIN, ytm.platform.unix_secs())
         if maybe_auth is .Some(auth) {
             req = add_header(move req, "authorization", auth)?
         }

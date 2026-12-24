@@ -205,7 +205,7 @@ test "caps absurd stream expiries and durations without trapping" {
     provide { std.sys.Clock.Test } {
         let raw = r#"{"streamingData":{"expiresInSeconds":"18446744073709551615"},"playerConfig":{"audioConfig":{"loudnessDb":4.5}}}"#
         let response = std.json.Value.parse(raw)?
-        let before = current_secs()
+        let before = ytm.platform.unix_secs()
         let s = stream_from_response("https://x/stream", response, BROWSER_UA, DEFAULT_LIFETIME_SECS)
         assert s.expires_at >= before
         assert s.expires_at - before <= MAX_LIFETIME_SECS
@@ -284,11 +284,11 @@ test "private data dirs and files are owner only" {
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
         std.sys.Env.Test.set("XDG_CACHE_HOME", root)
         let nested = "$root/a/b"
-        ensure_private_dir(nested)
+        ytm.platform.ensure_private_dir(nested)?
         let st = std.sys.Fs.stat(nested)?
         assert st.mode & 0o777 == 0o700
         let file = "$nested/visitor.json"
-        assert write_private_file(file, "x")
+        assert ytm.platform.try_write_private(file, "x")
         let fst = std.sys.Fs.stat(file)?
         assert fst.mode & 0o777 == 0o600
         assert visitor_path("web") != visitor_path("visionos")

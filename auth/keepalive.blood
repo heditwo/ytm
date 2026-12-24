@@ -273,7 +273,7 @@ pub fn merge_set_cookies(session: Session, headers: Vec<str>, url: str, now_secs
 /// Writes the session's cookies atomically, mode 600.
 pub fn persist_cookies(session: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let text = to_netscape(session.cookies)
-    write_private(path, text)?
+    ytm.platform.write_private(path, text)?
 }
 
 /// Persists to ytm's cookies.txt.

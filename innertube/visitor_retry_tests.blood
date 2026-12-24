@@ -5,14 +5,14 @@ priv fn player_requests(reply: str) -> (u64, bool, bool) needs { std.sys.Fs, std
     std.sys.Env.Test.set("XDG_CACHE_HOME", root)
     defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
     let players = players_dir()
-    assert write_private_file("$players/aaaaaaaa.js", "x")
-    assert write_private_file("$players/aaaaaaaa.sts", "20000")
+    assert ytm.platform.try_write_private("$players/aaaaaaaa.js", "x")
+    assert ytm.platform.try_write_private("$players/aaaaaaaa.sts", "20000")
     let visitor = r#"{"responseContext":{"visitorData":"V"}}"#
     let cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, reply))
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test, ytm.js.Solver.None } {
-        set_player_current("aaaaaaaa", current_secs())
+        set_player_current("aaaaaaaa", ytm.platform.unix_secs())
         let prof = prof_start()
         let failed = try {
             let _ = resolve_signed_out("dQw4w9WgXcQ", .Auto, true, false, mut prof)?
@@ -47,15 +47,15 @@ priv fn signed_in_requests(prepared: bool) -> (u64, u64, str) needs { std.sys.Fs
     std.sys.Env.Test.set("XDG_CACHE_HOME", root)
     defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
     let players = players_dir()
-    if prepared { assert write_private_file("$players/aaaaaaaa.js", "x") }
-    assert write_private_file("$players/aaaaaaaa.sts", "20000")
+    if prepared { assert ytm.platform.try_write_private("$players/aaaaaaaa.js", "x") }
+    assert ytm.platform.try_write_private("$players/aaaaaaaa.sts", "20000")
     let visitor = r#"{"responseContext":{"visitorData":"V"}}"#
     let playable = r#"{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm","url":"https://r1.googlevideo.com/videoplayback?clen=10"}]}}"#
     let cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, playable))
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test, ytm.js.Solver.None } {
-        set_player_current("aaaaaaaa", current_secs())
+        set_player_current("aaaaaaaa", ytm.platform.unix_secs())
         let session = ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("2"), page_id: .Some("77") }
         let _ = try { stream_detailed("dQw4w9WgXcQ", .Some(session))?; true } catch { _ => false }
         let out = 0u64

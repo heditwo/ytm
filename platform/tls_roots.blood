@@ -1,0 +1,14 @@
+namespace ytm.platform
+
+pub shareable extern service WinRoots {
+    @target(os = "windows")
+    fn request_roots() = "ytm_win_request_roots"
+}
+
+/// The system's trust roots, after Windows had the chance to install the ones YouTube needs.
+pub layer SystemRoots: std.sys.TlsRoots needs { WinRoots, std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if std.os.target() is .Windows { WinRoots.request_roots() }
+        std.sys.TlsRoots.system_roots()?
+    }
+}

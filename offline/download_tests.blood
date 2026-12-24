@@ -10,7 +10,7 @@ fn dl_collection(id: str, title: str) -> ytm.model.Collection {
 
 fn dl_metric(name: str, text: str) needs { std.sys.Fs } {
     let path = "/tmp/opencode/offline-metric-$name.txt"
-    let _ = write_private(path, text) catch { _ => () }
+    let _ = ytm.platform.write_private(path, text) catch { _ => () }
 }
 
 fn dl_contains(v: Vec<u64>, x: u64) -> bool {
@@ -58,7 +58,7 @@ test "downloads track writes audio, record, progress snapshot and offline lookup
         let size = 1200000u64
         let seed = 3u8
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -131,13 +131,13 @@ test "downloads that a Rust version made are listed, played and stay in its form
         let td = std.r#test.TempDir.with_prefix("ytm-dl-rust")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = std.path.join(td.path().clone(), "downloads")
-        write_private("$root/tracks/rustTrack02.webm", "audio-two")?
-        write_private("$root/tracks/rustTrack02.json", r#"{"added_at":1760000002000,"collection_ids":["MPREb_1"],"ext":"webm","gain_db":-3.5,"individual":false,"size":9,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"B","cover":null,"duration":null,"id":"rustTrack02","title":"Two"}}"#)?
-        write_private("$root/tracks/rustTrack01.m4a", "audio-one")?
-        write_private("$root/tracks/rustTrack01.json", r#"{"added_at":1760000001000,"collection_ids":["MPREb_1"],"ext":"m4a","gain_db":0.0,"individual":true,"size":9,"track":{"album":"Alb","album_id":"MPREb_1","artist_links":[{"id":"UC1","name":"A"},{"id":null,"name":"C"}],"artists":"A, C","cover":"https://x/c","duration":180,"id":"rustTrack01","title":"One"}}"#)?
-        write_private("$root/tracks/rustTrack03.json", r#"{"ext":"webm","track":{"id":"rustTrack03","title":"No audio"}}"#)?
-        write_private("$root/collections.json", r#"{"collections":[{"added_at":1760000000000,"collection":{"cover":null,"id":"MPREb_1","kind":"album","subtitle":"A","title":"Alb"},"track_ids":["rustTrack01","rustTrack02"]}]}"#)?
-        write_private("$root/queue.json", r#"{"queue":[{"collection_ids":[],"individual":true,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"Q","cover":null,"duration":3,"id":"rustQueued1","title":"Later"}}]}"#)?
+        ytm.platform.write_private("$root/tracks/rustTrack02.webm", "audio-two")?
+        ytm.platform.write_private("$root/tracks/rustTrack02.json", r#"{"added_at":1760000002000,"collection_ids":["MPREb_1"],"ext":"webm","gain_db":-3.5,"individual":false,"size":9,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"B","cover":null,"duration":null,"id":"rustTrack02","title":"Two"}}"#)?
+        ytm.platform.write_private("$root/tracks/rustTrack01.m4a", "audio-one")?
+        ytm.platform.write_private("$root/tracks/rustTrack01.json", r#"{"added_at":1760000001000,"collection_ids":["MPREb_1"],"ext":"m4a","gain_db":0.0,"individual":true,"size":9,"track":{"album":"Alb","album_id":"MPREb_1","artist_links":[{"id":"UC1","name":"A"},{"id":null,"name":"C"}],"artists":"A, C","cover":"https://x/c","duration":180,"id":"rustTrack01","title":"One"}}"#)?
+        ytm.platform.write_private("$root/tracks/rustTrack03.json", r#"{"ext":"webm","track":{"id":"rustTrack03","title":"No audio"}}"#)?
+        ytm.platform.write_private("$root/collections.json", r#"{"collections":[{"added_at":1760000000000,"collection":{"cover":null,"id":"MPREb_1","kind":"album","subtitle":"A","title":"Alb"},"track_ids":["rustTrack01","rustTrack02"]}]}"#)?
+        ytm.platform.write_private("$root/queue.json", r#"{"queue":[{"collection_ids":[],"individual":true,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"Q","cover":null,"duration":3,"id":"rustQueued1","title":"Later"}}]}"#)?
         assert offline_stream(root, "rustTrack02") is .Some(s) && s.gain_db == -3.5 && s.url.ends_with("rustTrack02.webm")
         assert offline_stream(root, "rustTrack03") is .None
         let dl = Downloads.open(root.clone())
@@ -176,7 +176,7 @@ test "downloads report progress and cancel an in-flight download" {
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let size = 20000000u64
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -248,7 +248,7 @@ test "downloads resume from a part file and after an early EOF" {
         let size = 1500000u64
         let seed = 8u8
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -290,7 +290,7 @@ test "downloads resume from a part file and after an early EOF" {
         let size2 = 1200000u64
         let seed2 = 13u8
         let url2 = "http://127.0.0.1:$fake_port2/audio?mime=audio%2Fwebm&clen=$size2"
-        write_private(url_file, url2.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url2.clone()) catch { _ => () }
         let stop2 = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop2)
         let fstate2 = fake_state()
@@ -333,7 +333,7 @@ test "downloads collections add membership and delete semantics persist" {
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let size = 300000u64
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -418,7 +418,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
         defer std.sys.Net.close_quiet(move listener)
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=1000"
-        write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -454,7 +454,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
             Downloads.remove_collection(dl, "MPREb_badcoll")
             // Per-track cap: declared size above MAX_DOWNLOAD_TRACK_BYTES fails before fetch.
             let big_url = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=536870913"
-            write_private(url_file, big_url) catch { _ => () }
+            ytm.platform.write_private(url_file, big_url) catch { _ => () }
             assert Downloads.download_track(dl, dl_track("dlBig000001", "Big"))
             Downloads.run_all(dl)
             match Downloads.track_status(dl, "dlBig000001") {
@@ -472,7 +472,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
             // Store cap: a 600-byte track does not fit in a 500-byte store.
             let root2 = std.path.join(td.path().clone(), "downloads-small")
             let url2 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=600"
-            write_private(url_file, url2) catch { _ => () }
+            ytm.platform.write_private(url_file, url2) catch { _ => () }
             let dl2 = Downloads.open_with_limit(root2.clone(), 500u64)
             defer Downloads.close(move dl2)
             assert Downloads.download_track(dl2, dl_track("dlSmall0001", "Small"))

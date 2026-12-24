@@ -127,7 +127,7 @@ fn extra_skip(url: str) needs { std.sys.Net } {
 
 fn extra_metric(name: str, text: str) needs { std.sys.Fs } {
     let path = "/tmp/opencode/offline-metric-$name.txt"
-    let _ = write_private(path, text) catch { _ => () }
+    let _ = ytm.platform.write_private(path, text) catch { _ => () }
 }
 
 
@@ -181,7 +181,7 @@ test "proxy re-resolves a 403 mid-stream and resumes the same range" {
         let size = 3000000u64
         let base = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
         let fresh = "$base&fresh=1"
-        write_private("/tmp/opencode/offline-refresh-target.txt", fresh.clone()) catch { _ => () }
+        ytm.platform.write_private("/tmp/opencode/offline-refresh-target.txt", fresh.clone()) catch { _ => () }
         let td = std.r#test.TempDir.with_prefix("ytm-refresh")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path().clone()

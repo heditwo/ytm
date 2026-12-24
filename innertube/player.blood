@@ -39,57 +39,9 @@ priv struct Format {
     sig_param: str,
 }
 
-priv fn ensure_private_dir(path: str) needs { std.sys.Fs } {
-    if path.len() == 0 { return }
-    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-    if !exists {
-        match std.path.parent_view(path) {
-            Option.Some(parent) => {
-                let p = parent.to_owned()
-                if p.len() > 0 && p != path {
-                    let p_exists = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
-                    if !p_exists { ensure_private_dir(p) }
-                }
-            },
-            Option.None => (),
-        }
-        let _ = try { std.sys.Fs.create_dir_mode(path, 0o700)?; true } catch { std.sys.IoError { .. } => false }
-        let now_exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-        if !now_exists { return }
-    }
-    let _ = try {
-        let fd = std.sys.Fs.open(path, .Read)?
-        let _ = try { std.sys.set_file_mode(fd, 0o700)?; true } catch { std.sys.IoError { .. } => false }
-        std.sys.Fs.close(fd)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
-priv fn cache_dir() -> str needs { std.sys.Env } {
-    ytm.auth.cache_dir()
-}
-
 priv fn players_dir() -> str needs { std.sys.Env } {
-    let d = cache_dir()
+    let d = ytm.platform.cache_dir()
     "$d/players"
-}
-
-priv fn write_private_file(path: str, text: str) -> bool needs { std.sys.Fs } {
-    match std.path.parent_view(path) {
-        Option.Some(parent) => {
-            let p = parent.to_owned()
-            if p.len() > 0 { ensure_private_dir(p) }
-        },
-        Option.None => (),
-    }
-    try {
-        ytm.auth.write_private(path, text)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
 }
 
 @derive(std.Json, std.Default)
@@ -107,14 +59,14 @@ priv fn visitor_fresh(s: VisitorState, now: u64) -> bool {
 }
 
 priv fn visitor_path(kind: str) -> str needs { std.sys.Env } {
-    let d = cache_dir()
+    let d = ytm.platform.cache_dir()
     if kind == "web" { "$d/web_visitor.json" } else { "$d/visitor.json" }
 }
 
 priv fn set_visitor(kind: str, s: VisitorState) needs { std.sys.Fs, std.sys.Env } {
     let path = visitor_path(kind)
     let text = std.json.encode(s)
-    let _ = write_private_file(path, text)
+    let _ = ytm.platform.try_write_private(path, text)
 }
 
 priv fn get_visitor(kind: str) -> VisitorState needs { std.sys.Fs, std.sys.Env } {
@@ -139,14 +91,14 @@ priv fn get_visitor(kind: str) -> VisitorState needs { std.sys.Fs, std.sys.Env }
 }
 
 priv fn player_current_path() -> str needs { std.sys.Env } {
-    let d = cache_dir()
+    let d = ytm.platform.cache_dir()
     "$d/player_current"
 }
 
 priv fn set_player_current(id: str, checked_at: u64) needs { std.sys.Fs, std.sys.Env } {
     let path = player_current_path()
     let text = "$id\n$checked_at\n"
-    let _ = write_private_file(path, text)
+    let _ = ytm.platform.try_write_private(path, text)
 }
 
 /// The last player version, unless it was checked more than `max_age` seconds ago.
@@ -258,9 +210,9 @@ priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn helper_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if std.os.target() is .Windows {
-        return ytm.auth.find_windows_program(ytm.auth.exe_dir(), name)
+        return ytm.platform.find_windows_program(ytm.platform.exe_dir(), name)
     }
-    if ytm.auth.exe_dir() is .Some(dir) {
+    if ytm.platform.exe_dir() is .Some(dir) {
         let bundled = "$dir/$name"
         if is_executable(bundled) { return .Some(bundled) }
     }
@@ -336,7 +288,7 @@ priv fn cached_player(dir: str, id: str) -> Option<Player> needs { std.sys.Fs } 
 pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     let prof = prof_start()
     let _ = try {
-        let now = current_secs()
+        let now = ytm.platform.unix_secs()
         let id = fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) ?? latest_player_id()?
         let player = known_player(id)?
         prof_mark(mut prof, "player")
@@ -345,8 +297,8 @@ pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.E
         if fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) is .None { set_player_current(id, now) }
         let _ = ytm.js.Solver.warm(player.id, solver_path(player.id))
         prof_mark(mut prof, "solver")
-        if !visitor_fresh(get_visitor("visionos"), current_secs()) {
-            set_visitor("visionos", VisitorState { visitor: fresh_visitor()?, range_ok: false, saved_at: current_secs() })
+        if !visitor_fresh(get_visitor("visionos"), ytm.platform.unix_secs()) {
+            set_visitor("visionos", VisitorState { visitor: fresh_visitor()?, range_ok: false, saved_at: ytm.platform.unix_secs() })
         }
         prof_mark(mut prof, "visitor")
         true
@@ -367,18 +319,18 @@ priv fn solver_path(id: str) -> str needs { std.sys.Env } { "${players_dir()}/$i
 
 /// Whether signed-in streams, which always carry challenges, can be answered without preparing first.
 priv fn solver_ready() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    fresh_player_current(current_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && file_exists(solver_path(id))
+    fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && file_exists(solver_path(id))
 }
 
 /// The player version for a request. Signed-out streams need nothing else from the player.
 priv fn load_player_impl(mut prof: Prof) -> Player needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
-    if fresh_player_current(current_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && cached_player(players_dir(), id) is .Some(hit) {
+    if fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && cached_player(players_dir(), id) is .Some(hit) {
         prof_mark(mut prof, "player_cache")
         return hit
     }
     let id = latest_player_id()?
     let player = known_player(id)?
-    set_player_current(id, current_secs())
+    set_player_current(id, ytm.platform.unix_secs())
     prof_mark(mut prof, "player_fetch")
     player
 }
@@ -390,9 +342,8 @@ priv fn player_script(id: str) -> str needs { http.Client } fails { Error } {
 priv fn known_player(id: str) -> Player needs { http.Client, std.sys.Fs, std.sys.Env } fails { Error } {
     let dir = players_dir()
     if cached_player(dir, id) is .Some(hit) { return hit }
-    ensure_private_dir(dir)
     let sts = signature_timestamp(player_script(id)?) ?? fail Error.Challenge { detail: "no signature timestamp" }
-    if !write_private_file("$dir/$id.sts", "$sts") { fail Error.Io { detail: "write player sts" } }
+    if !ytm.platform.try_write_private("$dir/$id.sts", "$sts") { fail Error.Io { detail: "write player sts" } }
     Player { id: id.clone(), sts: sts }
 }
 
@@ -401,7 +352,7 @@ priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.
     let path = solver_path(player.id)
     if file_exists(path) { return }
     let dir = players_dir()
-    ensure_private_dir(dir)
+    ytm.platform.ensure_private_dir(dir) catch { std.sys.IoError { .. } => fail Error.Io { detail: "player folder" } }
     try {
         std.sys.Fs.with_lock("$dir/prepare.lock", .Exclusive, || {
             if !file_exists(path) {
@@ -409,7 +360,7 @@ priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.
                 let code = ytm.js.Solver.prepare(script) catch {
                     ytm.js.JsError { message } => fail Error.Challenge { detail: message },
                 }
-                if !write_private_file(path, code) { fail Error.Io { detail: "write player code" } }
+                if !ytm.platform.try_write_private(path, code) { fail Error.Io { detail: "write player code" } }
                 prune_players(dir, player.id)
             }
         })?
@@ -592,11 +543,6 @@ priv fn answer_format(player: Player, fmt: Format, mut prof: Prof) -> str needs 
     answer_url(fmt.url, n_ans, sig_param, sig_ans)
 }
 
-priv fn current_secs() -> u64 needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0 }
-}
-
 priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
     if b > 18446744073709551615u64 - a { 18446744073709551615u64 } else { a + b }
 }
@@ -619,7 +565,7 @@ priv fn stream_from_response(url: str, response: std.json.Value, user_agent: str
     }
     let adjusted = if lifetime > EXPIRY_MARGIN_SECS { lifetime - EXPIRY_MARGIN_SECS } else { 0u64 }
     let capped = if adjusted > MAX_LIFETIME_SECS { MAX_LIFETIME_SECS } else { adjusted }
-    let expires_at = saturating_add_u64(current_secs(), capped)
+    let expires_at = saturating_add_u64(ytm.platform.unix_secs(), capped)
     ytm.model.Stream {
         url: url.clone(),
         user_agent: .Some(user_agent.clone()),
@@ -832,7 +778,7 @@ priv fn player_web(
     ]
     if session.auth_user is .Some(user) { headers.push(("x-goog-authuser", user.clone())) }
     if session.page_id is .Some(page) { headers.push(("x-goog-pageid", page.clone())) }
-    let maybe_auth = ytm.auth.authorization(session, ORIGIN, current_secs())
+    let maybe_auth = ytm.auth.authorization(session, ORIGIN, ytm.platform.unix_secs())
     if maybe_auth is .Some(auth) {
         let all = headers.clone()
         all.push(("authorization", auth))
@@ -849,7 +795,7 @@ priv fn resolve_visionos(
     mut prof: Prof,
 ) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let player = load_player_impl(mut prof)?
-    let now = current_secs()
+    let now = ytm.platform.unix_secs()
     let state = get_visitor("visionos")
     let visitor = ""
     if !fresh && visitor_fresh(state, now) {
@@ -869,7 +815,7 @@ priv fn resolve_visionos(
     let fmt = playable_format(response, video_id, quality)?
     let challenged = format_challenged(fmt)
     let url = answer_format(player, fmt, mut prof)?
-    set_visitor("visionos", VisitorState { visitor: saved, range_ok: false, saved_at: current_secs(), avoid_kept_until: state.avoid_kept_until })
+    set_visitor("visionos", VisitorState { visitor: saved, range_ok: false, saved_at: ytm.platform.unix_secs(), avoid_kept_until: state.avoid_kept_until })
     let stream = stream_from_response(url, response, VISIONOS_UA, DEFAULT_LIFETIME_SECS)
     prof_mark(mut prof, "resolved")
     (stream, challenged)
@@ -897,7 +843,7 @@ priv fn resolve_signed_out(
 ) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let attempt: u64 = 1
     let fresh_visitor_next = fresh
-    let new_connection = get_visitor("visionos").avoid_kept_until > current_secs()
+    let new_connection = get_visitor("visionos").avoid_kept_until > ytm.platform.unix_secs()
     loop {
         let found: Option<(ytm.model.Stream, bool)> = try {
             Option.Some(resolve_visionos(video_id, quality, fresh_visitor_next, new_connection, mut prof)?)
@@ -906,7 +852,7 @@ priv fn resolve_signed_out(
                 if attempt >= VISITOR_ATTEMPTS || !visitor_blocked(err) { fail err }
                 if !new_connection {
                     let state = get_visitor("visionos")
-                    state.avoid_kept_until = current_secs() + BLOCKED_CONNECTION_SECS
+                    state.avoid_kept_until = ytm.platform.unix_secs() + BLOCKED_CONNECTION_SECS
                     set_visitor("visionos", state)
                 }
                 new_connection = true
@@ -934,7 +880,7 @@ priv fn resolve_web(
     mut prof: Prof,
 ) -> (ytm.model.Stream, bool, SignedInMeta) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let player = load_player_impl(mut prof)?
-    let now = current_secs()
+    let now = ytm.platform.unix_secs()
     let state = get_visitor("web")
     let visitor = ""
     if !fresh && visitor_fresh(state, now) {
@@ -951,7 +897,7 @@ priv fn resolve_web(
     let fmt = playable_format(response, video_id, quality)?
     let challenged = format_challenged(fmt)
     let url = answer_format(player, fmt, mut prof)?
-    set_visitor("web", VisitorState { visitor: saved, range_ok: false, saved_at: current_secs() })
+    set_visitor("web", VisitorState { visitor: saved, range_ok: false, saved_at: ytm.platform.unix_secs() })
     let stream = stream_from_response(url, response, BROWSER_UA, DEFAULT_LIFETIME_SECS)
     prof_mark(mut prof, "resolved")
     (stream, challenged, meta)
@@ -1033,29 +979,22 @@ priv fn ytdlp_stream(
         url: url,
         user_agent: .None,
         gain_db: 0.0,
-        expires_at: saturating_add_u64(current_secs(), YTDLP_LIFETIME_SECS),
+        expires_at: saturating_add_u64(ytm.platform.unix_secs(), YTDLP_LIFETIME_SECS),
     }
 }
 
 /// Saves a resolved URL for the next start. Callers do this after they hand the stream on: the write
 /// waits for the disk, which can take most of a second.
 pub fn cache_stream(video_id: str, s: ytm.model.Stream) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let path = ytm.auth.url_cache_path()
-    match std.path.parent_view(path.clone()) {
-        Option.Some(v) => {
-            let p = v.to_owned()
-            if p.len() > 0 { ensure_private_dir(p) }
-        },
-        Option.None => (),
-    }
-    let entry = ytm.auth.UrlEntry {
+    let path = url_cache_path()
+    let entry = UrlEntry {
         url: s.url.clone(),
         user_agent: s.user_agent.clone(),
         gain_db: s.gain_db,
         expires_at: s.expires_at,
     }
     let _ = try {
-        ytm.auth.save_url(path, video_id, entry, current_secs())?
+        save_url(path, video_id, entry, ytm.platform.unix_secs())?
         true
     } catch {
         std.sys.IoError { .. } => false,
@@ -1063,8 +1002,8 @@ pub fn cache_stream(video_id: str, s: ytm.model.Stream) needs { std.sys.Fs, std.
 }
 
 priv fn cached_stream(video_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let path = ytm.auth.url_cache_path()
-    if ytm.auth.load_url(path, video_id, current_secs()) is .Some(entry) {
+    let path = url_cache_path()
+    if load_url(path, video_id, ytm.platform.unix_secs()) is .Some(entry) {
         return Option.Some(ytm.model.Stream {
             url: entry.url,
             user_agent: entry.user_agent,

@@ -1,0 +1,59 @@
+/// Stream URLs on disk, so a track that played before starts without a request.
+namespace ytm.innertube
+
+pub fn url_cache_path() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.cache_dir(), "streams/urls.json")
+}
+
+@derive(std.Json)
+pub struct UrlEntry {
+    pub url: str
+    pub user_agent: Option<str> = .None
+    pub gain_db: f64 = 0.0
+    /// Unix seconds.
+    pub expires_at: u64 = 0
+}
+
+pub fn load_urls(path: str) -> Map<str, UrlEntry> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return Map.new(),
+        std.Malformed { .. } => return Map.new(),
+    }
+    let parsed = std.json.decode<Map<str, UrlEntry>>(text) catch {
+        std.json.Bad { .. } => return Map.new(),
+    }
+    parsed
+}
+
+pub fn save_urls(path: str, entries: Map<str, UrlEntry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if entries.is_empty() {
+        ytm.platform.remove_if_exists(path)?
+        return
+    }
+    let text = std.json.encode(entries)
+    ytm.platform.write_private(path, text)?
+}
+
+pub fn load_url(path: str, video_id: str, now: u64) -> Option<UrlEntry> needs { std.sys.Fs } {
+    let entries = load_urls(path)
+    match entries.lookup(video_id) {
+        Option.Some(entry) => if entry.expires_at > now { Option.Some(entry) } else { Option.None },
+        Option.None => Option.None,
+    }
+}
+
+pub fn save_url(path: str, video_id: str, entry: UrlEntry, now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = load_urls(path)
+    let keys = entries.keys()
+    for k in keys {
+        let expired = match entries.lookup(k) {
+            Option.Some(e) => e.expires_at <= now,
+            Option.None => true,
+        }
+        if expired { entries.remove(k) }
+    }
+    if entry.expires_at > now {
+        entries.insert(video_id.clone(), entry.clone())
+    }
+    save_urls(path, entries)?
+}

@@ -57,17 +57,17 @@ pub struct BrowserLaunch {
 pub fn windows_browser_paths() -> Vec<str> needs { std.sys.Env } {
     let paths: Vec<str> = []
     for (root, relative) in WINDOWS_INSTALL_DIRS {
-        if env_dir(root) is .Some(dir) { paths.push(std.path.join(dir, relative)) }
+        if ytm.platform.env_dir(root) is .Some(dir) { paths.push(std.path.join(dir, relative)) }
     }
     paths
 }
 
 priv fn find_windows_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     for name in WINDOWS_BROWSER_NAMES {
-        if find_windows_program(.None, name) is .Some(path) { return .Some(path) }
+        if ytm.platform.find_windows_program(.None, name) is .Some(path) { return .Some(path) }
     }
     for path in windows_browser_paths() {
-        if is_plain_file(path) { return .Some(path.clone()) }
+        if ytm.platform.is_file(path) { return .Some(path.clone()) }
     }
     .None
 }
@@ -92,7 +92,7 @@ pub fn find_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 }
 
 priv fn profile_args(profile: str) -> Vec<str> {
-    let flags: Vec<str> = ["--user-data-dir=${native_path(profile)}"]
+    let flags: Vec<str> = ["--user-data-dir=${ytm.platform.native_path(profile)}"]
     for f in COMMON_FLAGS { flags.push(f.clone()) }
     flags
 }
@@ -218,7 +218,7 @@ priv fn proc_parent(pid: u64) -> Option<u64> needs { std.sys.Fs } {
 
 /// PowerShell that prints the PIDs of browsers whose command line names `profile`.
 pub fn windows_profile_query(profile: str) -> str {
-    let quoted = native_path_in(true, profile).replace("'", "''")
+    let quoted = ytm.platform.native_path_in(true, profile).replace("'", "''")
     let out = r#"Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='brave.exe' OR Name='vivaldi.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('"#
     out.push(quoted)
     out.push(r#"', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }"#)
@@ -407,7 +407,7 @@ priv fn run_devtools(profile: str, mut child: std.sys.IoChild) -> Vec<Cookie>
 priv fn read_cookies(browser: str, profile: str) -> Vec<Cookie>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Fs }
     fails { SignInError, std.sys.IoError } {
-    remove_if_exists(std.path.join(profile, "DevToolsActivePort"))?
+    ytm.platform.remove_if_exists(std.path.join(profile, "DevToolsActivePort"))?
     let child = spawn_browser(browser, cookie_reader_args(profile))?
     let outcome: Result<Vec<Cookie>, SignInError> = try {
         Result.Ok(run_devtools(profile, mut child)?)
@@ -439,7 +439,7 @@ pub fn collect_youtube_cookies(move launch: BrowserLaunch) -> Vec<Cookie>
     fails { SignInError, std.sys.IoError } {
     kill_profile_processes(launch.profile, 2_000u64)
     remove_profile(launch.profile)?
-    ensure_private_dir(launch.profile)?
+    ytm.platform.ensure_private_dir(launch.profile)?
     let outcome: Result<Vec<Cookie>, SignInError> = try {
         Result<Vec<Cookie>, SignInError>.Ok(window_then_cookies(launch)?)
     } catch {

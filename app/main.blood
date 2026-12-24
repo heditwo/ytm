@@ -108,22 +108,18 @@ pub fn main() -> u8 needs {
         }
     }
     let (w, h) = parse_size(size)
-    provide { ytm.App.Live } {
-        set_private_umask()
-        App.prepare_process()
-    }
+    provide { ytm.platform.Lifecycle.Live } { ytm.platform.Lifecycle.prepare() }
     if !snap_path.is_empty() && !live_mode {
         return provide { ui.WindowHost } {
             static_snapshot(snap_path, w, h, scene)
         }
     }
     let env_snapshot = std.sys.Env.snapshot()
-    if bench_kind.is_empty() && !ytm.system.is_command(args) && ytm.auth.start_log(ytm.model.VERSION) is .Some(log) {
-        env_snapshot = env_snapshot.clone().set(ytm.auth.LOG_VAR, log) catch { std.Malformed { .. } => env_snapshot }
+    if bench_kind.is_empty() && !ytm.system.is_command(args) && ytm.platform.start_log(ytm.model.VERSION) is .Some(log) {
+        env_snapshot = env_snapshot.clone().set(ytm.platform.LOG_VAR, log) catch { std.Malformed { .. } => env_snapshot }
     }
     provide { std.sys.Env.Fixed(move env_snapshot) } {
-        provide { ytm.App.Live, ytm.system.Native.Live, ytm.system.SystemRoots } {
-        set_private_umask()
+        provide { ytm.platform.Lifecycle.Live, Titlebar.Live, ytm.platform.Native.Live, ytm.platform.SystemRoots } {
         let cli_code = provide { std.tasks.PoolTasks } {
             provide { http.DnsLookup } {
                 provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
@@ -148,7 +144,7 @@ pub fn main() -> u8 needs {
                         provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                             provide { ytm.offline.StreamRefresher.Live } {
                                 provide { ytm.player.Player.Live } {
-                                    provide { ytm.mpris.MediaControls.Fake } {
+                                    provide { ytm.media.MediaControls.Fake } {
                                         run_bench(plan, w, h)
                                     }
                                 }
@@ -165,7 +161,7 @@ pub fn main() -> u8 needs {
                         provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                             provide { ytm.offline.StreamRefresher.Live } {
                             provide { ytm.player.Player.Live } {
-                                provide { ytm.mpris.MediaControls.Fake } {
+                                provide { ytm.media.MediaControls.Fake } {
                                     run_smoke_play(smoke_id)
                                 }
                             }
@@ -183,7 +179,7 @@ pub fn main() -> u8 needs {
                             provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                                 provide { ytm.offline.StreamRefresher.Live } {
                                     provide { ytm.player.Player.Live } {
-                                        provide { ytm.mpris.MediaControls.Fake } {
+                                        provide { ytm.media.MediaControls.Fake } {
                                             run_live_snap(snap_path, w, h, query, open_collection)
                                         }
                                     }
@@ -200,7 +196,7 @@ pub fn main() -> u8 needs {
                     provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                         provide { ytm.offline.StreamRefresher.Live } {
                             provide { ytm.player.Player.Live } {
-                                provide { ytm.mpris.MediaControls.Live } {
+                                provide { ytm.media.MediaControls.Live } {
                                     run_gui(w, h)
                                 }
                             }

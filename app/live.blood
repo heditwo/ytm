@@ -69,10 +69,10 @@ pub fn step_message(
     browse_jobs: std.sync.Channel<Job>,
     art_jobs: std.sync.Channel<Job>,
     dl_jobs: std.sync.Channel<Job>,
-    presence: std.sync.Channel<ytm.system.PresenceEvent>,
+    presence: std.sync.Channel<ytm.discord.PresenceEvent>,
     latest_stream: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
-) needs { ytm.player.Player, ytm.mpris.MediaControls, std.sys.Clock } {
+) needs { ytm.player.Player, ytm.media.MediaControls, std.sys.Clock } {
     s.now_ms = std.sys.Clock.now() / 1_000_000u64
     s.now_secs = (std.time.wall_ns() / 1_000_000_000i64).to_u64()
     match move msg {
@@ -170,7 +170,7 @@ fn sync_focus(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { u
     if note_focus(mut s, focused) { ui.app.Runner.invalidate(mut r, ui.app.MAIN) }
 }
 
-fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { ytm.App, ui.WindowHost } {
+fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { Titlebar, ui.WindowHost } {
     let info = match ui.app.Runner.window(r, ui.app.MAIN) {
         .Some(i) => i
         .None => return
@@ -190,7 +190,7 @@ fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs 
     let lw = ui.app.Runner.take_slot(mut r, ix)
     if move lw is .Some(slot) {
         defer ui.app.Runner.restore_slot(mut r, ix, move slot)
-        App.set_titlebar(
+        Titlebar.set(
             host,
             HEADER_H,
             header_control(slot.session.scene, "back"),
@@ -198,7 +198,7 @@ fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs 
             header_control(slot.session.scene, "header-trailing"),
         )
     }
-    let maximized = App.is_maximized(host)
+    let maximized = Titlebar.is_maximized(host)
     if maximized != s.maximized {
         s.maximized = maximized
         s.ui_rev += 1u64
@@ -263,7 +263,7 @@ fn run_lanes(
     browse_jobs: std.sync.Channel<Job>,
     art_jobs: std.sync.Channel<Job>,
     dl_jobs: std.sync.Channel<Job>,
-    presence: std.sync.Channel<ytm.system.PresenceEvent>,
+    presence: std.sync.Channel<ytm.discord.PresenceEvent>,
     proxy: ytm.offline.Proxy,
     serve_proxy: ytm.offline.Proxy,
     results: std.sync.Channel<Msg>,
@@ -271,13 +271,13 @@ fn run_lanes(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.platform.Native } {
     scope {
         let w_stream = fork { run_workers(STREAM_WORKERS, stream_jobs, proxy, results, quit, done, latest_search, latest_stream) }
         let w_browse = fork { run_workers(BROWSE_WORKERS, browse_jobs, proxy, results, quit, done, latest_search, latest_stream) }
         let w_art = fork { run_workers(ART_WORKERS, art_jobs, proxy, results, quit, done, latest_search, latest_stream) }
         let w_dl = fork { worker_loop(dl_jobs, proxy, results, quit, done, latest_search, latest_stream) }
-        let w_presence = fork { ytm.system.run_presence(presence) }
+        let w_presence = fork { ytm.discord.run_presence(presence) }
         let w_serve = fork { ytm.offline.Proxy.serve(serve_proxy) }
         let _ = std.tasks.Task.join_ok<()>(move w_stream)
         let _ = std.tasks.Task.join_ok<()>(move w_browse)
@@ -298,7 +298,7 @@ fn run_workers(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.platform.Native } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _i in 0u64..count {
@@ -312,17 +312,18 @@ fn run_workers(
 }
 
 pub fn run_gui(w: f32, h: f32) -> u8 needs {
+    Titlebar,
     ui.WindowHost,
     http.Client,
     ytm.player.Player,
-    ytm.mpris.MediaControls,
+    ytm.media.MediaControls,
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
     std.sys.Net,
     std.tasks.Tasks,
-    ytm.App,
+    ytm.platform.Lifecycle,
     ytm.offline.StreamRefresher,
     ytm.js.Solver,
     std.sys.Poll,
@@ -330,7 +331,7 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
     std.sys.TlsRoots,
     http.HostLookup,
     std.sys.Unix,
-    ytm.system.Native,
+    ytm.platform.Native,
 } {
     scope {
         let proxy = match ytm.offline.Proxy.open_default() {
@@ -342,7 +343,7 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
         let browse_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let art_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let dl_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let presence: std.sync.Channel<ytm.system.PresenceEvent> = std.sync.Channel.unbounded<ytm.system.PresenceEvent>()
+        let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
         let quit: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -353,11 +354,11 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
         defer r.close()
         r.set_fonts(font_set())
         let st = init_live_state(false, .None)
-        st.draws_titlebar = App.draws_titlebar()
+        st.draws_titlebar = Titlebar.is_drawn()
         open_player(mut st)
-        if ytm.mpris.MediaControls.open(.None) {
+        if ytm.media.MediaControls.open(.None) {
             st.mpris_enabled = true
-            st.mpris_fd = ytm.mpris.MediaControls.fd()
+            st.mpris_fd = ytm.media.MediaControls.fd()
         } else {
             st.status = "Media controls unavailable"
         }
@@ -397,20 +398,20 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
             if state.restarting { break }
         }
         close_player(mut state)
-        let _ = ytm.mpris.MediaControls.close()
-        if state.restarting && !ytm.system.relaunch(std.os.args()) { ytm.auth.log("update: couldn't start the new version") }
+        let _ = ytm.media.MediaControls.close()
+        if state.restarting && !ytm.platform.relaunch(std.os.args()) { ytm.platform.log("update: couldn't start the new version") }
         std.sync.Atomic.store(quit, 1u64, std.sync.Ordering.Release)
         let _ = stream_jobs.try_send(Job.Quit)
         let _ = browse_jobs.try_send(Job.Quit)
         let _ = art_jobs.try_send(Job.Quit)
         let _ = dl_jobs.try_send(Job.Quit)
-        let _ = presence.try_send(ytm.system.PresenceEvent.Shutdown)
-        App.arm_exit(0u8)
+        let _ = presence.try_send(ytm.discord.PresenceEvent.Shutdown)
+        ytm.platform.Lifecycle.arm_exit(0u8)
         ytm.offline.Proxy.stop(proxy)
         let _ = std.tasks.Task.join_ok<()>(move w_lanes)
         ytm.offline.Proxy.close(move proxy)
         ytm.offline.Proxy.close(move serve_proxy)
-        App.cancel_exit()
+        ytm.platform.Lifecycle.cancel_exit()
         std.sync.Channel.release(move stream_jobs)
         std.sync.Channel.release(move browse_jobs)
         std.sync.Channel.release(move art_jobs)
@@ -425,7 +426,7 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
     ui.WindowHost,
     http.Client,
     ytm.player.Player,
-    ytm.mpris.MediaControls,
+    ytm.media.MediaControls,
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Env,
@@ -433,7 +434,7 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
     std.sys.Stdio,
     std.sys.Net,
     std.tasks.Tasks,
-    ytm.App,
+    ytm.platform.Lifecycle,
     ytm.offline.StreamRefresher,
     ytm.js.Solver,
     std.sys.Poll,
@@ -441,7 +442,7 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
     std.sys.TlsRoots,
     http.HostLookup,
     std.sys.Unix,
-    ytm.system.Native,
+    ytm.platform.Native,
 } {
     let timed_out = true
     let load_failed = false
@@ -455,7 +456,7 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
         let browse_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let art_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let dl_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let presence: std.sync.Channel<ytm.system.PresenceEvent> = std.sync.Channel.unbounded<ytm.system.PresenceEvent>()
+        let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
         let quit: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -509,13 +510,13 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
         let _ = browse_jobs.try_send(Job.Quit)
         let _ = art_jobs.try_send(Job.Quit)
         let _ = dl_jobs.try_send(Job.Quit)
-        let _ = presence.try_send(ytm.system.PresenceEvent.Shutdown)
-        App.arm_exit(code)
+        let _ = presence.try_send(ytm.discord.PresenceEvent.Shutdown)
+        ytm.platform.Lifecycle.arm_exit(code)
         ytm.offline.Proxy.stop(proxy)
         let _ = std.tasks.Task.join_ok<()>(move w_lanes)
         ytm.offline.Proxy.close(move proxy)
         ytm.offline.Proxy.close(move serve_proxy)
-        App.cancel_exit()
+        ytm.platform.Lifecycle.cancel_exit()
         std.sync.Channel.release(move stream_jobs)
         std.sync.Channel.release(move browse_jobs)
         std.sync.Channel.release(move art_jobs)
@@ -531,7 +532,7 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
     ui.WindowHost,
     http.Client,
     ytm.player.Player,
-    ytm.mpris.MediaControls,
+    ytm.media.MediaControls,
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Env,
@@ -539,7 +540,7 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
     std.sys.Stdio,
     std.sys.Net,
     std.tasks.Tasks,
-    ytm.App,
+    ytm.platform.Lifecycle,
     ytm.offline.StreamRefresher,
     ytm.js.Solver,
     std.sys.Poll,
@@ -547,7 +548,7 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
     std.sys.TlsRoots,
     http.HostLookup,
     std.sys.Unix,
-    ytm.system.Native,
+    ytm.platform.Native,
 } {
     let result_code = 1u8
     scope {
@@ -560,7 +561,7 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
         let browse_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let art_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let dl_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let presence: std.sync.Channel<ytm.system.PresenceEvent> = std.sync.Channel.unbounded<ytm.system.PresenceEvent>()
+        let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
         let quit: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -693,13 +694,13 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
         let _ = browse_jobs.try_send(Job.Quit)
         let _ = art_jobs.try_send(Job.Quit)
         let _ = dl_jobs.try_send(Job.Quit)
-        let _ = presence.try_send(ytm.system.PresenceEvent.Shutdown)
-        App.arm_exit(result_code)
+        let _ = presence.try_send(ytm.discord.PresenceEvent.Shutdown)
+        ytm.platform.Lifecycle.arm_exit(result_code)
         ytm.offline.Proxy.stop(proxy)
         let _ = std.tasks.Task.join_ok<()>(move w_lanes)
         ytm.offline.Proxy.close(move proxy)
         ytm.offline.Proxy.close(move serve_proxy)
-        App.cancel_exit()
+        ytm.platform.Lifecycle.cancel_exit()
         std.sync.Channel.release(move stream_jobs)
         std.sync.Channel.release(move browse_jobs)
         std.sync.Channel.release(move art_jobs)

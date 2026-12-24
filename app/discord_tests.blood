@@ -2,12 +2,12 @@
 namespace ytm
 
 /// Moves the clock and the song by `ms`, then counts the updates that go out.
-priv fn discord_after(mut s: AppState, ms: u64) -> Vec<Option<ytm.system.DiscordNowPlaying>> {
+priv fn discord_after(mut s: AppState, ms: u64) -> Vec<Option<ytm.discord.DiscordNowPlaying>> {
     s.now_ms += ms
     if !s.playback.paused { s.playback.elapsed += ms.to_f32() / 1000.0 }
     s.jobs = []
     sync_discord(mut s)
-    let out: Vec<Option<ytm.system.DiscordNowPlaying>> = []
+    let out: Vec<Option<ytm.discord.DiscordNowPlaying>> = []
     for job in s.jobs { if job is .Discord { now_playing } { out.push(now_playing.clone()) } }
     out
 }

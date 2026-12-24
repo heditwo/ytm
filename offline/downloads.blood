@@ -334,7 +334,7 @@ fn cleanup_download_parts(root: str, _queued_hint: u64, st: DownloadState) needs
             if e.name.starts_with(want.clone()) { queued = true }
         }
         if !queued {
-            remove_if_exists(std.path.join(dir.clone(), e.name.clone()))
+            ytm.platform.remove_quietly(std.path.join(dir.clone(), e.name.clone()))
         }
     }
 }
@@ -376,13 +376,13 @@ fn persist_record(root: str, r: DlTrack) needs { std.sys.Fs } {
         individual: r.individual,
         added_at: r.added_at,
     }
-    let _ = write_private(record_path(root, r.track.id), std.json.encode(dto)) catch { std.sys.IoError { .. } => () }
+    let _ = ytm.platform.write_private(record_path(root, r.track.id), std.json.encode(dto)) catch { std.sys.IoError { .. } => () }
 }
 
 /// Saves the queue and the collections; `persist_record` saves tracks.
 fn persist(st: DownloadState) needs { std.sys.Fs } {
-    let _ = write_private(collections_path(st.root), std.json.encode(collections_dto(st))) catch { std.sys.IoError { .. } => () }
-    let _ = write_private(queue_path(st.root), std.json.encode(queue_dto(st))) catch { std.sys.IoError { .. } => () }
+    let _ = ytm.platform.write_private(collections_path(st.root), std.json.encode(collections_dto(st))) catch { std.sys.IoError { .. } => () }
+    let _ = ytm.platform.write_private(queue_path(st.root), std.json.encode(queue_dto(st))) catch { std.sys.IoError { .. } => () }
 }
 
 fn track_index(st: DownloadState, id: str) -> Option<u64> {
@@ -473,10 +473,10 @@ fn part_path(root: str, id: str, ext: str) -> str {
 
 fn delete_track_files(root: str, id: str) needs { std.sys.Fs } {
     for ext in ["webm", "m4a"] {
-        remove_if_exists(audio_path(root.clone(), id.clone(), ext.clone()))
-        remove_if_exists(part_path(root.clone(), id.clone(), ext))
+        ytm.platform.remove_quietly(audio_path(root.clone(), id.clone(), ext.clone()))
+        ytm.platform.remove_quietly(part_path(root.clone(), id.clone(), ext))
     }
-    remove_if_exists(record_path(root, id))
+    ytm.platform.remove_quietly(record_path(root, id))
 }
 
 fn total_track_bytes(st: DownloadState) -> u64 {
@@ -653,7 +653,7 @@ pub fn Downloads.cancel(p: Downloads, track_id: str) -> bool needs { std.sys.Fs 
         if did {
             let root = st.root.clone()
             for ext in ["webm", "m4a"] {
-                remove_if_exists(part_path(root.clone(), track_id.clone(), ext))
+                ytm.platform.remove_quietly(part_path(root.clone(), track_id.clone(), ext))
             }
             persist(st)
         }
@@ -736,7 +736,7 @@ pub fn Downloads.remove_collection(p: Downloads, collection_id: str) -> bool nee
                             st.cancelled.push(tid.clone())
                         }
                         for ext in ["webm", "m4a"] {
-                            remove_if_exists(part_path(root.clone(), tid.clone(), ext))
+                            ytm.platform.remove_quietly(part_path(root.clone(), tid.clone(), ext))
                         }
                     }
                 },
@@ -830,7 +830,7 @@ pub fn offline_stream(root: str, track_id: str) -> Option<ytm.model.Stream> need
         url: path,
         user_agent: Option.None,
         gain_db: rec.gain_db,
-        expires_at: usat_add(now_secs(), LOCAL_LIFETIME_SECS),
+        expires_at: usat_add(ytm.platform.unix_secs(), LOCAL_LIFETIME_SECS),
     })
 }
 
@@ -994,10 +994,10 @@ fn download_audio(
     let part = part_path(root.clone(), track_id.clone(), ext.clone())
     let final_path = audio_path(root.clone(), track_id.clone(), ext.clone())
     let _ = std.sys.Fs.make_dir_all(std.path.join(root.clone(), "tracks")) catch { std.sys.IoError { .. } => () }
-    remove_if_exists(final_path.clone())
+    ytm.platform.remove_quietly(final_path.clone())
     for other in ["webm", "m4a"] {
         if other != ext {
-            remove_if_exists(part_path(root.clone(), track_id.clone(), other.clone()))
+            ytm.platform.remove_quietly(part_path(root.clone(), track_id.clone(), other.clone()))
         }
     }
     let existing = file_len(part.clone()) ?? 0u64
@@ -1005,7 +1005,7 @@ fn download_audio(
     match total {
         .Some(t) => {
             if start > t {
-                remove_if_exists(part.clone())
+                ytm.platform.remove_quietly(part.clone())
                 start = 0u64
             }
         },
@@ -1073,7 +1073,7 @@ fn download_audio(
             .None => {},
         }
         if avail > 0u64 && usat_add(start, avail) > MAX_DOWNLOAD_TRACK_BYTES {
-            remove_if_exists(part.clone())
+            ytm.platform.remove_quietly(part.clone())
             return .Err(DlError.Failed { reason: "audio size exceeds per-track cap" })
         }
         if avail > 0u64 {
@@ -1104,7 +1104,7 @@ fn download_audio(
     // Enforce the store-wide cap before committing.
     let over = std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st => !threshold_ok(st, start) })
     if over {
-        remove_if_exists(part)
+        ytm.platform.remove_quietly(part)
         return .Err(DlError.Failed { reason: "download limit reached" })
     }
     .Ok(DlDone { ext, gain_db: gain, size: start })
@@ -1138,8 +1138,8 @@ fn finish_job(p: Downloads, job: DlJob, done: DlDone) -> bool needs { std.sys.Fs
         let audio = audio_path(root.clone(), id.clone(), done.ext.clone())
         let present = queue_index(st, id.clone())
         if cancelled || present is .None {
-            remove_if_exists(part)
-            remove_if_exists(audio)
+            ytm.platform.remove_quietly(part)
+            ytm.platform.remove_quietly(audio)
             persist(st)
             return false
         }
@@ -1199,7 +1199,7 @@ fn fail_job(p: Downloads, job: DlJob, reason: str) needs { std.sys.Fs } {
                 .None => { st.failed.push(DlFailed { id: id.clone(), reason: reason.clone() }) }
             }
             for ext in ["webm", "m4a"] {
-                remove_if_exists(part_path(root.clone(), id.clone(), ext))
+                ytm.platform.remove_quietly(part_path(root.clone(), id.clone(), ext))
             }
         }
         persist(st)

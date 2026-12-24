@@ -108,7 +108,7 @@ test "check and download verified archive from an offline stub into a temp dir" 
     let archive = std.bytes.of_str("new-e2e-binary")
     let sums = "${sha_hex(archive)}  ytm-linux-x86_64.tar.gz\n"
     let cfg = stub_for(asset_url, "ytm-linux-x86_64.tar.gz", archive, sums)
-    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.Env.Test, ytm.platform.Native.Fake(ytm.platform.fake_native()), http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         std.sys.Env.Test.set("YTM_UPDATE_URL", "http://example.test/releases/latest")
         let root = "/tmp/opencode/ytm-update-e2e-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
@@ -132,7 +132,7 @@ test "download refuses checksum mismatch and leaves no archive behind" {
     let archive = std.bytes.of_str("asset bytes that do not match")
     let sums = "0000000000000000000000000000000000000000000000000000000000000000  ytm-linux-x86_64.tar.gz\n"
     let cfg = stub_for(asset_url, "ytm-linux-x86_64.tar.gz", archive, sums)
-    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.Env.Test, ytm.platform.Native.Fake(ytm.platform.fake_native()), http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         std.sys.Env.Test.set("YTM_UPDATE_URL", "http://example.test/releases/latest")
         let root = "/tmp/opencode/ytm-update-mismatch-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
@@ -155,7 +155,7 @@ test "archives over the client's default size are downloaded through redirects" 
     let cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: first.clone() }, 302u16, move to, []))
         .with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: moved.clone() }, 200u16, http.ClientHeaders.new(), archive.clone()))
-    provide { Native.Live, http.Client.Stub(cfg) } {
+    provide { ytm.platform.Native.Fake(ytm.platform.fake_native()), http.Client.Stub(cfg) } {
         assert fetch_archive(first)?.len() == archive.len()
     }
 }
@@ -169,7 +169,7 @@ test "missing SHA256SUMS asset is refused before any download" {
         asset_url: "http://example.test/unused",
         checksums_url: Option.None,
     }
-    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.Env.Test, ytm.platform.Native.Fake(ytm.platform.fake_native()), http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let dir = "/tmp/opencode/ytm-update-no-sums-${std.sys.Process.pid()}"
         let message = try { let _ = download_verified(release, dir)?; "" } catch { UpdateError { message } => message }
         assert message.contains("no SHA256SUMS asset")
@@ -305,7 +305,7 @@ test "a real HTTPS update over 8 MB follows the redirect to another host and rep
         std.sys.Random.Live,
         std.sys.TlsRoots.Test,
         http.LiteralLookup,
-        Native.Live,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
     } {
         let root = "/tmp/opencode/ytm-update-https-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }

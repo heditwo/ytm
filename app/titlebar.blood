@@ -1,0 +1,29 @@
+/// The Windows titlebar, which the header draws. Other desktops draw their own.
+namespace ytm
+
+extern service TitlebarC {
+    @target(os = "windows")
+    fn set(host: u64, height: f32, left: f32, left_end: f32, mid: f32, mid_end: f32, right: f32, right_end: f32) = "ytm_titlebar_set"
+    @target(os = "windows")
+    fn is_maximized(host: u64) -> u32 = "ytm_titlebar_is_maximized"
+}
+
+pub service Titlebar {
+    fn is_drawn() -> bool
+    /// The titlebar's height and the x spans with controls; the rest of it drags the window.
+    fn set(host: u64, height: f32, back: ui.Rect, search: ui.Rect, trailing: ui.Rect)
+    fn is_maximized(host: u64) -> bool
+}
+
+pub layer Titlebar.Live: Titlebar needs { TitlebarC } {
+    fn is_drawn() -> bool { std.os.target() is .Windows }
+    fn set(host: u64, height: f32, back: ui.Rect, search: ui.Rect, trailing: ui.Rect) {
+        if std.os.target() is .Windows {
+            TitlebarC.set(host, height, back.x, back.x + back.w, search.x, search.x + search.w, trailing.x, trailing.x + trailing.w)
+        }
+    }
+    fn is_maximized(host: u64) -> bool {
+        if std.os.target() is .Windows { return TitlebarC.is_maximized(host) != 0u32 }
+        false
+    }
+}

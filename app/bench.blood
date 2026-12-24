@@ -31,7 +31,7 @@ priv struct BenchRun {
 
 priv fn bench_report(line: str) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     say(line)
-    ytm.auth.trace(line)
+    ytm.platform.trace(line)
 }
 
 priv fn bench_track(id: str) -> ytm.model.Track {
@@ -118,7 +118,7 @@ priv fn bench_art(mut r: BenchRun, s: AppState, start_ms: u64, need_search: bool
     }
     if live_ready(s, need_search) && n > 0u64 {
         bench_report("bench art page_ms=${r.clicked_ms} first_ms=${r.first_ms} all_ms=$t images=$n placeholders=${artwork_missing(s).len()}")
-        for key in artwork_missing(s) { ytm.auth.trace("placeholder $key") }
+        for key in artwork_missing(s) { ytm.platform.trace("placeholder $key") }
         r.done = true
     }
     let loaded = if s.page is .Collection { s.collection_loaded } else if need_search { s.search_loaded } else { s.home_loaded }
@@ -129,7 +129,7 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
     ui.WindowHost,
     http.Client,
     ytm.player.Player,
-    ytm.mpris.MediaControls,
+    ytm.media.MediaControls,
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Env,
@@ -137,7 +137,7 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
     std.sys.Stdio,
     std.sys.Net,
     std.tasks.Tasks,
-    ytm.App,
+    ytm.platform.Lifecycle,
     ytm.offline.StreamRefresher,
     ytm.js.Solver,
     std.sys.Poll,
@@ -145,7 +145,7 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
     std.sys.TlsRoots,
     http.HostLookup,
     std.sys.Unix,
-    ytm.system.Native,
+    ytm.platform.Native,
 } {
     let run = BenchRun {}
     scope {
@@ -158,7 +158,7 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
         let browse_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let art_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
         let dl_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let presence: std.sync.Channel<ytm.system.PresenceEvent> = std.sync.Channel.unbounded<ytm.system.PresenceEvent>()
+        let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
         let quit: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
         let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -223,13 +223,13 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
         let _ = browse_jobs.try_send(Job.Quit)
         let _ = art_jobs.try_send(Job.Quit)
         let _ = dl_jobs.try_send(Job.Quit)
-        let _ = presence.try_send(ytm.system.PresenceEvent.Shutdown)
-        App.arm_exit(if run.failed { 1u8 } else { 0u8 })
+        let _ = presence.try_send(ytm.discord.PresenceEvent.Shutdown)
+        ytm.platform.Lifecycle.arm_exit(if run.failed { 1u8 } else { 0u8 })
         ytm.offline.Proxy.stop(proxy)
         let _ = std.tasks.Task.join_ok<()>(move w_lanes)
         ytm.offline.Proxy.close(move proxy)
         ytm.offline.Proxy.close(move serve_proxy)
-        App.cancel_exit()
+        ytm.platform.Lifecycle.cancel_exit()
         std.sync.Channel.release(move stream_jobs)
         std.sync.Channel.release(move browse_jobs)
         std.sync.Channel.release(move art_jobs)

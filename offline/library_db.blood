@@ -62,7 +62,7 @@ ORDER BY l.position
 
 /// Default database path: `$XDG_DATA_HOME/ytm/library.db` or `~/.local/share/ytm/library.db`.
 pub fn library_path() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.data_dir(), "library.db")
+    std.path.join(ytm.platform.data_dir(), "library.db")
 }
 
 pub fn Library.open_default() -> Library needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {

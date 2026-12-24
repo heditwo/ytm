@@ -7,15 +7,15 @@ pub fn load_session_from_disk() -> Option<ytm.auth.Session> needs { std.sys.Env,
         ytm.auth.load_at(path, now)?
     } catch {
         ytm.auth.Error.Missing => {
-            ytm.auth.log("session: none; no readable cookies in cookies.txt")
+            ytm.platform.log("session: none; no readable cookies in cookies.txt")
             return .None
         },
         ytm.auth.Error.Malformed => {
-            ytm.auth.log("session: none; no youtube.com cookies in cookies.txt")
+            ytm.platform.log("session: none; no youtube.com cookies in cookies.txt")
             return .None
         },
     }
-    ytm.auth.log("session: ${session.cookies.len()} cookies from cookies.txt, ${cookie_words(session)}")
+    ytm.platform.log("session: ${session.cookies.len()} cookies from cookies.txt, ${cookie_words(session)}")
     .Some(ytm.auth.with_known_account(session))
 }
 
@@ -44,7 +44,7 @@ priv fn absorb_signed_meta(session: ytm.auth.Session, meta: ytm.innertube.Signed
         let account = ytm.innertube.account_menu(updated)
         if meta_expired(.Some(false), .Some(false), account) {
             let _ = try { ytm.auth.clear_session_caches()?; true } catch { std.sys.IoError { .. } => false }
-            ytm.auth.log("session: YouTube says that these cookies are signed out")
+            ytm.platform.log("session: YouTube says that these cookies are signed out")
             let _ = results.try_send(Msg.SessionExpired)
             return (updated, true)
         }
@@ -63,8 +63,8 @@ pub fn merge_cookies(session: ytm.auth.Session, cookies: Vec<str>) -> ytm.auth.S
 }
 
 pub fn apply_loaded_settings(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
-    let path = ytm.auth.settings_path()
-    let settings = ytm.auth.load_settings(path)
+    let path = settings_path()
+    let settings = load_settings(path)
     let vol = settings.volume.to_f32()
     s.playback.volume = if vol < 0.0 { 0.0 } else if vol > 100.0 { 100.0 } else { vol }
     s.playback.muted = settings.muted
@@ -83,14 +83,14 @@ pub fn apply_loaded_settings(mut s: AppState) needs { std.sys.Env, std.sys.Fs } 
     s.report_history = settings.report_history
     s.discord_presence = settings.discord_presence
     s.auto_update = settings.auto_update
-    s.cache_limit_bytes = ytm.auth.clamp_audio_cache_limit(settings.audio_cache_limit_bytes)
+    s.cache_limit_bytes = clamp_audio_cache_limit(settings.audio_cache_limit_bytes)
     s.query = settings.last_query.clone()
     s.settings_dirty = false
 }
 
 pub fn persist_settings(s: AppState) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let path = ytm.auth.settings_path()
-    let settings = ytm.auth.load_settings(path)
+    let path = settings_path()
+    let settings = load_settings(path)
     settings.volume = s.playback.volume.to_f64()
     settings.muted = s.playback.muted
     settings.shuffle = s.playback.shuffle
@@ -110,7 +110,7 @@ pub fn persist_settings(s: AppState) -> bool needs { std.sys.Env, std.sys.Fs } {
     settings.audio_cache_limit_bytes = s.cache_limit_bytes
     settings.last_query = s.query.clone()
     try {
-        ytm.auth.save_settings(path, settings)?;
+        save_settings(path, settings)?;
         true
     } catch {
         std.sys.IoError { .. } => false,
@@ -132,7 +132,7 @@ fn art_source(url: str, px: u32) -> str {
 }
 
 pub fn art_cache_dir() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.cache_dir(), "art")
+    std.path.join(ytm.platform.cache_dir(), "art")
 }
 
 fn art_cache_path(source: str) -> str needs { std.sys.Env } {
@@ -191,7 +191,7 @@ fn fetch_art(key: str) -> Option<ArtUpload> needs { http.Client, std.sys.Env, st
     if saved is .Some(bytes) && decode_art(bytes, key) is .Some(done) { return .Some(done) }
     let bytes = download_art(source)?
     let done = decode_art(bytes, key)?
-    let _ = try { ytm.auth.write_private_bytes(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { ytm.platform.write_private_bytes(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
     .Some(done)
 }
 
@@ -511,7 +511,7 @@ priv fn worker_home(seq: u64, session: Option<ytm.auth.Session>, results: std.sy
             return
         },
     }
-    ytm.auth.log("home: ${first.shelves.len()} shelves in ${(std.sys.Clock.now() - began) / 1_000_000u64} ms, ${session_words(session, meta.logged_in)}")
+    ytm.platform.log("home: ${first.shelves.len()} shelves in ${(std.sys.Clock.now() - began) / 1_000_000u64} ms, ${session_words(session, meta.logged_in)}")
     if session is .Some(sess) {
         let (_, expired) = absorb_signed_meta(sess, meta, results)
         if expired { return }
@@ -609,7 +609,7 @@ priv fn resolve_stream_once(video_id: str, session: Option<ytm.auth.Session>, qu
     if force { return ytm.innertube.stream_fresh_with_quality(video_id, session, quality)? }
     let first = ytm.innertube.stream_detailed_with_quality(video_id, session, quality)?
     if !prefetch || first.path is .YtDlp || ytm.innertube.validate(first.stream) { return first }
-    ytm.auth.trace("refused id=$video_id")
+    ytm.platform.trace("refused id=$video_id")
     ytm.innertube.stream_fresh_with_quality(video_id, session, quality)?
 }
 
@@ -864,7 +864,7 @@ priv fn worker_library(seq: u64, session: ytm.auth.Session, results: std.sync.Ch
             return
         },
     }
-    ytm.auth.log("sidebar: ${lists.len()} playlists and albums")
+    ytm.platform.log("sidebar: ${lists.len()} playlists and albums")
     let _ = results.try_send(Msg.LibraryLoaded { seq: seq, playlists: lists })
 }
 
@@ -1044,7 +1044,7 @@ priv fn worker_sign_out(results: std.sync.Channel<Msg>) needs { std.sys.Env, std
     }
 }
 
-priv fn worker_check_updates(results: std.sync.Channel<Msg>) needs { ytm.system.Native, std.sys.Fs, http.Client, std.sys.Env, std.sys.Process } {
+priv fn worker_check_updates(results: std.sync.Channel<Msg>) needs { ytm.platform.Native, std.sys.Fs, http.Client, std.sys.Env, std.sys.Process } {
     let found = try {
         ytm.system.check_latest()?
     } catch {
@@ -1067,7 +1067,7 @@ priv fn worker_check_updates(results: std.sync.Channel<Msg>) needs { ytm.system.
     }
 }
 
-priv fn worker_install_update(results: std.sync.Channel<Msg>) needs { ytm.system.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn worker_install_update(results: std.sync.Channel<Msg>) needs { ytm.platform.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let found = try {
         ytm.system.check_latest()?
     } catch {
@@ -1087,7 +1087,7 @@ priv fn worker_install_update(results: std.sync.Channel<Msg>) needs { ytm.system
         let _ = results.try_send(Msg.UpdateNotifyOnly { version: release.version.clone(), notes_url: release.notes_url.clone() })
         return
     }
-    let exe = ytm.auth.exe_path() ?? {
+    let exe = ytm.platform.exe_path() ?? {
         let _ = results.try_send(Msg.UpdateFailed { message: "Couldn’t find the ytm executable" })
         return
     }
@@ -1169,12 +1169,12 @@ priv fn worker_library_local(seq: u64, results: std.sync.Channel<Msg>) needs { s
 }
 
 /// What Discord should show: nothing when the setting is off or playback stopped.
-priv fn discord_now_playing(s: AppState) -> Option<ytm.system.DiscordNowPlaying> {
+priv fn discord_now_playing(s: AppState) -> Option<ytm.discord.DiscordNowPlaying> {
     if !s.discord_presence || s.stopped { return .None }
     let i = s.playback.index()?
     let track = s.playback.queue[i].clone()
     let duration = if s.playback.duration > 0.0 { s.playback.duration.to_f64() } else { (track.duration ?? 0u32).to_f64() }
-    .Some(ytm.system.DiscordNowPlaying { track, position: s.playback.elapsed.to_f64(), duration, paused: s.playback.paused })
+    .Some(ytm.discord.DiscordNowPlaying { track, position: s.playback.elapsed.to_f64(), duration, paused: s.playback.paused })
 }
 
 /// The song's position moves by itself in Discord, so only a jump of it is news.
@@ -1201,7 +1201,7 @@ priv fn worker_find_account(seq: u64, session: ytm.auth.Session, results: std.sy
     let _ = results.try_send(Msg.AccountFound { seq: seq, account: ytm.auth.find_account(session) })
 }
 
-priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>, latest_search: std.sync.Atomic<u64>, latest_stream: std.sync.Atomic<u64>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>, latest_search: std.sync.Atomic<u64>, latest_stream: std.sync.Atomic<u64>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.platform.Native } {
     match move job {
         Job.Quit => return false,
         Job.ReloadAuth => {
@@ -1210,7 +1210,7 @@ priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Chann
         }
         Job.ClearUrlCache => {
             let _ = try {
-                ytm.auth.remove_if_exists(ytm.auth.url_cache_path())?;
+                ytm.platform.remove_if_exists(ytm.innertube.url_cache_path())?;
                 true
             } catch {
                 std.sys.IoError { .. } => false,
@@ -1283,13 +1283,13 @@ priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Chann
             worker_check_updates(results)
         }
         Job.OpenUrl { url } => {
-            if !ytm.system.open_url(url) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the link" }) }
+            if !ytm.platform.open_url(url) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the link" }) }
         }
         Job.OpenDataFolder => {
-            if !ytm.system.open_path(ytm.auth.data_dir()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the folder" }) }
+            if !ytm.platform.open_path(ytm.platform.data_dir()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the folder" }) }
         }
         Job.OpenLog => {
-            if !ytm.system.open_path(ytm.auth.log_path()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the log" }) }
+            if !ytm.platform.open_path(ytm.platform.log_path()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the log" }) }
         }
         Job.InstallUpdate => worker_install_update(results),
         Job.WarmPlayer => ytm.innertube.warm_player(),
@@ -1320,7 +1320,7 @@ pub fn worker_loop(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.platform.Native } {
     loop {
         if std.sync.Atomic.load(quit, std.sync.Ordering.Acquire) != 0u64 { break }
         let r = jobs.recv_timeout(50_000_000u64)
@@ -1329,7 +1329,7 @@ pub fn worker_loop(
                 let name = job_label(job)
                 let began = std.sys.Clock.now()
                 let more = run_job(job.clone(), proxy, results, latest_search, latest_stream)
-                ytm.auth.trace("job $name took ${(std.sys.Clock.now() - began) / 1_000_000u64}")
+                ytm.platform.trace("job $name took ${(std.sys.Clock.now() - began) / 1_000_000u64}")
                 if !more { break }
             }
             .Err(.Timeout) => (),
@@ -1355,7 +1355,7 @@ pub fn flush_jobs(
     browse_jobs: std.sync.Channel<Job>,
     art_jobs: std.sync.Channel<Job>,
     dl_jobs: std.sync.Channel<Job>,
-    presence: std.sync.Channel<ytm.system.PresenceEvent>,
+    presence: std.sync.Channel<ytm.discord.PresenceEvent>,
     latest_stream: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
 ) {
@@ -1389,7 +1389,7 @@ pub fn flush_jobs(
                 let _ = dl_jobs.try_send(Job.RecordPlay { track: track })
             }
             Job.Discord { now_playing } => {
-                let _ = presence.try_send(ytm.system.PresenceEvent.Update { now_playing: now_playing })
+                let _ = presence.try_send(ytm.discord.PresenceEvent.Update { now_playing: now_playing })
             }
             Job.SetLiked { track, id, liked } => {
                 let _ = dl_jobs.try_send(Job.SetLiked { track: track, id: id, liked: liked })
@@ -1594,9 +1594,9 @@ pub fn probe_player(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.
     pump_engine(mut s, mut cmds)
 }
 
-pub fn drain_mpris(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.mpris.MediaControls } {
+pub fn drain_mpris(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.media.MediaControls } {
     loop {
-        let cmd = ytm.mpris.MediaControls.poll()
+        let cmd = ytm.media.MediaControls.poll()
         match cmd {
             .Some(c) => match c {
                 .Play => on(mut s, Msg.SetPaused { paused: false }, mut cmds),
@@ -1642,14 +1642,14 @@ pub fn drain_mpris(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.mpris.Me
     }
 }
 
-pub fn sync_mpris(mut s: AppState) needs { ytm.mpris.MediaControls } {
+pub fn sync_mpris(mut s: AppState) needs { ytm.media.MediaControls } {
     if !s.mpris_enabled { return }
     let idx = s.playback.index()
     match idx {
         .Some(i) => {
             let id = s.playback.queue[i].id.clone()
             if s.mpris_sent_id != id {
-                ytm.mpris.MediaControls.set_metadata(s.playback.queue[i].clone())
+                ytm.media.MediaControls.set_metadata(s.playback.queue[i].clone())
                 s.mpris_sent_id = id
                 s.mpris_sent_pos = -100.0
             }
@@ -1657,29 +1657,29 @@ pub fn sync_mpris(mut s: AppState) needs { ytm.mpris.MediaControls } {
             let diff = s.mpris_sent_pos - s.playback.elapsed
             let far = diff > 1.0 || diff < -1.0
             if s.mpris_sent_paused != playing || far {
-                ytm.mpris.MediaControls.set_playback(playing, s.playback.elapsed.to_f64())
+                ytm.media.MediaControls.set_playback(playing, s.playback.elapsed.to_f64())
                 s.mpris_sent_paused = playing
                 s.mpris_sent_pos = s.playback.elapsed
             }
         }
         .None => {
             if !s.mpris_sent_id.is_empty() {
-                ytm.mpris.MediaControls.clear_metadata()
+                ytm.media.MediaControls.clear_metadata()
                 s.mpris_sent_id = ""
                 s.mpris_sent_pos = -100.0
             }
-            ytm.mpris.MediaControls.set_stopped()
+            ytm.media.MediaControls.set_stopped()
             s.mpris_sent_paused = true
         }
     }
-    ytm.mpris.MediaControls.set_volume(Playback.volume_fraction(s.playback).to_f64())
-    ytm.mpris.MediaControls.set_shuffle(s.playback.shuffle)
-    let loop_status: ytm.mpris.LoopStatus = match s.playback.repeat {
-        .Off => ytm.mpris.LoopStatus.None
-        .All => ytm.mpris.LoopStatus.Playlist
-        .One => ytm.mpris.LoopStatus.Track
+    ytm.media.MediaControls.set_volume(Playback.volume_fraction(s.playback).to_f64())
+    ytm.media.MediaControls.set_shuffle(s.playback.shuffle)
+    let loop_status: ytm.media.LoopStatus = match s.playback.repeat {
+        .Off => ytm.media.LoopStatus.None
+        .All => ytm.media.LoopStatus.Playlist
+        .One => ytm.media.LoopStatus.Track
     }
-    ytm.mpris.MediaControls.set_loop_status(loop_status)
+    ytm.media.MediaControls.set_loop_status(loop_status)
     let (can_next, can_prev): (bool, bool) = match idx {
         .Some(i) => {
             let n = s.playback.queue.len()
@@ -1687,6 +1687,6 @@ pub fn sync_mpris(mut s: AppState) needs { ytm.mpris.MediaControls } {
         }
         .None => (false, false),
     }
-    ytm.mpris.MediaControls.set_queue_state(can_next, can_prev)
+    ytm.media.MediaControls.set_queue_state(can_next, can_prev)
 }
 

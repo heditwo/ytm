@@ -38,7 +38,7 @@ pub fn failure_text(what: str, detail: str) -> str {
 
 /// Logs a failure and returns the sentence to show.
 fn failed(what: str, detail: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    ytm.auth.log("failed: $what: $detail")
+    ytm.platform.log("failed: $what: $detail")
     failure_text(what, detail)
 }
 

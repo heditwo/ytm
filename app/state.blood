@@ -137,7 +137,7 @@ pub enum Job {
     SignInBrowser
     SignOutCleanup
     ClearUrlCache
-    Discord { now_playing: Option<ytm.system.DiscordNowPlaying> }
+    Discord { now_playing: Option<ytm.discord.DiscordNowPlaying> }
     SetLiked { track: Option<ytm.model.Track>, id: str, liked: bool }
     Edit { edit: LibraryEdit, epoch: u64, session: ytm.auth.Session }
     LikedFirst { seq: u64, session: ytm.auth.Session }
@@ -404,7 +404,7 @@ pub struct AppState {
     /// Messages of the parts that could not load, by `Part.key`.
     pub load_errors: Map<str, str> = Map.new()
     pub saved_loaded: bool = false
-    pub discord_sent: Option<ytm.system.DiscordNowPlaying> = .None
+    pub discord_sent: Option<ytm.discord.DiscordNowPlaying> = .None
     /// When the song in `discord_sent` would have started, on the `now_ms` clock.
     pub discord_started_ms: f64 = 0.0
     /// Playback was stopped, not paused: nothing is loaded.

@@ -67,7 +67,7 @@ pub fn parse_account(html: str) -> AccountPage {
 }
 
 pub fn account_path() -> str needs { std.sys.Env } {
-    std.path.join(data_dir(), "account.json")
+    std.path.join(ytm.platform.data_dir(), "account.json")
 }
 
 priv fn login_info(session: Session) -> str {
@@ -114,14 +114,14 @@ priv fn rust_account(session: Session) -> Option<Account> needs { std.sys.Env, s
 pub fn with_known_account(session: Session) -> Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if session.auth_user is .Some(_) { return session.clone() }
     if saved_account(jar_id(session)) is .Some(account) {
-        log("account: known from an earlier run (${describe_account(account)})")
+        ytm.platform.log("account: known from an earlier run (${describe_account(account)})")
         return with_account_of(session, account)
     }
     if rust_account(session) is .Some(account) {
-        log("account: known from an earlier version (${describe_account(account)})")
+        ytm.platform.log("account: known from an earlier version (${describe_account(account)})")
         return with_account_of(session, account)
     }
-    log("account: not known yet")
+    ytm.platform.log("account: not known yet")
     session.clone()
 }
 
@@ -181,19 +181,19 @@ pub fn find_account(session: Session) -> Option<Account> needs { http.Client, st
         let ms = (std.sys.Clock.now() - began) / 1_000_000u64
         match page {
             .Found { account } => {
-                log("account: $url says ${describe_account(account)} ($ms ms)")
+                ytm.platform.log("account: $url says ${describe_account(account)} ($ms ms)")
                 let kept = account.clone()
                 kept.jar = jar_id(session)
                 let _ = try {
-                    write_private(account_path(), std.json.encode(kept))?
+                    ytm.platform.write_private(account_path(), std.json.encode(kept))?
                     true
                 } catch {
-                    std.sys.IoError { kind, .. } => { log("account: not saved: ${kind.message()}"); false },
+                    std.sys.IoError { kind, .. } => { ytm.platform.log("account: not saved: ${kind.message()}"); false },
                 }
                 return .Some(kept)
             }
-            .SignedOut => log("account: $url says these cookies are signed out ($ms ms)"),
-            .Unknown { detail } => log("account: $url failed: $detail ($ms ms)"),
+            .SignedOut => ytm.platform.log("account: $url says these cookies are signed out ($ms ms)"),
+            .Unknown { detail } => ytm.platform.log("account: $url failed: $detail ($ms ms)"),
         }
     }
     .None

@@ -1,0 +1,22 @@
+/// The start and the end of the process.
+namespace ytm.platform
+
+extern service ProcessC {
+    fn prepare() = "ytm_process_prepare"
+    fn exit_after(seconds: u32, code: i32) = "ytm_process_exit_after"
+    fn cancel_exit() = "ytm_process_cancel_exit"
+}
+
+pub service Lifecycle {
+    /// Keeps new files private (Linux) and gives the process its taskbar identity (Windows).
+    fn prepare()
+    /// Ends the process in two seconds, also when a thread hangs.
+    fn arm_exit(code: u8)
+    fn cancel_exit()
+}
+
+pub layer Lifecycle.Live: Lifecycle needs { ProcessC } {
+    fn prepare() { ProcessC.prepare() }
+    fn arm_exit(code: u8) { ProcessC.exit_after(2u32, code.to_i32()) }
+    fn cancel_exit() { ProcessC.cancel_exit() }
+}

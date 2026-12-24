@@ -37,7 +37,7 @@ if [[ $mode == --check-c ]]; then
             echo "ok $f"
         done
     )
-    for f in "$root"/tools/windows/*.c "$root"/js/js_shim.c "$root"/system/*.c "$root"/app/win_shim.c "$root"/player/mpv_shim.c "$root"/mpris/smtc_shim.c; do
+    for f in "$root"/tools/windows/*.c "$root"/js/js_shim.c "$root"/{platform,app,media}/windows/*.c "$root"/player/mpv_shim.c; do
         [[ -f $f ]] || continue
         "$BLOOD_CC" --target=$target -fms-runtime-lib=dll "${strict[@]}" -I"$root/player/win" -c -o /dev/null "$f"
         echo "ok ${f#"$root"/}"

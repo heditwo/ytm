@@ -1,0 +1,7 @@
+namespace ytm.platform
+
+/// Unix time in seconds.
+pub fn unix_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns > 0i64 { (ns / 1_000_000_000i64).to_u64() } else { 0u64 }
+}

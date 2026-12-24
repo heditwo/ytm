@@ -228,7 +228,7 @@ test "play resolves streams and caches them" {
 
 test "player ops drive Player.Memory and MediaControls.Fake" {
     let mem = ytm.player.memory_state()
-    provide { ytm.player.Player.Memory(mem), ytm.mpris.MediaControls.Fake } {
+    provide { ytm.player.Player.Memory(mem), ytm.media.MediaControls.Fake } {
         let s = fixtures.demo_scene()
         s.live = true
         s.headless = true
@@ -444,7 +444,7 @@ test "flush jobs routes lanes and coalesces search and stream" {
     let browse: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
     let art: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
     let dl: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-    let presence: std.sync.Channel<ytm.system.PresenceEvent> = std.sync.Channel.unbounded<ytm.system.PresenceEvent>()
+    let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
     let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let latest_search: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let s = AppState { live: true }

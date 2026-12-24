@@ -78,7 +78,7 @@ test "a folder that cannot be written does not lose the account, and the log say
         let root = std.r#test.TempDir.path(t).clone()
         std.sys.Fs.write("$root/ytm", std.bytes.of_str("a file, not a folder"))?
         std.sys.Env.Test.set("XDG_DATA_HOME", root)
-        std.sys.Env.Test.set(LOG_VAR, "$root/log")
+        std.sys.Env.Test.set(ytm.platform.LOG_VAR, "$root/log")
         assert find_account(session_of("a")) is .Some(a) && a.auth_user == "2"
         assert std.sys.Fs.read_text("$root/log")?.contains("not saved")
     }
@@ -95,7 +95,7 @@ test "dead cookies and no network give no account and different reasons in the l
             defer std.r#test.TempDir.close_quiet(move t)
             let root = std.r#test.TempDir.path(t).clone()
             std.sys.Env.Test.set("XDG_DATA_HOME", root)
-            std.sys.Env.Test.set(LOG_VAR, "$root/log")
+            std.sys.Env.Test.set(ytm.platform.LOG_VAR, "$root/log")
             assert find_account(session_of("topsecret")) is .None
             let log = std.sys.Fs.read_text("$root/log")?
             assert log.split(case.1).len() == 3u64

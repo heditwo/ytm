@@ -1,0 +1,26 @@
+namespace ytm.platform
+
+test "writes private files atomically" {
+    provide { std.sys.MemFs } {
+        write_private("/data/settings.json", "one")?
+        assert std.sys.Fs.read_text("/data/settings.json")? == "one"
+        write_private("/data/settings.json", "two")?
+        assert std.sys.Fs.read_text("/data/settings.json")? == "two"
+        let entries = std.sys.Fs.list("/data")?
+        assert entries.len() == 1
+    }
+}
+
+test "private file mode is owner only on disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-files")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("state/settings.json")?
+        write_private(path, "{}")?
+        let st = std.sys.Fs.stat(path)?
+        assert st.mode & 0o777 == 0o600
+        let dir = td.join("state")?
+        let names = std.sys.Fs.list(dir)?
+        assert names.len() == 1
+    }
+}
