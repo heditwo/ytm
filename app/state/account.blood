@@ -15,3 +15,6 @@ pub struct AccountLookup {
 pub fn account_known(s: AppState) -> bool {
     match s.session { .Some(sess) => sess.auth_user is .Some(_), .None => false }
 }
+
+/// The session that a request goes out with.
+fn request_session(s: AppState) -> Option<ytm.auth.Session> { if s.signed_in { s.session.clone() } else { .None } }

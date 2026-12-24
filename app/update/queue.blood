@@ -8,10 +8,7 @@ fn on_play_track(mut s: AppState, track: ytm.model.Track) {
 }
 
 fn on_play_track_id(mut s: AppState, id: str) {
-    match find_track(s, id) {
-        .Some(track) => on_play_track(mut s, track),
-        .None => (),
-    }
+    if find_track(s, id) is .Some(track) { on_play_track(mut s, track) }
 }
 
 fn on_start_radio(mut s: AppState, track: ytm.model.Track) {
@@ -20,33 +17,27 @@ fn on_start_radio(mut s: AppState, track: ytm.model.Track) {
 }
 
 fn on_play_at(mut s: AppState, index: u64) {
-    if index < s.playback.queue.len() {
-        set_current(mut s, index)
-        ensure_lyrics(mut s)
-        if s.live { begin_stream(mut s) }
-    }
+    if index >= s.playback.queue.len() { return }
+    set_current(mut s, index)
+    ensure_lyrics(mut s)
+    begin_stream(mut s)
 }
 
 fn on_next_track(mut s: AppState) {
     advance(mut s, true)
-    if s.live && s.playback.index() is .Some(_) && !s.playback.paused {
-        begin_stream(mut s)
-    }
+    if !s.playback.paused { begin_stream(mut s) }
 }
 
 fn on_prev_track(mut s: AppState) {
     let before = s.playback.index()
     previous(mut s)
-    if s.live {
-        let after = s.playback.index()
-        if after is .Some(_) {
-            if after != before {
-                begin_stream(mut s)
-            } else if s.playback.elapsed == 0.0 && !s.player_loaded_id.is_empty() {
-                s.player_ops.push(PlayerOp.Seek { seconds: 0.0 })
-                s.player_ops.push(PlayerOp.SetPaused { paused: s.playback.paused })
-            }
-        }
+    let after = s.playback.index()
+    if !s.live || after is .None { return }
+    if after != before {
+        begin_stream(mut s)
+    } else if s.playback.elapsed == 0.0 && !s.player_loaded_id.is_empty() {
+        s.player_ops.push(PlayerOp.Seek { seconds: 0.0 })
+        s.player_ops.push(PlayerOp.SetPaused { paused: s.playback.paused })
     }
 }
 
@@ -65,29 +56,27 @@ fn on_add_to_queue(mut s: AppState, track: ytm.model.Track) {
 }
 
 fn on_remove_from_queue(mut s: AppState, index: u64) {
-    if index < s.playback.queue.len() {
-        if s.playback.current is .Some(cur) && cur == index {
-            on_stop_playback(mut s)
-            s.playback.current = .None
-            s.playback.duration = 0.0
-        }
-        queue_remove(mut s, index)
-        if s.playback.queue.is_empty() {
-            s.playback.current = .None
-            s.playback.paused = true
-            s.playback.elapsed = 0.0
-            s.playback.duration = 0.0
-        } else {
-            match s.playback.current {
-                .Some(cur) => {
-                    if cur > index { s.playback.current = .Some(cur - 1u64) }
-                    if cur >= s.playback.queue.len() { s.playback.current = .Some(s.playback.queue.len() - 1u64) }
-                }
-                .None => (),
-            }
+    s.menu = .None
+    if index >= s.playback.queue.len() { return }
+    if s.playback.current is .Some(cur) && cur == index {
+        on_stop_playback(mut s)
+        s.playback.current = .None
+        s.playback.duration = 0.0
+    }
+    queue_remove(mut s, index)
+    let left = s.playback.queue.len()
+    if left == 0u64 {
+        s.playback.current = .None
+        s.playback.paused = true
+        s.playback.elapsed = 0.0
+        s.playback.duration = 0.0
+    } else if s.playback.current is .Some(cur) {
+        if cur >= left {
+            s.playback.current = .Some(left - 1u64)
+        } else if cur > index {
+            s.playback.current = .Some(cur - 1u64)
         }
     }
-    s.menu = .None
 }
 
 fn on_clear_queue(mut s: AppState) {
@@ -101,7 +90,7 @@ fn on_clear_queue(mut s: AppState) {
     s.playback.elapsed = 0.0
     s.playback.duration = 0.0
     s.playback.progress_frac = -1.0
-    s.play_gen += 1
+    s.play_gen += 1u64
     s.play_retries = 0u32
     s.crossfading = false
     s.player_loaded_id = ""
@@ -122,20 +111,30 @@ fn on_cycle_repeat(mut s: AppState) {
     s.settings_dirty = true
 }
 
-priv fn set_current(mut s: AppState, idx: u64) {
-    let n = s.playback.queue.len()
-    if idx >= n { return }
+priv fn set_current(mut s: AppState, index: u64) {
+    if index >= s.playback.queue.len() { return }
     report_play_stopped(mut s, false)
     s.play_retries = 0u32
     s.recorded_play_id = ""
     s.autoplay_loading = false
     s.autoplay_waiting = false
     s.autoplay_for = ""
-    s.playback.current = .Some(idx)
+    show_from_start(mut s, index)
+}
+
+/// Puts the queue's track `index` in the player bar, at its start.
+fn show_from_start(mut s: AppState, index: u64) {
+    s.playback.current = .Some(index)
     s.playback.paused = false
     s.playback.elapsed = 0.0
-    s.playback.duration = (s.playback.queue[idx].duration ?? 180u32).to_f32()
+    s.playback.duration = (s.playback.queue[index].duration ?? 180u32).to_f32()
     s.playback.progress_frac = -1.0
+}
+
+/// Goes to the next song after one ended by itself. The end of the queue pauses.
+fn play_on(mut s: AppState) {
+    advance(mut s, false)
+    if !s.playback.paused && s.playback.elapsed == 0.0 { begin_stream(mut s) }
 }
 
 fn advance(mut s: AppState, manual: bool) {
@@ -163,14 +162,11 @@ fn previous(mut s: AppState) {
         s.playback.elapsed = 0.0
         return
     }
-    let n = s.playback.queue.len()
-    if n == 0u64 { return }
-    let target: u64 = if i == 0u64 {
-        if s.playback.repeat is .All { n - 1u64 } else { 0u64 }
+    if i > 0u64 {
+        set_current(mut s, i - 1u64)
     } else {
-        i - 1u64
+        set_current(mut s, if s.playback.repeat is .All { s.playback.queue.len() - 1u64 } else { 0u64 })
     }
-    set_current(mut s, target)
 }
 
 /// Plays one song outside a list: the queue becomes that song, then its radio.
@@ -193,12 +189,8 @@ pub fn play_queue_from(mut s: AppState, move tracks: Vec<ytm.model.Track>, index
     reset_list(mut s, .Queue)
     s.queue_start = index
     s.play_retries = 0u32
-    s.playback.current = .Some(index)
+    show_from_start(mut s, index)
     s.playback.shuffle_original = .None
     if s.playback.shuffle { shuffle_upcoming(mut s) }
-    s.playback.paused = false
-    s.playback.elapsed = 0.0
-    s.playback.duration = (s.playback.queue[index].duration ?? 180u32).to_f32()
-    s.playback.progress_frac = -1.0
-    if s.live { begin_stream(mut s) }
+    begin_stream(mut s)
 }

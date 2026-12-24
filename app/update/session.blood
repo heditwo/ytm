@@ -32,32 +32,16 @@ fn on_sign_in(mut s: AppState) {
 }
 
 fn on_sign_out(mut s: AppState) {
-    s.signed_in = false
-    s.signing_in = false
-    s.session = .None
-    s.status = "Signed out"
-    invalidate_session_state(mut s, true)
-    s.query = ""
-    s.suggestions_open = false
-    s.suggestion_index = .None
+    end_session(mut s, "Signed out")
     if s.live {
         s.jobs.push(Job.SignOutCleanup)
         request_home(mut s)
-        request_library(mut s)
     }
 }
 
 fn on_auth_loaded(mut s: AppState, move session: Option<ytm.auth.Session>) {
-    let old_cookie = match s.session {
-        .Some(old) => old.cookie_header.clone()
-        .None => ""
-    }
-    let new_cookie = match session {
-        .Some(new_sess) => new_sess.cookie_header.clone()
-        .None => ""
-    }
     let signed = session is .Some(_)
-    let changed = old_cookie != new_cookie || s.signed_in != signed
+    let changed = cookies_of(session) != cookies_of(s.session) || s.signed_in != signed
     let was_signing = s.signing_in
     s.session = move session
     s.signing_in = false
@@ -68,8 +52,7 @@ fn on_auth_loaded(mut s: AppState, move session: Option<ytm.auth.Session>) {
     } else if was_signing {
         s.status = "Sign-in failed"
         s.query = ""
-        s.suggestions_open = false
-        s.suggestion_index = .None
+        on_close_suggestions(mut s)
     } else {
         s.status = "Signed out"
     }
@@ -85,29 +68,31 @@ fn on_auth_loaded(mut s: AppState, move session: Option<ytm.auth.Session>) {
     }
 }
 
+priv fn cookies_of(session: Option<ytm.auth.Session>) -> str {
+    match session { .Some(sess) => sess.cookie_header.clone(), .None => "" }
+}
+
 fn on_session_updated(mut s: AppState, move session: ytm.auth.Session) {
-    if s.signed_in && s.session is .Some(_) {
-        // The reply's request can be older than the answer about the account.
-        let known = s.session.clone()
-        s.session = .Some(match known {
-            .Some(k) => if session.auth_user is .None && k.auth_user is .Some(user) { ytm.auth.with_account_of(session, ytm.auth.Account { auth_user: user.clone(), page_id: k.page_id.clone() }) } else { session }
-            .None => session
-        })
-    }
+    if !s.signed_in || s.session is .None { return }
+    // The reply's request can be older than the answer about the account.
+    s.session = .Some(filled(session, s.session))
 }
 
 fn on_session_expired(mut s: AppState) {
+    s.menu = .None
+    end_session(mut s, "Session expired")
+    s.toast = "Session expired. Sign in again."
+    request_home(mut s)
+}
+
+priv fn end_session(mut s: AppState, status: str) {
     s.signed_in = false
     s.signing_in = false
     s.session = .None
-    s.status = "Session expired"
-    s.menu = .None
+    s.status = status.clone()
     invalidate_session_state(mut s, true)
     s.query = ""
-    s.suggestions_open = false
-    s.suggestion_index = .None
-    s.toast = "Session expired. Sign in again."
-    request_home(mut s)
+    on_close_suggestions(mut s)
 }
 
 fn on_sign_in_failed(mut s: AppState, move message: str) {
@@ -127,14 +112,7 @@ priv fn invalidate_session_state(mut s: AppState, stop_player: bool) {
     s.search_loaded = false
     s.search_waiting = false
     s.pending_query = ""
-    s.collection = .None
-    s.collection_artists = ""
-    s.collection_meta = ""
-    s.collection_tracks.clear()
-    s.collection_feed = TrackFeed {}
-    s.collection_controls = CollectionControls {}
-    s.collection_loaded = false
-    s.collection_failed = false
+    clear_collection(mut s)
     s.artist_page = .None
     s.artist_loaded = false
     s.artist_failed = false

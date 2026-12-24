@@ -77,7 +77,7 @@ test "a list draws only its visible rows and reaches the last one" {
     let top = list_at(s, .Collection, 5000u64, view_h)
     assert top.first == 0u64
     assert top.end < 20u64
-    scroll_list(mut s, .Collection, 1.0e7, view_h)
+    on_list_scroll(mut s, .Collection, 1.0e7, view_h)
     let bottom = list_at(s, .Collection, 5000u64, view_h)
     assert bottom.end == 5000u64
     assert bottom.end - bottom.first < 20u64

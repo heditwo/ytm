@@ -73,7 +73,7 @@ priv fn edit_succeeded(mut s: AppState, edit: LibraryEdit, created: str) {
             let c = ytm.model.Collection { id: created.clone(), kind: .Playlist, title: title.clone(), subtitle: "" }
             show_saved(mut s, c, first_saved(s))
             s.toast = "Created “$title”"
-            if track is .None { start_collection(mut s, c) }
+            if track is .None { on_open_collection(mut s, c) }
         }
         .Rename { title, .. } => {
             s.toast = "Renamed to “$title”"
@@ -179,10 +179,8 @@ fn tick_edits(mut s: AppState) {
     if is_due(s.edit.reload_due_ms, s.now_ms) {
         s.edit.reload_due_ms = 0u64
         if is_open(s, s.edit.reload_id) && s.collection_loaded {
-            s.collection_seq += 1u64
             s.edit.reloading = true
-            let id = s.edit.reload_id.clone()
-            s.jobs.push(Job.Collection { seq: s.collection_seq, id: id, session: s.session.clone() })
+            request_collection(mut s, s.edit.reload_id.clone())
         }
     }
 }

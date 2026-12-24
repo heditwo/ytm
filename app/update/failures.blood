@@ -16,7 +16,6 @@ fn load_worked(mut s: AppState, part: Part) {
 fn on_retry(mut s: AppState, part: Part) {
     load_worked(mut s, part)
     if s.account.due_ms != 0u64 { s.account.due_ms = s.now_ms }
-    let session: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
     match part {
         .Home => {
             request_home(mut s)
@@ -41,19 +40,12 @@ fn on_retry(mut s: AppState, part: Part) {
         }
         .Genre => {
             s.genre_loaded = false
-            s.explore_seq += 1u64
-            s.jobs.push(Job.Genre { seq: s.explore_seq, id: s.genre_id.clone(), session: session })
+            request_genre(mut s)
         }
-        .Artist => {
-            s.artist_failed = false
-            s.artist_loaded = false
-            let id = s.artist_id.clone()
-            request_artist(mut s, id)
-        }
+        .Artist => request_artist(mut s, s.artist_id.clone()),
         .Collection => if s.collection is .Some(c) {
             s.collection_failed = false
-            s.collection_seq += 1u64
-            s.jobs.push(Job.Collection { seq: s.collection_seq, id: c.id.clone(), session: session })
+            request_collection(mut s, c.id.clone())
         },
         .Search => request_search(mut s),
     }

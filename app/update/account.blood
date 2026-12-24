@@ -62,9 +62,8 @@ priv fn reload_for_account(mut s: AppState) {
     request_liked(mut s)
     if has_query(s) { request_search(mut s) }
     if s.page is .Collection && s.collection is .Some(c) {
-        s.collection_seq += 1u64
         s.collection_failed = false
-        s.jobs.push(Job.Collection { seq: s.collection_seq, id: c.id.clone(), session: s.session.clone() })
+        request_collection(mut s, c.id.clone())
     }
 }
 

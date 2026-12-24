@@ -8,6 +8,8 @@ pub fn is_prefetch_gen(gen: u64) -> bool { gen & PREFETCH_BIT != 0u64 }
 /// A stream URL this close to its end is resolved again before it is needed.
 const EXPIRY_LEAD_SECS: u64 = 600u64
 
+const STREAMS_KEPT: u64 = 128u64
+
 /// Unix seconds, as in `Stream.expires_at`.
 fn stream_usable(s: AppState, id: str, lead: u64) -> bool {
     let .Some(stream) = s.streams.lookup(id) else { return false }
@@ -15,50 +17,27 @@ fn stream_usable(s: AppState, id: str, lead: u64) -> bool {
 }
 
 fn stream_get(mut s: AppState, id: str) -> Option<ytm.model.Stream> {
-    match s.streams.lookup(id.clone()) {
-        .Some(stream) => {
-            s.stream_lru = lru_touch(s.stream_lru, id)
-            .Some(stream)
-        }
-        .None => .None,
-    }
+    let stream = s.streams.lookup(id)?
+    s.stream_lru = lru_touch(s.stream_lru, id)
+    .Some(stream)
 }
 
 fn stream_put(mut s: AppState, id: str, move stream: ytm.model.Stream) {
     s.streams.insert(id.clone(), move stream)
     s.stream_lru = lru_touch(s.stream_lru, id)
-    while s.streams.len() > 128u64 {
-        if s.stream_lru.is_empty() { break }
+    while s.streams.len() > STREAMS_KEPT && !s.stream_lru.is_empty() {
         let oldest = s.stream_lru[0].clone()
-        s.stream_lru = lru_drop_first(s.stream_lru)
-        let _ = s.streams.remove(oldest)
+        stream_evict(mut s, oldest)
     }
 }
 
 fn stream_evict(mut s: AppState, id: str) {
-    let _ = s.streams.remove(id.clone())
-    let kept: Vec<str> = []
-    for i in 0..s.stream_lru.len() {
-        if s.stream_lru[i] != id { kept.push(s.stream_lru[i].clone()) }
-    }
-    s.stream_lru = move kept
+    let _ = s.streams.remove(id)
+    s.stream_lru = [x.clone() for x in s.stream_lru if x != id]
 }
 
 fn lru_touch(order: Vec<str>, id: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for i in 0..order.len() {
-        if order[i] != id { out.push(order[i].clone()) }
-    }
+    let out = [x.clone() for x in order if x != id]
     out.push(id.clone())
-    out
-}
-
-priv fn lru_drop_first(order: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 1u64
-    while i < order.len() {
-        out.push(order[i].clone())
-        i += 1u64
-    }
     out
 }

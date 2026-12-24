@@ -1,45 +1,42 @@
 namespace ytm
 
+const HISTORY_KEPT: u64 = 32u64
+
 fn on_nav(mut s: AppState, page: Page) {
-    if !(s.page == page && !has_query(s)) { push_history(mut s) }
+    if s.page != page || has_query(s) { push_history(mut s) }
     s.page = page
-    s.collection = .None
-    s.collection_tracks.clear()
-    s.collection_feed = TrackFeed {}
-    s.collection_controls = CollectionControls {}
-    s.collection_loaded = false
-    s.collection_failed = false
+    clear_collection(mut s)
     s.menu = .None
     s.suggestions_open = false
     clear_search_state(mut s)
     reset_list(mut s, .Page)
     s.library_scroll = 0.0
     show_browse(mut s)
-    if page is .Home && s.live && !s.home_loaded { request_home(mut s) }
-    if page is .Explore { request_explore(mut s) }
-    if page is .Library { request_library(mut s); request_library_data(mut s) }
-    if page is .Recent { request_recent(mut s) }
-    if page is .Liked { request_liked(mut s) }
+    match page {
+        .Home => if !s.home_loaded { request_home(mut s) },
+        .Explore => request_explore(mut s),
+        .Library => {
+            request_library(mut s)
+            request_library_data(mut s)
+        }
+        .Recent => request_recent(mut s),
+        .Liked => request_liked(mut s),
+        .Downloads | .Settings | .Collection | .Artist | .Genre => (),
+    }
 }
 
 fn on_back(mut s: AppState) {
     if has_query(s) {
         clear_search_state(mut s)
         s.suggestions_open = false
-    } else if !s.history.is_empty() {
+    } else {
         restore_history(mut s)
     }
 }
 
 priv fn push_history(mut s: AppState) {
-    if s.history.len() >= 32u64 {
-        let kept: Vec<HistoryEntry> = []
-        for i in 1..s.history.len() {
-            kept.push(s.history[i].clone())
-        }
-        s.history = move kept
-    }
-    let e = HistoryEntry {
+    if s.history.len() >= HISTORY_KEPT { s.history = [s.history[i].clone() for i in 1u64..s.history.len()] }
+    s.history.push(HistoryEntry {
         page: s.page
         query: s.query.clone()
         results: s.results.clone()
@@ -57,13 +54,11 @@ priv fn push_history(mut s: AppState) {
         artist_page: s.artist_page.clone()
         artist_loaded: s.artist_loaded
         artist_failed: s.artist_failed
-    }
-    s.history.push(move e)
+    })
 }
 
 fn restore_history(mut s: AppState) {
-    if s.history.is_empty() { return }
-    let popped: HistoryEntry = try { s.history.pop()? } catch { NotFound {} => HistoryEntry {} }
+    let popped = s.history.pop() catch { NotFound {} => return }
     s.page = popped.page
     s.query = popped.query
     s.results = popped.results
@@ -87,15 +82,8 @@ fn restore_history(mut s: AppState) {
     s.artist_failed = popped.artist_failed
     s.artist_subscribed = match s.artist_page { .Some(p) => p.subscribed, .None => false }
     s.edit.reloading = false
-    s.collection_seq += 1
-    if s.page is .Collection && s.live && !s.collection_loaded && !s.collection_failed {
-        match s.collection.clone() {
-            .Some(c) => {
-                let seq = s.collection_seq
-                let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-                s.jobs.push(Job.Collection { seq: seq, id: c.id.clone(), session: sess })
-            }
-            .None => (),
-        }
+    s.collection_seq += 1u64
+    if s.page is .Collection && s.live && !s.collection_loaded && !s.collection_failed && s.collection is .Some(c) {
+        request_collection(mut s, c.id.clone())
     }
 }

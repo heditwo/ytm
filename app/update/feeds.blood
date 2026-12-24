@@ -5,17 +5,11 @@ const FEED_LIMIT: u64 = 5_000u64
 /// Rows or queue entries left before an endless list gets its next page.
 const FEED_LEAD: u64 = 25u64
 
-priv fn feed_list_contains(list: Vec<str>, token: str) -> bool {
-    for t in list { if t == token { return true } }
-    false
-}
-
 priv fn request_feed(mut s: AppState, feed: TrackFeed) {
     let .Some(token) = feed.token else { return }
-    if feed_list_contains(s.feeds_loading, token) { return }
+    if s.feeds_loading.contains(token) { return }
     s.feeds_loading.push(token.clone())
-    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-    s.jobs.push(Job.TrackPage { token: token.clone(), session: sess })
+    s.jobs.push(Job.TrackPage { token: token.clone(), session: request_session(s) })
 }
 
 /// Asks for the next page of the open collection and of the queue it plays from.
@@ -62,9 +56,7 @@ priv fn feed_waits_for(feed: TrackFeed, token: str) -> bool {
 }
 
 priv fn feed_done(mut s: AppState, token: str) {
-    let kept: Vec<str> = []
-    for t in s.feeds_loading { if t != token { kept.push(t.clone()) } }
-    s.feeds_loading = move kept
+    s.feeds_loading = [t.clone() for t in s.feeds_loading if t != token]
 }
 
 fn on_track_page_loaded(mut s: AppState, token: str, page: ytm.innertube.CollectionPage, next: Option<str>) {

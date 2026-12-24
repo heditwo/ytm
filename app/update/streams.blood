@@ -7,12 +7,13 @@ const HOVER_DELAY_MS: u64 = 150u64
 const MAX_HOVER_PREFETCHES: u64 = 2u64
 
 fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.model.Stream, move path: str) {
+    let current = current_track_id(s) is .Some(playing) && playing == id
     if is_prefetch_gen(gen) {
         if (gen & ~PREFETCH_BIT) <= s.prefetch_floor { return }
         prefetch_done(mut s, id)
         stream_put(mut s, id.clone(), stream.clone())
         // Clicked while its prefetch was still running.
-        if current_track_id(s) is .Some(cur) && cur == id && s.player_loaded_id.is_empty() && !s.stream_failed && !s.playback.paused {
+        if current && s.player_loaded_id.is_empty() && !s.stream_failed && !s.playback.paused {
             s.resolve_path = path
             s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: s.play_gen })
             s.player_loaded_id = id
@@ -20,18 +21,11 @@ fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.mod
         }
         return
     }
-    let current_ok = match s.playback.index() {
-        .Some(i) => s.playback.queue[i].id == id
-        .None => false
-    }
-    if gen == s.play_gen && current_ok && !(s.player_loaded_id == id && s.player_loaded_gen == gen) {
-        s.resolve_path = path.clone()
-        stream_put(mut s, id.clone(), stream.clone())
-        s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
-        if path.starts_with("proxy-") {
-            s.jobs.push(Job.Keep { id: id.clone() })
-        }
-    }
+    if gen != s.play_gen || !current || (s.player_loaded_id == id && s.player_loaded_gen == gen) { return }
+    stream_put(mut s, id.clone(), stream.clone())
+    s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
+    if path.starts_with("proxy-") { s.jobs.push(Job.Keep { id: id }) }
+    s.resolve_path = path
 }
 
 fn on_stream_failed(mut s: AppState, gen: u64, id: str, move message: str, move path: str) {
@@ -40,15 +34,26 @@ fn on_stream_failed(mut s: AppState, gen: u64, id: str, move message: str, move 
         s.next_check_ms = s.now_ms + PREFETCH_RETRY_MS
         return
     }
-    if gen == s.play_gen {
-        s.resolve_path = path
-        s.stream_failed = true
-        s.status = move message
-        s.playback.paused = true
-        s.player_loaded_id = ""
-        s.crossfading = false
-        s.player_ops.push(PlayerOp.Stop)
-    }
+    if gen != s.play_gen { return }
+    s.resolve_path = path
+    s.stream_failed = true
+    s.status = move message
+    s.playback.paused = true
+    s.player_loaded_id = ""
+    s.crossfading = false
+    s.player_ops.push(PlayerOp.Stop)
+}
+
+/// A pointer that rests on a song gets its stream ready.
+fn tick_hover(mut s: AppState) {
+    if s.hover_id.is_empty() || s.now_ms < s.hover_ms + HOVER_DELAY_MS { return }
+    let id = s.hover_id.clone()
+    s.hover_id = ""
+    prefetch(mut s, id, true)
+}
+
+fn request_stream(mut s: AppState, gen: u64, id: str, force: bool) {
+    s.jobs.push(Job.ResolveStream { gen: gen, video_id: id.clone(), session: request_session(s), quality: s.audio_quality, force: force })
 }
 
 fn on_hover_track(mut s: AppState, move id: str) {
@@ -61,12 +66,8 @@ fn on_hover_track_end(mut s: AppState, id: str) {
 }
 
 fn prefetch_done(mut s: AppState, id: str) {
-    let next: Vec<str> = []
-    for x in s.prefetching { if x != id { next.push(x.clone()) } }
-    s.prefetching = move next
-    let hovers: Vec<str> = []
-    for x in s.hover_prefetching { if x != id { hovers.push(x.clone()) } }
-    s.hover_prefetching = move hovers
+    s.prefetching = [x.clone() for x in s.prefetching if x != id]
+    s.hover_prefetching = [x.clone() for x in s.hover_prefetching if x != id]
 }
 
 /// Resolves a track in the background, so playing it needs no request.
@@ -78,9 +79,8 @@ fn prefetch(mut s: AppState, id: str, hover: bool) {
     }
     s.prefetching.push(id.clone())
     s.prefetch_gen += 1u64
-    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
     let expiring = s.streams.contains(id)
-    s.jobs.push(Job.ResolveStream { gen: PREFETCH_BIT | s.prefetch_gen, video_id: id.clone(), session: sess, quality: s.audio_quality, force: expiring })
+    request_stream(mut s, PREFETCH_BIT | s.prefetch_gen, id, expiring)
 }
 
 /// While a track plays: gets the next one ready, and the radio when the queue ends with this track.
@@ -101,38 +101,25 @@ fn ensure_next(mut s: AppState) {
     }
 }
 
+/// Starts the current song, from its known stream or a new request.
 pub fn begin_stream(mut s: AppState) {
     if !s.live { return }
-    let i = match s.playback.index() {
-        .Some(ix) => ix
-        .None => return
-    }
-    let id = s.playback.queue[i].id.clone()
+    let .Some(id) = current_track_id(s) else { return }
     s.crossfading = false
     s.next_check_ms = s.now_ms + NEXT_CHECK_MS
-    s.play_gen += 1
+    s.play_gen += 1u64
     let gen = s.play_gen
     s.stream_failed = false
     s.stopped = false
     s.player_loaded_id = ""
     s.playback.elapsed = 0.0
     s.playback.paused = false
-    let usable = stream_usable(s, id, 0u64)
-    match stream_get(mut s, id) {
-        .Some(stream) => {
-            if usable {
-                s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
-            } else {
-                stream_evict(mut s, id)
-                s.player_ops.push(PlayerOp.Stop)
-                let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-                s.jobs.push(Job.ResolveStream { gen: gen, video_id: id, session: sess, quality: s.audio_quality, force: true })
-            }
-        }
-        .None => {
-            s.player_ops.push(PlayerOp.Stop)
-            let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-            s.jobs.push(Job.ResolveStream { gen: gen, video_id: id, session: sess, quality: s.audio_quality, force: false })
-        }
+    if stream_usable(s, id, 0u64) && stream_get(mut s, id) is .Some(stream) {
+        s.player_ops.push(PlayerOp.Load { stream: stream, id: id, gen: gen })
+        return
     }
+    let expired = s.streams.contains(id)
+    if expired { stream_evict(mut s, id) }
+    s.player_ops.push(PlayerOp.Stop)
+    request_stream(mut s, gen, id, expired)
 }

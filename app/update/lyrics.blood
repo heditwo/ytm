@@ -6,57 +6,40 @@ fn on_select_right_tab(mut s: AppState, tab: RightTab) {
 }
 
 fn on_lyrics_loaded(mut s: AppState, track_id: str, move lyrics: Option<ytm.model.Lyrics>) {
-    if track_id == s.lyrics_track_id {
-        s.lyrics = move lyrics
-        s.lyrics_loaded = true
-        s.lyrics_failed = false
-    }
+    if track_id != s.lyrics_track_id { return }
+    s.lyrics = move lyrics
+    s.lyrics_loaded = true
+    s.lyrics_failed = false
 }
 
 fn on_lyrics_failed(mut s: AppState, track_id: str, move message: str) {
-    if track_id == s.lyrics_track_id {
-        s.lyrics_loaded = true
-        s.lyrics_failed = true
-        s.lyrics = .None
-        s.status = move message
-    }
+    if track_id != s.lyrics_track_id { return }
+    s.lyrics_loaded = true
+    s.lyrics_failed = true
+    s.lyrics = .None
+    s.status = move message
 }
 
 fn on_lyrics_view(mut s: AppState, move m: ytm.views.lyrics.Msg) {
     let st = lyrics_state(s)
-    let intent = ytm.views.lyrics.update(mut st, move m)
-    match intent {
-        .Some(intent_val) => match intent_val {
-            .Seek { ms } => on_seek(mut s, ms.to_f32() / 1000.0),
-        },
-        .None => (),
-    }
+    if ytm.views.lyrics.update(mut st, move m) is .Some(.Seek { ms }) { on_seek(mut s, ms.to_f32() / 1000.0) }
 }
 
+/// Asks for the lyrics of the song that plays, when their tab is open.
 pub fn ensure_lyrics(mut s: AppState) {
     if !(s.right_tab is .Lyrics) { return }
-    let cur = match s.playback.index() {
-        .Some(i) => s.playback.queue[i].id.clone(),
-        .None => "",
-    }
-    if cur.is_empty() {
-        s.lyrics = .None
-        s.lyrics_track_id = ""
-        s.lyrics_loaded = false
-        s.lyrics_failed = false
-        return
-    }
-    if s.lyrics_track_id != cur {
-        s.lyrics_track_id = cur.clone()
+    let id = current_track_id(s) ?? ""
+    if id.is_empty() || s.lyrics_track_id != id {
+        s.lyrics_track_id = id.clone()
         s.lyrics = .None
         s.lyrics_loaded = false
         s.lyrics_failed = false
     }
+    if id.is_empty() { return }
     update_lyrics_position(mut s)
     if s.live && !s.lyrics_loaded && !s.lyrics_failed {
         s.lyrics_loaded = true
-        let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-        s.jobs.push(Job.Lyrics { seq: 1u64, track_id: cur, session: sess })
+        s.jobs.push(Job.Lyrics { seq: 1u64, track_id: id, session: request_session(s) })
     }
 }
 

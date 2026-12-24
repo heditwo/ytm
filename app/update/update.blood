@@ -28,7 +28,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SelectRightTab { tab } => on_select_right_tab(mut s, tab),
         Msg.PlayTrack { track } => on_play_track(mut s, track),
         Msg.PlayTrackId { id } => on_play_track_id(mut s, id),
-        Msg.OpenCollectionId { id } => on_open_collection_id(mut s, id),
+        Msg.OpenCollectionId { id } => open_collection_by_id(mut s, id),
         Msg.DownloadCollectionId { id } => on_download_collection_id(mut s, id),
         Msg.PlayAt { index } => on_play_at(mut s, index),
         Msg.TogglePause => on_toggle_pause(mut s),
@@ -183,33 +183,11 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn on_tick(mut s: AppState) {
-    if !s.hover_id.is_empty() && s.now_ms >= s.hover_ms + HOVER_DELAY_MS {
-        let id = s.hover_id.clone()
-        s.hover_id = ""
-        prefetch(mut s, id, true)
-    }
-    if s.live && !s.headless && s.now_ms >= s.player_check_ms + PLAYER_CHECK_MS {
-        s.player_check_ms = s.now_ms
-        s.jobs.push(Job.WarmPlayer)
-    }
-    if s.live && !s.headless && s.now_ms >= s.update_check_ms + UPDATE_CHECK_MS {
-        s.update_check_ms = s.now_ms
-        on_check_updates(mut s)
-    }
+    tick_hover(mut s)
+    tick_checks(mut s)
     tick_account(mut s)
     load_feeds(mut s)
     tick_edits(mut s)
-    if s.search_waiting && s.now_ms >= s.search_due_ms {
-        s.search_waiting = false
-        if s.live && !s.pending_query.trim().is_empty() {
-            let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-            s.jobs.push(Job.Search { seq: s.search_seq, query: s.pending_query.clone(), session: sess })
-        }
-    }
-    if s.sleep_mode is .EndOfTrack && s.playback.index() is .Some(_) {
-        if s.playback.duration > 0.0 && s.playback.elapsed >= s.playback.duration - 0.2 {
-            s.playback.paused = true
-            if s.live { s.player_ops.push(PlayerOp.SetPaused { paused: true }) }
-        }
-    }
+    tick_search(mut s)
+    tick_sleep(mut s)
 }

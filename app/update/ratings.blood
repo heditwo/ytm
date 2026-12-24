@@ -8,20 +8,13 @@ fn on_toggle_like(mut s: AppState) {
     }
 }
 
-priv fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
-    for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
-    .None
-}
-
 fn insert_track(mut list: Vec<ytm.model.Track>, at: u64, track: ytm.model.Track) {
     let to = if at < list.len() { at } else { list.len() }
     list.insert(to, track.clone()) catch { std.NotFound { .. } => () }
 }
 
 priv fn drop_track(mut list: Vec<ytm.model.Track>, id: str) {
-    let kept: Vec<ytm.model.Track> = []
-    for t in list { if t.id != id { kept.push(t.clone()) } }
-    list = move kept
+    list = [t.clone() for t in list if t.id != id]
 }
 
 priv fn set_flags(mut s: AppState, id: str, liked: bool, disliked: bool) {
@@ -55,10 +48,12 @@ pub fn rate_by_id(mut s: AppState, id: str, rating: ytm.innertube.Rating) {
 }
 
 priv fn expect_liked(mut s: AppState, id: str, liked: bool) {
-    let kept: Vec<(str, bool)> = []
-    for e in s.edit.liked_expected { if e.0 != id { kept.push((e.0.clone(), e.1)) } }
-    kept.push((id.clone(), liked))
-    s.edit.liked_expected = move kept
+    forget_expected(mut s, id)
+    s.edit.liked_expected.push((id.clone(), liked))
+}
+
+priv fn forget_expected(mut s: AppState, id: str) {
+    s.edit.liked_expected = [e.clone() for e in s.edit.liked_expected if e.0 != id]
 }
 
 priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
@@ -75,9 +70,7 @@ priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
     drop_track(mut s.liked_list, track.id)
     if undo.at is .Some(at) { insert_track(mut s.liked_list, at, track) }
     if s.page is .Liked { show_browse(mut s) }
-    let kept: Vec<(str, bool)> = []
-    for e in s.edit.liked_expected { if e.0 != track.id { kept.push((e.0.clone(), e.1)) } }
-    s.edit.liked_expected = move kept
+    forget_expected(mut s, track.id)
 }
 
 fn set_liked_list(mut s: AppState, move tracks: Vec<ytm.model.Track>) {

@@ -1,10 +1,7 @@
+/// Scrolls the lists that draw only the rows on screen.
 namespace ytm
 
 fn on_list_scroll(mut s: AppState, list: ScrollList, dy: f32, view_h: f32) {
-    scroll_list(mut s, list, dy, view_h)
-}
-
-fn scroll_list(mut s: AppState, list: ScrollList, dy: f32, view_h: f32) {
     if list is .None || !std.f32.is_finite(dy) { return }
     let slot = list_slot(list)
     let at = list_start(s, list).to_f32() * ROW_H + s.list_within[slot] + dy

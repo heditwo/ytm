@@ -1,77 +1,6 @@
 namespace ytm
 
 fn on_open_artist(mut s: AppState, id: str) {
-    open_artist(mut s, id)
-}
-
-fn on_artist_loaded(mut s: AppState, seq: u64, move page: ytm.model.ArtistPage) {
-    if seq == s.artist_seq {
-        s.artist_subscribed = page.subscribed
-        s.artist_page = .Some(move page)
-        s.artist_loaded = true
-        s.artist_failed = false
-        load_worked(mut s, .Artist)
-    }
-}
-
-fn on_artist_failed(mut s: AppState, seq: u64, message: str) {
-    if seq == s.artist_seq {
-        s.artist_loaded = true
-        s.artist_failed = true
-        load_failed(mut s, .Artist, message)
-    }
-}
-
-fn on_play_artist_top(mut s: AppState, index: u64) {
-    match s.artist_page.clone() {
-        .Some(page) => play_queue_from(mut s, page.tracks, index),
-        .None => (),
-    }
-}
-
-fn on_shuffle_artist_top(mut s: AppState) {
-    match s.artist_page.clone() {
-        .Some(page) => {
-            let tracks = page.tracks.clone()
-            shuffle_tracks(mut tracks, s.now_ms)
-            play_queue_from(mut s, tracks, 0u64)
-        }
-        .None => (),
-    }
-}
-
-fn on_artist_view(mut s: AppState, move m: ytm.views.artist.Msg) {
-    let st = artist_state(s)
-    let intent = ytm.views.artist.update(mut st, move m)
-    s.artist_subscribed = st.subscribed
-    s.artist_description_expanded = st.description_expanded
-    match intent {
-        .Some(intent_val) => match intent_val {
-            .PlayAll { artist_id } => {
-                let _ = artist_id
-                on_play_artist_top(mut s, 0u64)
-            }
-            .Shuffle { artist_id } => {
-                let _ = artist_id
-                on_shuffle_artist_top(mut s)
-            }
-            .PlayTrack { id } => on_play_track_id(mut s, id),
-            .Subscribe { .. } => set_subscribed(mut s, true),
-            .Unsubscribe { .. } => set_subscribed(mut s, false),
-            .PlayTop { index } => on_play_artist_top(mut s, index),
-            .OpenCollection { id } => on_open_collection_id(mut s, id),
-            .OpenArtist { id } => on_open_artist(mut s, id),
-            .ShowAllSongs { artist_id } => {
-                let _ = artist_id
-                s.status = "Showing all songs"
-            }
-            .OpenMenu { track_id, x, y } => on_open_track_menu_id(mut s, track_id, .List, 0u64, "", x, y),
-        },
-        .None => (),
-    }
-}
-
-priv fn open_artist(mut s: AppState, id: str) {
     if s.page is .Artist && s.artist_id == id { return }
     s.menu = .None
     push_history(mut s)
@@ -81,10 +10,54 @@ priv fn open_artist(mut s: AppState, id: str) {
     s.pending_query = ""
     s.results = .None
     s.artist_id = id.clone()
-    s.artist_page = .None
-    s.artist_loaded = false
-    s.artist_failed = false
     request_artist(mut s, id)
+}
+
+fn on_artist_loaded(mut s: AppState, seq: u64, move page: ytm.model.ArtistPage) {
+    if seq != s.artist_seq { return }
+    s.artist_subscribed = page.subscribed
+    s.artist_page = .Some(move page)
+    s.artist_loaded = true
+    s.artist_failed = false
+    load_worked(mut s, .Artist)
+}
+
+fn on_artist_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.artist_seq { return }
+    s.artist_loaded = true
+    s.artist_failed = true
+    load_failed(mut s, .Artist, message)
+}
+
+fn on_play_artist_top(mut s: AppState, index: u64) {
+    if s.artist_page.clone() is .Some(page) { play_queue_from(mut s, page.tracks, index) }
+}
+
+fn on_shuffle_artist_top(mut s: AppState) {
+    let .Some(page) = s.artist_page.clone() else { return }
+    let tracks = page.tracks
+    shuffle_tracks(mut tracks, s.now_ms)
+    play_queue_from(mut s, tracks, 0u64)
+}
+
+fn on_artist_view(mut s: AppState, move m: ytm.views.artist.Msg) {
+    let st = artist_state(s)
+    let intent = ytm.views.artist.update(mut st, move m)
+    s.artist_subscribed = st.subscribed
+    s.artist_description_expanded = st.description_expanded
+    let .Some(wanted) = intent else { return }
+    match wanted {
+        .PlayAll { .. } => on_play_artist_top(mut s, 0u64),
+        .Shuffle { .. } => on_shuffle_artist_top(mut s),
+        .PlayTrack { id } => on_play_track_id(mut s, id),
+        .Subscribe { .. } => set_subscribed(mut s, true),
+        .Unsubscribe { .. } => set_subscribed(mut s, false),
+        .PlayTop { index } => on_play_artist_top(mut s, index),
+        .OpenCollection { id } => open_collection_by_id(mut s, id),
+        .OpenArtist { id } => on_open_artist(mut s, id),
+        .ShowAllSongs { .. } => s.status = "Showing all songs",
+        .OpenMenu { track_id, x, y } => on_open_track_menu_id(mut s, track_id, .List, 0u64, "", x, y),
+    }
 }
 
 pub fn request_artist(mut s: AppState, id: str) {
@@ -93,7 +66,5 @@ pub fn request_artist(mut s: AppState, id: str) {
     s.artist_failed = false
     if !s.live { return }
     s.artist_seq += 1u64
-    let seq = s.artist_seq
-    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
-    s.jobs.push(Job.Artist { seq: seq, id: id.clone(), session: sess })
+    s.jobs.push(Job.Artist { seq: s.artist_seq, id: id.clone(), session: request_session(s) })
 }
