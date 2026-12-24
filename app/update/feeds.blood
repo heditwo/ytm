@@ -1,0 +1,90 @@
+/// Loads the next pages of playlists and mixes.
+namespace ytm
+
+const FEED_LIMIT: u64 = 5_000u64
+/// Rows or queue entries left before an endless list gets its next page.
+const FEED_LEAD: u64 = 25u64
+
+priv fn feed_list_contains(list: Vec<str>, token: str) -> bool {
+    for t in list { if t == token { return true } }
+    false
+}
+
+priv fn request_feed(mut s: AppState, feed: TrackFeed) {
+    let .Some(token) = feed.token else { return }
+    if feed_list_contains(s.feeds_loading, token) { return }
+    s.feeds_loading.push(token.clone())
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.TrackPage { token: token.clone(), session: sess })
+}
+
+/// Asks for the next page of the open collection and of the queue it plays from.
+pub fn load_feeds(mut s: AppState) {
+    if !s.live { return }
+    if s.collection_feed.token is .Some(_) && s.collection_loaded {
+        let n = s.collection_tracks.len()
+        let near_end = s.collection_start + FEED_LEAD >= n
+        if n < FEED_LIMIT && (!s.collection_feed.endless || near_end) {
+            let feed = s.collection_feed.clone()
+            request_feed(mut s, feed)
+        }
+    }
+    if s.queue_feed.token is .Some(_) {
+        let n = s.playback.queue.len()
+        let near_end = match s.playback.index() { .Some(i) => i + FEED_LEAD >= n, .None => false }
+        if n < FEED_LIMIT && (!s.queue_feed.endless || near_end) {
+            let feed = s.queue_feed.clone()
+            request_feed(mut s, feed)
+        }
+    }
+}
+
+/// Adds a page; an endless mix repeats songs, so those are left out and a page of repeats ends it.
+priv fn append_page(mut list: Vec<ytm.model.Track>, mut feed: TrackFeed, page: Vec<ytm.model.Track>, next: Option<str>, seed: u64) {
+    let fresh: Vec<ytm.model.Track> = []
+    if feed.endless {
+        let seen: Set<str> = Set.new()
+        for t in list { let _ = seen.insert(t.id.clone()) }
+        for t in page { if seen.insert(t.id.clone()) { fresh.push(t.clone()) } }
+    } else {
+        fresh = page.clone()
+    }
+    if feed.shuffled { shuffle_tracks(mut fresh, seed) }
+    feed.token = if fresh.is_empty() || next == feed.token { .None } else { next.clone() }
+    for t in fresh {
+        if list.len() >= FEED_LIMIT { break }
+        list.push(t.clone())
+    }
+}
+
+priv fn feed_waits_for(feed: TrackFeed, token: str) -> bool {
+    match feed.token { .Some(t) => t == token, .None => false }
+}
+
+priv fn feed_done(mut s: AppState, token: str) {
+    let kept: Vec<str> = []
+    for t in s.feeds_loading { if t != token { kept.push(t.clone()) } }
+    s.feeds_loading = move kept
+}
+
+fn track_page_loaded(mut s: AppState, token: str, page: ytm.innertube.CollectionPage, next: Option<str>) {
+    let tracks = page.tracks
+    feed_done(mut s, token)
+    if feed_waits_for(s.collection_feed, token) {
+        if !s.collection_feed.endless { for id in page.set_ids { s.collection_controls.set_ids.push(id.clone()) } }
+        append_page(mut s.collection_tracks, mut s.collection_feed, tracks, next, s.now_ms)
+    }
+    if feed_waits_for(s.queue_feed, token) {
+        let before = s.playback.queue.len()
+        append_page(mut s.playback.queue, mut s.queue_feed, tracks, next, s.now_ms)
+        queue_grew(mut s, before)
+    }
+}
+
+fn track_page_failed(mut s: AppState, token: str) {
+    feed_done(mut s, token)
+    let shown = feed_waits_for(s.collection_feed, token)
+    if shown { s.collection_feed.token = .None }
+    if feed_waits_for(s.queue_feed, token) { s.queue_feed.token = .None }
+    if shown { s.status = "Couldn’t load all songs" }
+}

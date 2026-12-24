@@ -15,21 +15,6 @@ priv const ROWS_AHEAD: u64 = 40u64
 priv const CARDS_AROUND: u64 = 96u64
 priv const ART_KEYS_MAX: u64 = 384u64
 
-/// Everything that decides the wanted covers. Comparing it is cheap enough for every message.
-@derive(Eq, Copy)
-pub struct ArtView {
-    page: Page = .Home
-    filter: SearchFilter = .Top
-    searching: bool = false
-    section: LibrarySection = .Playlists
-    sort: LibrarySort = .Recent
-    library_step: u64 = 0u64
-    found: u64 = 0u64
-    seqs: [u64; 8] = [0u64; 8]
-    lens: [u64; 10] = [0u64; 10]
-    starts: [u64; 4] = [0u64; 4]
-}
-
 priv fn art_view(s: AppState) -> ArtView {
     let downloads = s.downloads.tracks.len() + s.downloads.active.len() + s.downloads.collections.len()
     let artist = match s.artist_page { .Some(p) => 1u64 + p.tracks.len(), .None => 0u64 }

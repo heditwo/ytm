@@ -1,0 +1,43 @@
+/// Sends the reports that `update/play_reports.blood` asks for.
+namespace ytm
+
+priv fn is_accepted(status: u16) -> bool { status >= 200u16 && status < 300u16 }
+
+/// Own plays, so that they are not taken for plays on another device.
+priv fn keep_reported(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch { _ => return }
+    let _ = lib.mark_reported_now(id) catch { _ => 0i64 }
+    ytm.offline.Library.close(move lib)
+}
+
+/// Reports a start. `opened` gets the play's token before the ping goes out.
+pub fn send_play_started(session: ytm.auth.Session, id: str, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let status = ytm.innertube.report_playback(tracking, cpn, session.cookie_header, "") catch { _ => return false }
+    if !is_accepted(status) { return false }
+    keep_reported(id)
+    true
+}
+
+/// Reports the time listened, when it is long enough to count.
+pub fn send_play_stopped(session: ytm.auth.Session, play: StoppedPlay, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sent = ytm.innertube.report_watchtime(tracking, cpn, play.seconds, play.real_time, session.cookie_header, "") catch { _ => return false }
+    let .Some(status) = sent else { return false }
+    if !is_accepted(status) { return false }
+    keep_reported(play.id)
+    true
+}
+
+fn worker_play_started(seq: u64, id: str, known: Option<ytm.innertube.Tracking>, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let links: Option<ytm.innertube.Tracking> = match known { .Some(t) => .Some(t.clone()), .None => ytm.innertube.fetch_tracking(session, id) }
+    let .Some(tracking) = links else { return }
+    let cpn = ytm.innertube.new_cpn() catch { _ => return }
+    let _ = results.try_send(Msg.PlayReportOpened { seq: seq, id: id.clone(), cpn: cpn.clone(), tracking: tracking.clone() })
+    let _ = send_play_started(session, id, tracking, cpn)
+}
+
+fn worker_play_stopped(play: StoppedPlay, session: ytm.auth.Session) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let links: Option<ytm.innertube.Tracking> = match play.tracking { .Some(t) => .Some(t.clone()), .None => ytm.innertube.fetch_tracking(session, play.id) }
+    let .Some(tracking) = links else { return }
+    let cpn = if play.cpn.is_empty() { ytm.innertube.new_cpn() catch { _ => return } } else { play.cpn.clone() }
+    let _ = send_play_stopped(session, play, tracking, cpn)
+}

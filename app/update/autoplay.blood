@@ -1,0 +1,11 @@
+/// The radio that follows the queue.
+namespace ytm
+
+/// Asks for the radio that follows the queue's track `index`.
+priv fn request_autoplay(mut s: AppState, index: u64) {
+    s.autoplay_seq += 1u64
+    s.autoplay_loading = true
+    s.autoplay_for = s.playback.queue[index].id.clone()
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Autoplay { seq: s.autoplay_seq, video_id: s.autoplay_for.clone(), session: sess })
+}

@@ -1,0 +1,70 @@
+namespace ytm
+
+priv fn push_history(mut s: AppState) {
+    if s.history.len() >= 32u64 {
+        let kept: Vec<HistoryEntry> = []
+        for i in 1..s.history.len() {
+            kept.push(s.history[i].clone())
+        }
+        s.history = move kept
+    }
+    let e = HistoryEntry {
+        page: s.page
+        query: s.query.clone()
+        results: s.results.clone()
+        search_loaded: s.search_loaded
+        collection: s.collection.clone()
+        collection_artists: s.collection_artists.clone()
+        collection_meta: s.collection_meta.clone()
+        collection_tracks: s.collection_tracks.clone()
+        collection_loaded: s.collection_loaded
+        collection_failed: s.collection_failed
+        collection_owned: s.collection_owned
+        collection_feed: s.collection_feed.clone()
+        collection_controls: s.collection_controls.clone()
+        artist_id: s.artist_id.clone()
+        artist_page: s.artist_page.clone()
+        artist_loaded: s.artist_loaded
+        artist_failed: s.artist_failed
+    }
+    s.history.push(move e)
+}
+
+fn restore_history(mut s: AppState) {
+    if s.history.is_empty() { return }
+    let popped: HistoryEntry = try { s.history.pop()? } catch { NotFound {} => HistoryEntry {} }
+    s.page = popped.page
+    s.query = popped.query
+    s.results = popped.results
+    s.search_loaded = popped.search_loaded
+    s.search_waiting = false
+    s.pending_query = ""
+    s.collection = popped.collection
+    s.collection_artists = popped.collection_artists
+    s.collection_meta = popped.collection_meta
+    s.collection_tracks = popped.collection_tracks
+    s.collection_loaded = popped.collection_loaded
+    s.collection_failed = popped.collection_failed
+    s.collection_owned = popped.collection_owned
+    s.collection_feed = popped.collection_feed
+    s.collection_controls = popped.collection_controls
+    reset_list(mut s, .Collection)
+    show_browse(mut s)
+    s.artist_id = popped.artist_id
+    s.artist_page = popped.artist_page
+    s.artist_loaded = popped.artist_loaded
+    s.artist_failed = popped.artist_failed
+    s.artist_subscribed = match s.artist_page { .Some(p) => p.subscribed, .None => false }
+    s.edit.reloading = false
+    s.collection_seq += 1
+    if s.page is .Collection && s.live && !s.collection_loaded && !s.collection_failed {
+        match s.collection.clone() {
+            .Some(c) => {
+                let seq = s.collection_seq
+                let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+                s.jobs.push(Job.Collection { seq: seq, id: c.id.clone(), session: sess })
+            }
+            .None => (),
+        }
+    }
+}

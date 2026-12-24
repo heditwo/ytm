@@ -1,0 +1,81 @@
+/// Pages, their tabs and filters, and the way back.
+namespace ytm
+
+@derive(Copy, Eq)
+pub enum Page { Home, Explore, Recent, Liked, Library, Downloads, Settings, Collection, Artist, Genre }
+
+@derive(Copy, Eq)
+pub enum RightTab { UpNext, Lyrics }
+
+@derive(Copy, Eq)
+pub enum SearchFilter { Top, Songs, Videos, Albums, Artists, Playlists }
+
+pub fn SearchFilter.label(f: SearchFilter) -> str {
+    match f {
+        .Top => "Top results"
+        .Songs => "Songs"
+        .Videos => "Videos"
+        .Albums => "Albums"
+        .Artists => "Artists"
+        .Playlists => "Community playlists"
+    }
+}
+
+pub fn all_filters() -> [SearchFilter; 6] {
+    [SearchFilter.Top, SearchFilter.Songs, SearchFilter.Videos, SearchFilter.Albums, SearchFilter.Artists, SearchFilter.Playlists]
+}
+
+@derive(Copy, Eq)
+pub enum LibrarySection { Playlists, Albums, Songs, Artists, Podcasts, Uploads }
+
+@derive(Copy, Eq)
+pub enum LibrarySort { Recent, Name }
+
+@derive(Copy, Eq)
+pub enum TrackOrigin { List, Queue, Collection }
+
+pub struct MenuTarget {
+    pub track: ytm.model.Track
+    pub origin: TrackOrigin = .List
+    pub index: u64 = 0u64
+    pub collection_id: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub struct HistoryEntry {
+    pub page: Page = .Home
+    pub query: str = ""
+    pub results: Option<ytm.model.SearchResults> = .None
+    pub search_loaded: bool = false
+    pub collection: Option<ytm.model.Collection> = .None
+    pub collection_artists: str = ""
+    pub collection_meta: str = ""
+    pub collection_tracks: Vec<ytm.model.Track> = []
+    pub collection_loaded: bool = false
+    pub collection_failed: bool = false
+    pub collection_owned: bool = false
+    pub collection_feed: TrackFeed = TrackFeed {}
+    pub collection_controls: CollectionControls = CollectionControls {}
+    pub artist_id: str = ""
+    pub artist_page: Option<ytm.model.ArtistPage> = .None
+    pub artist_loaded: bool = false
+    pub artist_failed: bool = false
+}
+
+pub fn can_go_back(s: AppState) -> bool {
+    !s.history.is_empty() || has_query(s)
+}
+
+pub fn collection_kind_from_id(id: str) -> ytm.model.CollectionKind {
+    if id.starts_with("MPREb") { .Album } else if id.starts_with("RD") { .Mix } else if id.starts_with("UC") { .Artist } else { .Playlist }
+}
+
+pub fn collection_kind_label(kind: ytm.model.CollectionKind) -> str {
+    match kind {
+        .Album => "Album"
+        .Playlist => "Playlist"
+        .Mix => "Mix"
+        .Artist => "Artist"
+    }
+}

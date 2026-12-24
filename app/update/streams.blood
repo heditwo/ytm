@@ -1,0 +1,84 @@
+/// Gets a stream for the song that plays, and early for the ones that may follow.
+namespace ytm
+
+const NEXT_CHECK_MS: u64 = 1_000u64
+const PREFETCH_RETRY_MS: u64 = 10_000u64
+const HOVER_DELAY_MS: u64 = 150u64
+const MAX_HOVER_PREFETCHES: u64 = 2u64
+
+fn prefetch_done(mut s: AppState, id: str) {
+    let next: Vec<str> = []
+    for x in s.prefetching { if x != id { next.push(x.clone()) } }
+    s.prefetching = move next
+    let hovers: Vec<str> = []
+    for x in s.hover_prefetching { if x != id { hovers.push(x.clone()) } }
+    s.hover_prefetching = move hovers
+}
+
+/// Resolves a track in the background, so playing it needs no request.
+fn prefetch(mut s: AppState, id: str, hover: bool) {
+    if !s.live || id.is_empty() || s.prefetching.contains(id) || stream_usable(s, id, EXPIRY_LEAD_SECS) { return }
+    if hover {
+        if s.hover_prefetching.len() >= MAX_HOVER_PREFETCHES { return }
+        s.hover_prefetching.push(id.clone())
+    }
+    s.prefetching.push(id.clone())
+    s.prefetch_gen += 1u64
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    let expiring = s.streams.contains(id)
+    s.jobs.push(Job.ResolveStream { gen: PREFETCH_BIT | s.prefetch_gen, video_id: id.clone(), session: sess, quality: s.audio_quality, force: expiring })
+}
+
+/// While a track plays: gets the next one ready, and the radio when the queue ends with this track.
+fn ensure_next(mut s: AppState) {
+    if !s.live || s.playback.paused || s.player_loaded_id.is_empty() || s.now_ms < s.next_check_ms { return }
+    s.next_check_ms = s.now_ms + NEXT_CHECK_MS
+    if s.playback.repeat is .One { return }
+    match next_index(s) {
+        .Some(next) => {
+            let id = s.playback.queue[next].id.clone()
+            prefetch(mut s, id, false)
+        }
+        .None => {
+            if s.playback.index() is .Some(i) && !s.autoplay_loading && s.autoplay_for != s.playback.queue[i].id {
+                request_autoplay(mut s, i)
+            }
+        }
+    }
+}
+
+pub fn begin_stream(mut s: AppState) {
+    if !s.live { return }
+    let i = match s.playback.index() {
+        .Some(ix) => ix
+        .None => return
+    }
+    let id = s.playback.queue[i].id.clone()
+    s.crossfading = false
+    s.next_check_ms = s.now_ms + NEXT_CHECK_MS
+    s.play_gen += 1
+    let gen = s.play_gen
+    s.stream_failed = false
+    s.stopped = false
+    s.player_loaded_id = ""
+    s.playback.elapsed = 0.0
+    s.playback.paused = false
+    let usable = stream_usable(s, id, 0u64)
+    match stream_get(mut s, id) {
+        .Some(stream) => {
+            if usable {
+                s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
+            } else {
+                stream_evict(mut s, id)
+                s.player_ops.push(PlayerOp.Stop)
+                let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+                s.jobs.push(Job.ResolveStream { gen: gen, video_id: id, session: sess, quality: s.audio_quality, force: true })
+            }
+        }
+        .None => {
+            s.player_ops.push(PlayerOp.Stop)
+            let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+            s.jobs.push(Job.ResolveStream { gen: gen, video_id: id, session: sess, quality: s.audio_quality, force: false })
+        }
+    }
+}

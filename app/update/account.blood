@@ -3,25 +3,9 @@
 /// the Rust client, and the pages load again when the answer is another account.
 namespace ytm
 
-pub struct AccountLookup {
-    pub seq: u64 = 0u64
-    pub running: bool = false
-    pub attempts: u32 = 0u32
-    /// When to ask again; 0 for never.
-    pub due_ms: u64 = 0u64
-    /// Signed-in requests wait until then.
-    pub hold_until_ms: u64 = 0u64
-    /// Something was loaded without knowing the account.
-    pub guessed: bool = false
-}
-
 const ACCOUNT_HOLD_MS: u64 = 4_000u64
 const ACCOUNT_RETRY_MS: u64 = 5_000u64
 const ACCOUNT_RETRY_MAX_MS: u64 = 300_000u64
-
-pub fn account_known(s: AppState) -> bool {
-    match s.session { .Some(sess) => sess.auth_user is .Some(_), .None => false }
-}
 
 /// Call after the session changed and before its first requests.
 fn start_account_lookup(mut s: AppState) {

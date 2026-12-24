@@ -1,0 +1,105 @@
+/// Likes and the list of liked songs.
+namespace ytm
+
+priv fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
+    for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn insert_track(mut list: Vec<ytm.model.Track>, at: u64, track: ytm.model.Track) {
+    let to = if at < list.len() { at } else { list.len() }
+    list.insert(to, track.clone()) catch { std.NotFound { .. } => () }
+}
+
+priv fn drop_track(mut list: Vec<ytm.model.Track>, id: str) {
+    let kept: Vec<ytm.model.Track> = []
+    for t in list { if t.id != id { kept.push(t.clone()) } }
+    list = move kept
+}
+
+priv fn set_flags(mut s: AppState, id: str, liked: bool, disliked: bool) {
+    if liked { let _ = s.liked_tracks.insert(id.clone()) } else { let _ = s.liked_tracks.remove(id.clone()) }
+    if disliked { let _ = s.disliked_tracks.insert(id.clone()) } else { let _ = s.disliked_tracks.remove(id.clone()) }
+}
+
+pub fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube.Rating) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "like songs") { return }
+    let undo = RatingUndo {
+        liked: s.liked_tracks.contains(track.id)
+        disliked: s.disliked_tracks.contains(track.id)
+        at: index_of_track(s.liked_list, track.id)
+    }
+    set_flags(mut s, track.id, rating is .Like, rating is .Dislike)
+    if rating is .Like {
+        if undo.at is .None { insert_track(mut s.liked_list, 0u64, track) }
+    } else {
+        drop_track(mut s.liked_list, track.id)
+    }
+    if s.page is .Liked { show_browse(mut s) }
+    expect_liked(mut s, track.id, rating is .Like)
+    s.liked_seq += 1u64
+    push_edit(mut s, LibraryEdit.Rate { track: track.clone(), rating: rating, undo: undo })
+}
+
+pub fn rate_by_id(mut s: AppState, id: str, rating: ytm.innertube.Rating) {
+    let track = find_track(s, id) ?? ytm.model.Track { id: id.clone(), title: "", artists: "" }
+    rate_track(mut s, track, rating)
+}
+
+priv fn expect_liked(mut s: AppState, id: str, liked: bool) {
+    let kept: Vec<(str, bool)> = []
+    for e in s.edit.liked_expected { if e.0 != id { kept.push((e.0.clone(), e.1)) } }
+    kept.push((id.clone(), liked))
+    s.edit.liked_expected = move kept
+}
+
+priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
+    // A later rating of the same song stays; it goes back to where this one started if it fails too.
+    let newer = false
+    for i in 0..s.edit.queue.len() {
+        if !newer && s.edit.queue[i] is .Rate { track: other, rating, .. } && other.id == track.id {
+            s.edit.queue[i] = LibraryEdit.Rate { track: other.clone(), rating: rating, undo: undo.clone() }
+            newer = true
+        }
+    }
+    if newer { return }
+    set_flags(mut s, track.id, undo.liked, undo.disliked)
+    drop_track(mut s.liked_list, track.id)
+    if undo.at is .Some(at) { insert_track(mut s.liked_list, at, track) }
+    if s.page is .Liked { show_browse(mut s) }
+    let kept: Vec<(str, bool)> = []
+    for e in s.edit.liked_expected { if e.0 != track.id { kept.push((e.0.clone(), e.1)) } }
+    s.edit.liked_expected = move kept
+}
+
+fn set_liked_list(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
+    s.liked_tracks.clear()
+    for t in tracks { let _ = s.liked_tracks.insert(t.id.clone()) }
+    s.liked_list = move tracks
+    show_browse(mut s)
+}
+
+/// The saved liked songs, until YouTube's list is needed.
+fn liked_cache_loaded(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
+    if s.liked_loaded || !s.signed_in { return }
+    if tracks.is_empty() { request_liked(mut s) } else if s.liked_list.is_empty() { set_liked_list(mut s, move tracks) }
+}
+
+/// Joins the newest liked songs from YouTube with the list on screen, or asks for the whole list when
+/// they disagree about a song that was just rated.
+fn liked_first_loaded(mut s: AppState, page: Vec<ytm.model.Track>) {
+    let agrees = s.liked_loaded
+    let ids: Set<str> = Set.new()
+    for t in page { let _ = ids.insert(t.id.clone()) }
+    for e in s.edit.liked_expected { if ids.contains(e.0) != e.1 { agrees = false } }
+    s.edit.liked_expected.clear()
+    if !agrees {
+        s.liked_loaded = false
+        request_liked(mut s)
+        return
+    }
+    let merged = page.clone()
+    for t in s.liked_list { if !ids.contains(t.id) { merged.push(t.clone()) } }
+    set_liked_list(mut s, move merged)
+}

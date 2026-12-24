@@ -1,0 +1,40 @@
+namespace ytm
+
+const PLAYER_CHECK_MS: u64 = 1_800_000u64
+const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
+
+pub fn check_for_updates_now(mut s: AppState) {
+    if s.update.busy() { return }
+    if s.headless { return }
+    s.update = UpdateStatus.Checking
+    if s.live {
+        s.jobs.push(Job.CheckUpdates)
+    }
+}
+
+pub fn install_update(mut s: AppState) {
+    let avail: Option<(str, str)> = match s.update {
+        .Available { version, notes_url } => .Some((version.clone(), notes_url.clone())),
+        _ => .None,
+    }
+    match avail {
+        .Some(pair) => {
+            let version = pair.0
+            let notes = pair.1
+            let _ = (version, notes)
+            if s.headless { return }
+            s.update = UpdateStatus.Downloading { pct: 0u8 }
+            if s.live {
+                s.jobs.push(Job.InstallUpdate)
+            }
+        }
+        .None => (),
+    }
+}
+
+pub fn restart_for_update(mut s: AppState) {
+    if s.update is .Ready { .. } {
+        s.status = "Restarting…"
+        s.restarting = s.live
+    }
+}

@@ -1,0 +1,97 @@
+/// The queue and what plays from it.
+namespace ytm
+
+@derive(Copy, Eq)
+pub enum RepeatMode { Off, All, One }
+
+pub struct Playback {
+    pub queue: Vec<ytm.model.Track> = []
+    pub current: Option<u64> = .None
+    pub paused: bool = false
+    pub shuffle: bool = false
+    /// The queue in its original order while shuffle is on.
+    pub shuffle_original: Option<Vec<ytm.model.Track>> = .None
+    pub repeat: RepeatMode = .Off
+    pub volume: f32 = 100.0
+    pub muted: bool = false
+    pub elapsed: f32 = 0.0
+    pub duration: f32 = 0.0
+    pub progress_frac: f32 = -1.0
+    pub crossfade_seconds: f32 = 0.0
+}
+
+pub fn Playback.index(p: Playback) -> Option<u64> {
+    match p.current {
+        .Some(i) => if i < p.queue.len() { .Some(i) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn Playback.fraction(p: Playback) -> f32 {
+    if p.progress_frac >= 0.0 {
+        let r = p.progress_frac
+        if r < 0.0 { return 0.0 }
+        if r > 1.0 { return 1.0 }
+        return r
+    }
+    if p.duration <= 0.0 { return 0.0 }
+    let r = p.elapsed / p.duration
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+pub fn Playback.volume_fraction(p: Playback) -> f32 {
+    if p.muted { return 0.0 }
+    let r = p.volume / 100.0
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+pub fn effective_volume(s: AppState) -> f64 {
+    if s.headless { return 0.0 }
+    if s.playback.muted { return 0.0 }
+    s.playback.volume.to_f64()
+}
+
+pub fn current_track_id(s: AppState) -> Option<str> {
+    match s.playback.index() {
+        .Some(i) => .Some(s.playback.queue[i].id.clone())
+        .None => .None
+    }
+}
+
+/// The track that follows the current one, as both a skip and a natural end pick it.
+pub fn next_index(s: AppState) -> Option<u64> {
+    let i = s.playback.index()?
+    let n = s.playback.queue.len()
+    if i + 1u64 < n { .Some(i + 1u64) } else if s.playback.repeat is .All { .Some(0u64) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub enum SleepMode { Off, M15, M30, M45, M60, EndOfTrack }
+
+pub fn SleepMode.index(m: SleepMode) -> u64 {
+    match m {
+        .Off => 0u64
+        .M15 => 1u64
+        .M30 => 2u64
+        .M45 => 3u64
+        .M60 => 4u64
+        .EndOfTrack => 5u64
+    }
+}
+
+pub fn sleep_mode_at(index: u64) -> SleepMode {
+    match index {
+        1u64 => .M15
+        2u64 => .M30
+        3u64 => .M45
+        4u64 => .M60
+        5u64 => .EndOfTrack
+        _ => .Off
+    }
+}
+
+pub fn format_clock(secs: u64) -> str {
+    let m = secs / 60u64
+    let s = secs % 60u64
+    if s < 10u64 { "$m:0$s" } else { "$m:$s" }
+}

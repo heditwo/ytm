@@ -1,0 +1,56 @@
+namespace ytm
+
+pub fn sleep_mode_set(mut s: AppState, mode: SleepMode) {
+    s.sleep_mode = mode
+    s.sleep_remaining = match mode {
+        .Off => 0u64
+        .M15 => 900u64
+        .M30 => 1800u64
+        .M45 => 2700u64
+        .M60 => 3600u64
+        .EndOfTrack => 0u64
+    }
+}
+
+pub fn effect_audio_quality_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_crossfade_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_normalize_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_report_history_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_auto_update_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_discord_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_cache_limit_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_clear_cache(mut s: AppState) {
+    s.cache_clearing = false
+    s.cache_bytes = 0u64
+    s.cache_loaded = true
+    s.cache_notice = "Cache cleared."
+}
+
+pub fn effect_open_data_folder(mut s: AppState) {
+    if s.live { s.jobs.push(Job.OpenDataFolder) }
+}
+
+pub fn open_url(mut s: AppState, url: str) {
+    if s.live { s.jobs.push(Job.OpenUrl { url: url.clone() }) }
+}

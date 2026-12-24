@@ -1,0 +1,55 @@
+/// The sidebar, the library page, and the lists of recent and liked songs.
+namespace ytm
+
+fn request_library(mut s: AppState) {
+    if !s.live || !s.signed_in { return }
+    match s.session.clone() {
+        .Some(sess) => {
+            s.library_seq += 1
+            let seq = s.library_seq
+            s.jobs.push(Job.Library { seq: seq, session: sess })
+        }
+        .None => (),
+    }
+}
+
+pub fn request_library_data(mut s: AppState) {
+    if !s.live || s.library_data_loaded { return }
+    if s.library_local && !s.signed_in { return }
+    s.library_data_seq += 1u64
+    let seq = s.library_data_seq
+    if s.signed_in {
+        match s.session.clone() {
+            .Some(sess) => s.jobs.push(Job.LibraryData { seq: seq, session: sess }),
+            .None => s.jobs.push(Job.LibraryLocal { seq: seq }),
+        }
+    } else {
+        s.jobs.push(Job.LibraryLocal { seq: seq })
+    }
+}
+
+fn request_recent(mut s: AppState) {
+    if !s.live || s.recent_loaded { return }
+    s.recent_seq += 1u64
+    s.jobs.push(Job.Recent { seq: s.recent_seq })
+}
+
+fn request_liked(mut s: AppState) {
+    if !s.live || s.liked_loaded { return }
+    s.liked_seq += 1u64
+    let seq = s.liked_seq
+    if s.signed_in {
+        match s.session.clone() {
+            .Some(sess) => s.jobs.push(Job.Liked { seq: seq, session: sess }),
+            .None => s.jobs.push(Job.LikedLocal { seq: seq }),
+        }
+    } else {
+        s.jobs.push(Job.LikedLocal { seq: seq })
+    }
+}
+
+/// Puts the cached songs of the current page on screen.
+fn show_browse(mut s: AppState) {
+    if s.page is .Recent { s.browse_tracks = s.recent_list.clone() }
+    if s.page is .Liked { s.browse_tracks = s.liked_list.clone() }
+}

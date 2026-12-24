@@ -1,0 +1,75 @@
+/// Track lists that load page by page, and the scroll position of lists that draw only what shows.
+namespace ytm
+
+/// Where the next page of a playlist or mix comes from.
+pub struct TrackFeed {
+    pub token: Option<str> = .None
+    /// Mixes never end, so they load only as far as they are used.
+    pub endless: bool = false
+    pub shuffled: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum ScrollList { None, Collection, Queue, Page, Search }
+
+pub const ROW_H: f32 = 56.0
+
+/// Height left for the rows of a list, from the fixed parts of the window around it.
+pub fn list_view_h(list: ScrollList, window_h: f32) -> f32 {
+    let around: f32 = match list {
+        .Collection => 52.0 + 84.0 + 206.0
+        .Queue => 52.0 + 84.0 + 12.0 + 48.0
+        .Page => 52.0 + 84.0 + 52.0
+        .Search => 52.0 + 84.0 + 50.0
+        .None => 0.0
+    }
+    let h = window_h - around
+    if h > ROW_H { h } else { ROW_H }
+}
+
+priv fn list_start(s: AppState, list: ScrollList) -> u64 {
+    match list {
+        .Collection => s.collection_start
+        .Queue => s.queue_start
+        .Page => s.page_start
+        .Search => s.search_start
+        .None => 0u64
+    }
+}
+
+priv fn list_slot(list: ScrollList) -> u64 {
+    match list {
+        .Collection => 0u64
+        .Queue => 1u64
+        .Page => 2u64
+        .Search | .None => 3u64
+    }
+}
+
+priv fn list_len(s: AppState, list: ScrollList) -> u64 {
+    match list {
+        .Collection => s.collection_tracks.len()
+        .Queue => s.playback.queue.len()
+        .Page => s.browse_tracks.len()
+        .Search => search_row_count(s)
+        .None => 0u64
+    }
+}
+
+/// The furthest a list scrolls, with its bottom padding and room for a wrapped page title.
+priv fn list_max(total: u64, view_h: f32) -> f32 {
+    let max = total.to_f32() * ROW_H + 140.0 - view_h
+    if max > 0.0 { max } else { 0.0 }
+}
+
+/// The rows to draw now: those on screen and two on each side.
+pub fn list_at(s: AppState, list: ScrollList, total: u64, view_h: f32) -> ui.ListAt {
+    let max = list_max(total, view_h)
+    let at = list_start(s, list).to_f32() * ROW_H + s.list_within[list_slot(list)]
+    let off = if at > max { max } else { at }
+    let row = (off / ROW_H).to_u64()
+    let first = if row > 2u64 { row - 2u64 } else { 0u64 }
+    let shown = (view_h / ROW_H).to_u64() + 6u64
+    let end = if first + shown < total { first + shown } else { total }
+    ui.ListAt { first: first, end: end, anchor: first, top: first.to_f32() * ROW_H - off, sticky: Option.None, count: total }
+}

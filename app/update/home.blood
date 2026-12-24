@@ -1,0 +1,9 @@
+namespace ytm
+
+fn request_home(mut s: AppState) {
+    if !s.live { return }
+    s.home_seq += 1
+    s.home_loaded = false
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Home { seq: s.home_seq, session: sess })
+}

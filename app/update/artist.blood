@@ -1,0 +1,28 @@
+namespace ytm
+
+priv fn open_artist(mut s: AppState, id: str) {
+    if s.page is .Artist && s.artist_id == id { return }
+    s.menu = .None
+    push_history(mut s)
+    s.page = .Artist
+    s.query = ""
+    s.search_waiting = false
+    s.pending_query = ""
+    s.results = .None
+    s.artist_id = id.clone()
+    s.artist_page = .None
+    s.artist_loaded = false
+    s.artist_failed = false
+    request_artist(mut s, id)
+}
+
+pub fn request_artist(mut s: AppState, id: str) {
+    s.artist_page = .None
+    s.artist_loaded = false
+    s.artist_failed = false
+    if !s.live { return }
+    s.artist_seq += 1u64
+    let seq = s.artist_seq
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Artist { seq: seq, id: id.clone(), session: sess })
+}

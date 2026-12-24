@@ -1,0 +1,112 @@
+namespace ytm
+
+priv fn apply_collection_page(mut s: AppState, move page: ytm.innertube.CollectionPage) {
+    let old = match s.collection.clone() {
+        .Some(c) => c
+        .None => ytm.model.Collection { id: "", kind: .Playlist, title: "", subtitle: "" }
+    }
+    let kind = old.kind
+    let title = if page.title.is_empty() { old.title } else { page.title.clone() }
+    let subtitle = if page.subtitle.is_empty() { old.subtitle } else { page.subtitle.clone() }
+    let cover: Option<str> = match page.cover {
+        .Some(u) => .Some(u.clone())
+        .None => old.cover
+    }
+    s.collection = .Some(ytm.model.Collection {
+        id: old.id.clone()
+        kind: kind
+        title: title
+        subtitle: subtitle
+        cover: cover.clone()
+    })
+    let n = page.tracks.len()
+    let artists = ""
+    let meta = ""
+    if kind is .Album {
+        let count_text = if n == 1u64 { "1 song" } else { "${n} songs" }
+        let parts = page.subtitle.split(" • ")
+        let rest = ""
+        if parts.len() > 1u64 {
+            let i: u64 = 1u64
+            while i < parts.len() {
+                if rest.len() > 0u64 { rest.push(" • ") }
+                rest.push(parts[i])
+                i += 1u64
+            }
+        }
+        meta = if rest.len() > 0u64 { "$rest • $count_text" } else { count_text }
+        for a in page.artists {
+            if artists.len() > 0u64 { artists.push(", ") }
+            artists.push(a.name)
+        }
+        if artists.is_empty() && n > 0u64 { artists = page.tracks[0].artists.clone() }
+    } else {
+        artists = page.subtitle.clone()
+    }
+    s.collection_artists = artists
+    s.collection_meta = meta
+    s.collection_tracks = move page.tracks
+    s.collection_feed = TrackFeed {}
+    s.collection_controls = CollectionControls { set_ids: page.set_ids, save_id: page.save_id, saved: page.saved }
+    s.collection_owned = page.owned
+    s.edit.reloading = false
+    s.collection_loaded = true
+    s.collection_failed = false
+}
+
+fn start_collection(mut s: AppState, c: ytm.model.Collection) {
+    if c.kind is .Artist {
+        open_artist(mut s, c.id)
+        return
+    }
+    if s.page is .Collection && current_collection_id(s) == c.id && s.collection_loaded {
+        return
+    }
+    push_history(mut s)
+    s.page = .Collection
+    s.query = ""
+    s.search_waiting = false
+    s.pending_query = ""
+    s.collection = .Some(c.clone())
+    reset_list(mut s, .Collection)
+    s.collection_artists = ""
+    s.collection_meta = ""
+    s.collection_tracks.clear()
+    s.collection_feed = TrackFeed {}
+    s.collection_controls = CollectionControls {}
+    s.collection_loaded = false
+    s.collection_failed = false
+    if s.live {
+        s.collection_seq += 1
+        let seq = s.collection_seq
+        let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+        s.jobs.push(Job.Collection { seq: seq, id: c.id.clone(), session: sess })
+    }
+}
+
+pub fn open_collection_by_id(mut s: AppState, id: str) {
+    match find_collection(s, id) {
+        .Some(c) => start_collection(mut s, c),
+        .None => {
+            let kind = collection_kind_from_id(id)
+            let c = ytm.model.Collection { id: id.clone(), kind: kind, title: "", subtitle: "" }
+            start_collection(mut s, c)
+        }
+    }
+}
+
+priv fn play_collection_from(mut s: AppState, index: u64) {
+    if index >= s.collection_tracks.len() { return }
+    let tracks = s.collection_tracks.clone()
+    play_queue_from(mut s, move tracks, index)
+    s.queue_feed = s.collection_feed.clone()
+}
+
+priv fn shuffle_collection(mut s: AppState) {
+    if s.collection_tracks.is_empty() { return }
+    let tracks = s.collection_tracks.clone()
+    shuffle_tracks(mut tracks, s.now_ms)
+    play_queue_from(mut s, move tracks, 0u64)
+    s.queue_feed = s.collection_feed.clone()
+    s.queue_feed.shuffled = true
+}

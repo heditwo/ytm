@@ -1,0 +1,25 @@
+namespace ytm
+
+pub fn request_explore(mut s: AppState) {
+    if !s.live || s.explore_loaded { return }
+    s.explore_seq += 1u64
+    let seq = s.explore_seq
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Explore { seq: seq, session: sess })
+}
+
+priv fn open_genre(mut s: AppState, id: str, title: str) {
+    push_history(mut s)
+    s.page = .Genre
+    s.query = ""
+    s.genre_id = id.clone()
+    s.genre_title = title.clone()
+    s.genre_shelves.clear()
+    s.genre_loaded = false
+    s.menu = .None
+    if s.live {
+        s.explore_seq += 1
+        let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+        s.jobs.push(Job.Genre { seq: s.explore_seq, id: s.genre_id.clone(), session: sess })
+    }
+}

@@ -1,0 +1,82 @@
+namespace ytm
+
+priv fn set_current(mut s: AppState, idx: u64) {
+    let n = s.playback.queue.len()
+    if idx >= n { return }
+    report_play_stopped(mut s, false)
+    s.play_retries = 0u32
+    s.recorded_play_id = ""
+    s.autoplay_loading = false
+    s.autoplay_waiting = false
+    s.autoplay_for = ""
+    s.playback.current = .Some(idx)
+    s.playback.paused = false
+    s.playback.elapsed = 0.0
+    s.playback.duration = (s.playback.queue[idx].duration ?? 180u32).to_f32()
+    s.playback.progress_frac = -1.0
+}
+
+fn advance(mut s: AppState, manual: bool) {
+    if s.playback.index() is .None { return }
+    if !manual && s.playback.repeat is .One {
+        s.playback.elapsed = 0.0
+        return
+    }
+    match next_index(s) {
+        .Some(target) => set_current(mut s, target)
+        .None => {
+            if manual {
+                set_current(mut s, 0u64)
+            } else {
+                s.playback.paused = true
+                s.playback.elapsed = s.playback.duration
+            }
+        }
+    }
+}
+
+fn previous(mut s: AppState) {
+    let .Some(i) = s.playback.index() else { return }
+    if s.playback.elapsed > 3.0 {
+        s.playback.elapsed = 0.0
+        return
+    }
+    let n = s.playback.queue.len()
+    if n == 0u64 { return }
+    let target: u64 = if i == 0u64 {
+        if s.playback.repeat is .All { n - 1u64 } else { 0u64 }
+    } else {
+        i - 1u64
+    }
+    set_current(mut s, target)
+}
+
+/// Plays one song outside a list: the queue becomes that song, then its radio.
+pub fn play_with_radio(mut s: AppState, track: ytm.model.Track) {
+    play_queue_from(mut s, [track.clone()], 0u64)
+    if s.live { request_autoplay(mut s, 0u64) }
+}
+
+pub fn play_queue_from(mut s: AppState, move tracks: Vec<ytm.model.Track>, index: u64) {
+    if index >= tracks.len() { return }
+    report_play_stopped(mut s, false)
+    s.playback.queue = move tracks
+    s.recorded_play_id = ""
+    // A radio still on its way belongs to the old queue.
+    s.autoplay_seq += 1u64
+    s.autoplay_loading = false
+    s.autoplay_waiting = false
+    s.autoplay_for = ""
+    s.queue_feed = TrackFeed {}
+    reset_list(mut s, .Queue)
+    s.queue_start = index
+    s.play_retries = 0u32
+    s.playback.current = .Some(index)
+    s.playback.shuffle_original = .None
+    if s.playback.shuffle { shuffle_upcoming(mut s) }
+    s.playback.paused = false
+    s.playback.elapsed = 0.0
+    s.playback.duration = (s.playback.queue[index].duration ?? 180u32).to_f32()
+    s.playback.progress_frac = -1.0
+    if s.live { begin_stream(mut s) }
+}

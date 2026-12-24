@@ -1,0 +1,37 @@
+namespace ytm
+
+priv fn crossfade_target(s: AppState) -> u64 {
+    let at = s.crossfade_next_index
+    if at < s.playback.queue.len() && s.playback.queue[at].id == s.crossfade_next_id { return at }
+    for i in 0..s.playback.queue.len() { if s.playback.queue[i].id == s.crossfade_next_id { return i } }
+    at
+}
+
+priv fn maybe_crossfade(mut s: AppState) {
+    if !s.live || s.crossfading { return }
+    if s.playback.crossfade_seconds <= 0.0 || s.playback.duration <= 0.0 || s.playback.repeat is .One { return }
+    let i = match s.playback.index() {
+        .Some(v) => v
+        .None => return,
+    }
+    let rem = s.playback.duration - s.playback.elapsed
+    if rem <= 0.0 || rem > s.playback.crossfade_seconds { return }
+    let next = match next_index(s) {
+        .Some(v) => v
+        .None => return,
+    }
+    let id = s.playback.queue[next].id.clone()
+    if id == s.playback.queue[i].id || !stream_usable(s, id, 0u64) { return }
+    if stream_get(mut s, id.clone()) is .Some(stream) {
+        s.crossfading = true
+        s.crossfade_next_index = next
+        s.crossfade_next_id = id.clone()
+        let gen = s.play_gen
+        s.player_ops.push(PlayerOp.CrossfadeLoad {
+            stream: stream
+            id: id
+            gen: gen
+            seconds: s.playback.crossfade_seconds
+        })
+    }
+}

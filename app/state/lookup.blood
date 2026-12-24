@@ -1,0 +1,168 @@
+/// Finds songs and collections anywhere in the state by their id.
+namespace ytm
+
+fn find_track(s: AppState, id: str) -> Option<ytm.model.Track> {
+    for i in 0..s.playback.queue.len() {
+        if s.playback.queue[i].id == id { return .Some(s.playback.queue[i].clone()) }
+    }
+    for i in 0..s.collection_tracks.len() {
+        if s.collection_tracks[i].id == id { return .Some(s.collection_tracks[i].clone()) }
+    }
+    for t in s.liked_list { if t.id == id { return .Some(t.clone()) } }
+    for i in 0..s.browse_tracks.len() {
+        if s.browse_tracks[i].id == id { return .Some(s.browse_tracks[i].clone()) }
+    }
+    if s.results is .Some(res) {
+        for i in 0..res.songs.len() {
+            if res.songs[i].id == id { return .Some(res.songs[i].clone()) }
+        }
+        for i in 0..res.videos.len() {
+            if res.videos[i].id == id { return .Some(res.videos[i].clone()) }
+        }
+    }
+    for si in 0..s.shelves.len() {
+        for i in 0..s.shelves[si].items.len() {
+            if s.shelves[si].items[i] is .Song(t) {
+                if t.id == id { return .Some(t.clone()) }
+            }
+        }
+    }
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id == id { return .Some(s.downloads.tracks[i].track.clone()) }
+    }
+    if s.artist_page is .Some(page) {
+        for i in 0..page.tracks.len() {
+            if page.tracks[i].id == id { return .Some(page.tracks[i].clone()) }
+        }
+        for i in 0..page.videos.len() {
+            if page.videos[i].id == id { return .Some(page.videos[i].clone()) }
+        }
+    }
+    if s.library_data is .Some(data) {
+        for i in 0..data.songs.len() {
+            if data.songs[i].id == id { return .Some(data.songs[i].clone()) }
+        }
+        for i in 0..data.upload_tracks.len() {
+            if data.upload_tracks[i].id == id { return .Some(data.upload_tracks[i].clone()) }
+        }
+    }
+    for si in 0..s.explore_shelves.len() {
+        for i in 0..s.explore_shelves[si].items.len() {
+            if s.explore_shelves[si].items[i] is .Song(t) {
+                if t.id == id { return .Some(t.clone()) }
+            }
+        }
+    }
+    for si in 0..s.genre_shelves.len() {
+        for i in 0..s.genre_shelves[si].items.len() {
+            if s.genre_shelves[si].items[i] is .Song(t) {
+                if t.id == id { return .Some(t.clone()) }
+            }
+        }
+    }
+    if s.results is .Some(res) {
+        if res.top_result is .Some(.Song { track }) {
+            if track.id == id { return .Some(track.clone()) }
+        }
+    }
+    .None
+}
+
+fn find_in_collections(items: Vec<ytm.model.Collection>, id: str) -> Option<ytm.model.Collection> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+fn find_collection(s: AppState, id: str) -> Option<ytm.model.Collection> {
+    if s.collection is .Some(c) {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    match find_in_collections(s.saved, id) {
+        .Some(c) => return .Some(c)
+        .None => (),
+    }
+    if s.results is .Some(res) {
+        match find_in_collections(res.albums, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(res.playlists, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        if res.top_result is .Some(.Album { collection }) {
+            if collection.id == id { return .Some(collection.clone()) }
+        }
+        if res.top_result is .Some(.Playlist { collection }) {
+            if collection.id == id { return .Some(collection.clone()) }
+        }
+    }
+    for si in 0..s.shelves.len() {
+        for i in 0..s.shelves[si].items.len() {
+            if s.shelves[si].items[i] is .Coll(c) {
+                if c.id == id { return .Some(c.clone()) }
+            }
+        }
+    }
+    for si in 0..s.explore_shelves.len() {
+        for i in 0..s.explore_shelves[si].items.len() {
+            if s.explore_shelves[si].items[i] is .Coll(c) {
+                if c.id == id { return .Some(c.clone()) }
+            }
+        }
+    }
+    for si in 0..s.genre_shelves.len() {
+        for i in 0..s.genre_shelves[si].items.len() {
+            if s.genre_shelves[si].items[i] is .Coll(c) {
+                if c.id == id { return .Some(c.clone()) }
+            }
+        }
+    }
+    if s.artist_page is .Some(page) {
+        match find_in_collections(page.albums, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(page.singles, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(page.featured, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+    }
+    if s.library_data is .Some(data) {
+        match find_in_collections(data.playlists, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(data.albums, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(data.podcasts, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+        match find_in_collections(data.upload_albums, id) {
+            .Some(c) => return .Some(c)
+            .None => (),
+        }
+    }
+    for i in 0..s.downloads.collections.len() {
+        if s.downloads.collections[i].collection.id == id {
+            return .Some(s.downloads.collections[i].collection.clone())
+        }
+    }
+    .None
+}
+
+priv fn current_collection_id(s: AppState) -> str {
+    match s.collection {
+        .Some(c) => c.id.clone()
+        .None => ""
+    }
+}

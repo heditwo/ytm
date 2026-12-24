@@ -1,0 +1,103 @@
+namespace ytm
+
+pub fn download_track_now(mut s: AppState, move track: ytm.model.Track) {
+    if s.live {
+        s.status = "Downloading…"
+        s.jobs.push(Job.DownloadTrack { track: track })
+        return
+    }
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id == track.id { return }
+    }
+    for i in 0..s.downloads.active.len() {
+        if s.downloads.active[i].track.id == track.id { return }
+    }
+    s.downloads.active.push(ytm.model.ActiveDownload {
+        track: track
+        state: ytm.model.ActiveDownloadState.Queued
+    })
+}
+
+pub fn remove_download_now(mut s: AppState, id: str) {
+    if s.live {
+        s.jobs.push(Job.RemoveDownload { id: id.clone() })
+        return
+    }
+    let tracks: Vec<ytm.model.DownloadedTrack> = []
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id != id { tracks.push(s.downloads.tracks[i].clone()) }
+    }
+    s.downloads.tracks = move tracks
+    let active: Vec<ytm.model.ActiveDownload> = []
+    for i in 0..s.downloads.active.len() {
+        if s.downloads.active[i].track.id != id { active.push(s.downloads.active[i].clone()) }
+    }
+    s.downloads.active = move active
+}
+
+pub fn download_collection_now(mut s: AppState, move collection: ytm.model.Collection) {
+    if s.live {
+        s.status = "Downloading collection…"
+        let tracks: Vec<ytm.model.Track> = []
+        match s.collection.clone() {
+            .Some(c) => {
+                if c.id == collection.id { tracks = s.collection_tracks.clone() }
+            }
+            .None => (),
+        }
+        s.jobs.push(Job.DownloadCollection { collection: collection, tracks: tracks })
+        return
+    }
+    let id = collection.id.clone()
+    let tracks: Vec<ytm.model.Track> = []
+    match s.collection.clone() {
+        .Some(c) => {
+            if c.id == id { tracks = s.collection_tracks.clone() }
+        }
+        .None => (),
+    }
+    for i in 0..tracks.len() {
+        let track = tracks[i].clone()
+        let exists = false
+        for j in 0..s.downloads.active.len() {
+            if s.downloads.active[j].track.id == track.id { exists = true }
+        }
+        for j in 0..s.downloads.tracks.len() {
+            if s.downloads.tracks[j].track.id == track.id {
+                exists = true
+                if !s.downloads.tracks[j].collection_ids.contains(id) {
+                    s.downloads.tracks[j].collection_ids.push(id.clone())
+                }
+            }
+        }
+        if !exists {
+            let ids: Vec<str> = [id.clone()]
+            s.downloads.active.push(ytm.model.ActiveDownload {
+                track: track
+                collection_ids: ids
+                state: ytm.model.ActiveDownloadState.Queued
+            })
+        }
+    }
+}
+
+pub fn remove_collection_download_now(mut s: AppState, id: str) {
+    if s.live {
+        s.jobs.push(Job.RemoveCollectionDownload { id: id.clone() })
+        return
+    }
+    let cols: Vec<ytm.model.DownloadedCollection> = []
+    for i in 0..s.downloads.collections.len() {
+        if s.downloads.collections[i].collection.id != id { cols.push(s.downloads.collections[i].clone()) }
+    }
+    s.downloads.collections = move cols
+    let active: Vec<ytm.model.ActiveDownload> = []
+    for i in 0..s.downloads.active.len() {
+        let keep = true
+        for j in 0..s.downloads.active[i].collection_ids.len() {
+            if s.downloads.active[i].collection_ids[j] == id { keep = false }
+        }
+        if keep { active.push(s.downloads.active[i].clone()) }
+    }
+    s.downloads.active = move active
+}

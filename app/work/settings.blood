@@ -6,13 +6,9 @@ pub fn settings_path() -> str needs { std.sys.Env } {
 }
 
 pub const MAX_VOLUME: f64 = 100.0
-
 pub const MAX_CROSSFADE_SECONDS: f64 = 12.0
-
 pub const MIN_AUDIO_CACHE_LIMIT: u64 = 67108864u64
-
 pub const MAX_AUDIO_CACHE_LIMIT: u64 = 68719476736u64
-
 pub const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2147483648u64
 
 pub fn clamp_volume(percent: f64) -> f64 {
@@ -118,4 +114,59 @@ pub fn save_settings(path: str, settings: Settings) needs { std.sys.Fs } fails {
     let text = std.json.encode(normalize_settings(settings))
     let old = std.sys.Fs.read_text(path) catch { _ => "" }
     ytm.platform.write_private(path, with_unknown_members(text, old))?
+}
+
+pub fn apply_loaded_settings(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path()
+    let settings = load_settings(path)
+    let vol = settings.volume.to_f32()
+    s.playback.volume = if vol < 0.0 { 0.0 } else if vol > 100.0 { 100.0 } else { vol }
+    s.playback.muted = settings.muted
+    s.playback.shuffle = settings.shuffle
+    s.playback.repeat = if settings.repeat == "all" {
+        .All
+    } else if settings.repeat == "one" {
+        .One
+    } else {
+        .Off
+    }
+    let cross = settings.crossfade_seconds.to_f32()
+    s.playback.crossfade_seconds = if cross < 0.0 { 0.0 } else if cross > 12.0 { 12.0 } else { cross }
+    s.normalize_volume = settings.normalize_volume
+    s.audio_quality = ytm.player.audio_quality_from_name(settings.audio_quality)
+    s.report_history = settings.report_history
+    s.discord_presence = settings.discord_presence
+    s.auto_update = settings.auto_update
+    s.cache_limit_bytes = clamp_audio_cache_limit(settings.audio_cache_limit_bytes)
+    s.query = settings.last_query.clone()
+    s.settings_dirty = false
+}
+
+pub fn persist_settings(s: AppState) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = settings_path()
+    let settings = load_settings(path)
+    settings.volume = s.playback.volume.to_f64()
+    settings.muted = s.playback.muted
+    settings.shuffle = s.playback.shuffle
+    settings.audio_quality = ytm.player.audio_quality_name(s.audio_quality)
+    settings.repeat = if s.playback.repeat is .All {
+        "all"
+    } else if s.playback.repeat is .One {
+        "one"
+    } else {
+        "off"
+    }
+    settings.crossfade_seconds = s.playback.crossfade_seconds.to_f64()
+    settings.normalize_volume = s.normalize_volume
+    settings.report_history = s.report_history
+    settings.discord_presence = s.discord_presence
+    settings.auto_update = s.auto_update
+    settings.audio_cache_limit_bytes = s.cache_limit_bytes
+    settings.last_query = s.query.clone()
+    try {
+        save_settings(path, settings)?;
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
 }

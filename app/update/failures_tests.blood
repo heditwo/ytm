@@ -31,7 +31,7 @@ test "a wrong clock is named as the reason" {
 
 test "no worker sends a raw error to the screen" {
     provide { std.sys.SystemFs } {
-        for path in ["app/effects.blood", "app/state.blood", "app/library_edits.blood", "app/play_reports.blood"] {
+        for path in ["app/effects.blood", "app/work/library_edits.blood", "app/work/play_reports.blood", "app/run/player.blood"] {
             for line in std.sys.Fs.read_text(path)?.split("\n") {
                 assert !(line.contains("show(err)") && (line.contains("message:") || line.contains("status =") || line.contains("toast =")) && !line.contains("failed("))
             }

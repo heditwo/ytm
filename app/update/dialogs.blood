@@ -1,0 +1,43 @@
+/// The playlist dialogs.
+namespace ytm
+
+fn playlist_name_id() -> ui.Id {
+    ui.key("root").child("dialog-layer2").child("dialog-card").child("playlist-field").child("playlist-name")
+}
+
+pub fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, text: str, move dialog: PlaylistDialog) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "edit playlists") { return }
+    s.dialog_open = kind.clone()
+    s.dialog_text = text.clone()
+    s.dialog = move dialog
+    if kind != "delete" { cmds.focus(playlist_name_id()) }
+}
+
+pub fn confirm_playlist_dialog(mut s: AppState) {
+    let kind = s.dialog_open.clone()
+    let dialog = s.dialog.clone()
+    let title = s.dialog_text.trim()
+    if kind != "delete" {
+        if title.is_empty() {
+            s.toast = "Enter a playlist name"
+            return
+        }
+        if ytm.innertube.validate_playlist_title(title) is .None {
+            s.toast = "Name can’t contain < or >"
+            return
+        }
+    }
+    s.dialog_open = ""
+    if kind == "new" { push_edit(mut s, LibraryEdit.Create { title: title.clone(), track: dialog.track.clone() }) }
+    if kind == "rename" && title != dialog.title {
+        show_title(mut s, dialog.id, title)
+        push_edit(mut s, LibraryEdit.Rename { id: dialog.id.clone(), title: title.clone(), old: dialog.title.clone() })
+    }
+    if kind == "delete" {
+        let gone = find_collection(s, dialog.id) ?? ytm.model.Collection { id: dialog.id.clone(), kind: .Playlist, title: dialog.title.clone(), subtitle: "" }
+        let at = hide_saved(mut s, dialog.id)
+        leave_collection(mut s, dialog.id)
+        push_edit(mut s, LibraryEdit.Delete { collection: gone, at: at })
+    }
+}

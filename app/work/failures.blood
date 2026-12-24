@@ -1,0 +1,24 @@
+/// What a person reads when something could not load. The details go to the log.
+namespace ytm
+
+priv fn has_any(text: str, words: [str]) -> bool {
+    for w in words { if text.contains(w) { return true } }
+    false
+}
+
+/// A short sentence for a failure of `what` ("your home page"). `detail` is an error as code shows it.
+pub fn failure_text(what: str, detail: str) -> str {
+    if has_any(detail, ["NotYetValid", "CertError.Expired"]) { return "The secure connection failed. Check your computer’s date and time." }
+    if has_any(detail, ["Tls"]) { return "Your computer or network blocked the secure connection to YouTube." }
+    if has_any(detail, ["Dns", "Connect", "Timeout", "Transport", "BodyRead"]) { return "Can’t reach YouTube Music. Check your internet connection." }
+    if has_any(detail, ["status: 429"]) { return "YouTube gets too many requests. Try again in a minute." }
+    if has_any(detail, ["status: 401", "status: 403"]) { return "YouTube refused the request. If this stays, sign out and sign in again." }
+    if has_any(detail, ["status: 5"]) { return "YouTube has a problem right now. Try again in a minute." }
+    "Couldn’t load $what"
+}
+
+/// Logs a failure and returns the sentence to show.
+fn failed(what: str, detail: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    ytm.platform.log("failed: $what: $detail")
+    failure_text(what, detail)
+}

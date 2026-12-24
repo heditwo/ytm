@@ -1,0 +1,63 @@
+/// Plays reported to YouTube history, as the Rust client does: one ping when a song starts and one with
+/// the time listened when it ends, is skipped or is stopped.
+namespace ytm
+
+const TRACKING_KEPT: u64 = 200u64
+
+/// Screenshots and smoke runs play without sound; those are not plays.
+priv fn report_session(s: AppState) -> Option<ytm.auth.Session> {
+    if !s.live || s.headless || !s.report_history || !s.signed_in || !account_known(s) { return .None }
+    s.session.clone()
+}
+
+fn report_play_tick(mut s: AppState) {
+    if !s.report.started_id.is_empty() {
+        s.report.gen = s.player_loaded_gen
+        return
+    }
+    if s.player_loaded_gen == s.report.gen { return }
+    let .Some(i) = s.playback.index() else { return }
+    if s.player_loaded_id == s.playback.queue[i].id { report_play_started(mut s) }
+}
+
+fn report_play_started(mut s: AppState) {
+    let .Some(i) = s.playback.index() else { return }
+    let id = s.playback.queue[i].id.clone()
+    s.report.started_id = id.clone()
+    s.report.gen = s.player_loaded_gen
+    s.report.seq += 1u64
+    s.report.cpn = ""
+    let .Some(session) = report_session(s) else { return }
+    s.jobs.push(Job.ReportStarted { seq: s.report.seq, id: id, tracking: s.report.tracking.lookup(id), session: session })
+}
+
+fn play_report_opened(mut s: AppState, seq: u64, id: str, cpn: str, tracking: ytm.innertube.Tracking) {
+    if seq != s.report.seq { return }
+    if s.report.tracking.len() >= TRACKING_KEPT { s.report.tracking.clear() }
+    let _ = s.report.tracking.insert(id.clone(), tracking.clone())
+    if s.report.started_id != id { return }
+    s.report.cpn = cpn.clone()
+    s.report.opened_ms = s.now_ms
+}
+
+/// Runs before the position is reset. `ended` means the song played to its end.
+fn report_play_stopped(mut s: AppState, ended: bool) {
+    if s.report.started_id.is_empty() { return }
+    let id = s.report.started_id.clone()
+    let cpn = s.report.cpn.clone()
+    s.report.started_id = ""
+    s.report.cpn = ""
+    let .Some(session) = report_session(s) else { return }
+    let position = s.playback.elapsed.to_f64()
+    let duration = s.playback.duration.to_f64()
+    let seconds = if ended && duration > position { duration } else { position }
+    let real_time = if cpn.is_empty() { seconds } else { (s.now_ms - s.report.opened_ms).to_f64() / 1000.0 }
+    let play = StoppedPlay { id: id.clone(), seconds: seconds, real_time: real_time, cpn: cpn, tracking: s.report.tracking.lookup(id) }
+    s.jobs.push(Job.ReportStopped { play: play, session: session })
+}
+
+fn reset_play_reports(mut s: AppState) {
+    s.report.seq += 1u64
+    s.report.cpn = ""
+    s.report.tracking.clear()
+}

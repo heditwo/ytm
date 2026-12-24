@@ -1,0 +1,188 @@
+/// Likes, playlist edits, saved collections and subscriptions. A change shows at once, goes to YouTube
+/// in the background, and is taken back when YouTube refuses it.
+namespace ytm
+
+// YouTube needs a moment before its lists show a change.
+const LIKED_REFRESH_MS: u64 = 4_000u64
+
+const SAVED_REFRESH_MS: u64 = 2_000u64
+const RELOAD_MS: u64 = 900u64
+const TOAST_MS: u64 = 4_000u64
+
+fn refuse_signed_out(mut s: AppState, what: str) -> bool {
+    if s.signed_in { return false }
+    s.toast = "Sign in to $what"
+    true
+}
+
+fn send_next_edit(mut s: AppState) {
+    if s.edit.running || s.edit.queue.is_empty() { return }
+    let .Some(session) = s.session.clone() else { return }
+    // Sent once the account is known; a change must not go to another account.
+    if session.auth_user is .None { return }
+    s.edit.running = true
+    s.jobs.push(Job.Edit { edit: s.edit.queue[0].clone(), epoch: s.edit.epoch, session: session })
+}
+
+fn push_edit(mut s: AppState, move edit: LibraryEdit) {
+    if !s.live { return }
+    // Lists that are still on their way were read before this change.
+    s.library_seq += 1u64
+    if s.edit.reloading {
+        s.collection_seq += 1u64
+        s.edit.reloading = false
+        s.edit.reload_due_ms = s.now_ms + RELOAD_MS
+    }
+    s.edit.queue.push(move edit)
+    if !account_known(s) { s.toast = "Saved here. YouTube gets it once it confirms your account." }
+    send_next_edit(mut s)
+}
+
+priv fn take_edit(mut s: AppState) -> Option<LibraryEdit> {
+    s.edit.running = false
+    if s.edit.queue.is_empty() { return .None }
+    try { .Some(s.edit.queue.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+}
+
+fn edit_done(mut s: AppState, epoch: u64, created: str, error: Option<str>) {
+    if epoch != s.edit.epoch { return }
+    let .Some(edit) = take_edit(mut s) else { return }
+    match edit {
+        .Rate { .. } => s.edit.liked_due_ms = s.now_ms + LIKED_REFRESH_MS,
+        .Subscribe { .. } => (),
+        _ => s.edit.saved_due_ms = s.now_ms + SAVED_REFRESH_MS,
+    }
+    match error {
+        .Some(detail) => edit_failed(mut s, edit, detail),
+        .None => edit_succeeded(mut s, edit, created),
+    }
+    send_next_edit(mut s)
+}
+
+priv fn edit_succeeded(mut s: AppState, edit: LibraryEdit, created: str) {
+    match edit {
+        .Rate { track, rating, .. } => {
+            s.jobs.push(Job.SetLiked { track: .Some(track.clone()), id: track.id.clone(), liked: rating is .Like })
+            s.toast = match rating {
+                .Like => "Liked"
+                .Dislike => "Disliked “${track.title}”"
+                .Unrated => "Like removed"
+            }
+        }
+        .Create { title, track } => {
+            let c = ytm.model.Collection { id: created.clone(), kind: .Playlist, title: title.clone(), subtitle: "" }
+            show_saved(mut s, c, first_saved(s))
+            s.toast = "Created “$title”"
+            if track is .None { start_collection(mut s, c) }
+        }
+        .Rename { title, .. } => {
+            s.toast = "Renamed to “$title”"
+        }
+        .Delete { collection, .. } => {
+            s.toast = "Deleted “${collection.title}”"
+        }
+        .Add { id, title, .. } => {
+            s.toast = "Added to “$title”"
+            // The new row has no item id yet; without one it cannot be removed.
+            s.edit.reload_id = id.clone()
+            s.edit.reload_due_ms = s.now_ms + RELOAD_MS
+        }
+        .Remove { title, .. } => {
+            s.toast = "Removed from “$title”"
+        }
+        .Move { .. } => (),
+        .Save { save, .. } => {
+            s.toast = if save { "Saved to library" } else { "Removed from library" }
+        }
+        .Subscribe { name, on, .. } => s.toast = if on { "Subscribed to $name" } else { "Unsubscribed from $name" },
+    }
+}
+
+priv fn edit_failed(mut s: AppState, edit: LibraryEdit, detail: str) {
+    let what = match edit {
+        .Rate { track, undo, .. } => {
+            undo_rating(mut s, track, undo)
+            "Couldn’t update liked songs"
+        }
+        .Create { .. } => "Couldn’t create playlist"
+        .Rename { id, old, .. } => {
+            show_title(mut s, id, old)
+            "Couldn’t rename playlist"
+        }
+        .Delete { collection, at } => {
+            if at is .Some(i) { show_saved(mut s, collection, i) }
+            "Couldn’t delete playlist"
+        }
+        .Add { id, track, .. } => {
+            if is_open(s, id) { drop_unnamed_row(mut s, track.id) }
+            "Couldn’t add to playlist"
+        }
+        .Remove { id, track, set_id, at, .. } => {
+            if is_open(s, id) && s.collection_loaded {
+                let to = if at < s.collection_tracks.len() { at } else { s.collection_tracks.len() }
+                insert_track(mut s.collection_tracks, to, track)
+                s.collection_controls.set_ids.insert(to, set_id.clone()) catch { std.NotFound { .. } => () }
+            }
+            "Couldn’t remove from playlist"
+        }
+        .Move { id, set_id, from, .. } => {
+            if is_open(s, id) {
+                for i in 0..s.collection_controls.set_ids.len() {
+                    if s.collection_controls.set_ids[i] == set_id {
+                        move_row(mut s, i, from)
+                        break
+                    }
+                }
+            }
+            "Couldn’t move track"
+        }
+        .Save { collection, save, at, .. } => {
+            if is_open(s, collection.id) { s.collection_controls.saved = !save }
+            if save { let _ = hide_saved(mut s, collection.id) } else if at is .Some(i) { show_saved(mut s, collection, i) }
+            "Couldn’t update your library"
+        }
+        .Subscribe { page_id, on, .. } => {
+            show_subscribed(mut s, page_id, !on)
+            if on { "Couldn’t subscribe" } else { "Couldn’t unsubscribe" }
+        }
+    }
+    s.toast = "$what: $detail"
+}
+
+/// Edits of the last session must not reach, or change, the next one.
+fn reset_edits(mut s: AppState) {
+    s.edit = EditState { epoch: s.edit.epoch + 1u64 }
+    s.dialog_open = ""
+}
+
+priv fn is_due(at: u64, now: u64) -> bool { at != 0u64 && now >= at }
+
+/// Refreshes the lists that YouTube updates late, and clears old toasts.
+fn tick_edits(mut s: AppState) {
+    if s.toast != s.edit.toast_shown {
+        s.edit.toast_shown = s.toast.clone()
+        s.edit.toast_due_ms = s.now_ms + TOAST_MS
+    } else if !s.toast.is_empty() && s.now_ms >= s.edit.toast_due_ms {
+        s.toast = ""
+        s.edit.toast_shown = ""
+    }
+    if !s.live || !s.signed_in || !s.edit.queue.is_empty() { return }
+    if is_due(s.edit.liked_due_ms, s.now_ms) && s.session.clone() is .Some(session) {
+        s.edit.liked_due_ms = 0u64
+        s.liked_seq += 1u64
+        s.jobs.push(Job.LikedFirst { seq: s.liked_seq, session: session })
+    }
+    if is_due(s.edit.saved_due_ms, s.now_ms) {
+        s.edit.saved_due_ms = 0u64
+        request_library(mut s)
+    }
+    if is_due(s.edit.reload_due_ms, s.now_ms) {
+        s.edit.reload_due_ms = 0u64
+        if is_open(s, s.edit.reload_id) && s.collection_loaded {
+            s.collection_seq += 1u64
+            s.edit.reloading = true
+            let id = s.edit.reload_id.clone()
+            s.jobs.push(Job.Collection { seq: s.collection_seq, id: id, session: s.session.clone() })
+        }
+    }
+}

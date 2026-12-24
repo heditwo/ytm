@@ -1,0 +1,63 @@
+namespace ytm
+
+fn request_session_or_home(mut s: AppState) {
+    if !s.live { return }
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.search_seq += 1
+    s.search_loaded = false
+    if !s.query.trim().is_empty() {
+        s.jobs.push(Job.Search { seq: s.search_seq, query: s.query.clone(), session: sess })
+    }
+}
+
+priv fn clear_search_state(mut s: AppState) {
+    s.query = ""
+    s.results = .None
+    s.search_seq += 1
+    s.search_loaded = false
+    s.search_waiting = false
+    s.pending_query = ""
+}
+
+pub fn request_suggestions(mut s: AppState) {
+    if !s.live || !s.query_focused || s.query.trim().is_empty() { return }
+    s.jobs.push(Job.Suggestions { seq: s.search_seq, query: s.query.trim().clone() })
+}
+
+/// The main search lists a few albums, artists and playlists; the filtered searches list the rest.
+fn fill_search(mut s: AppState) {
+    let filters: [SearchFilter; 3] = [SearchFilter.Albums, SearchFilter.Artists, SearchFilter.Playlists]
+    for f in filters { request_filter(mut s, f) }
+    let current = s.filter
+    if current is .Videos { request_filter(mut s, current) }
+}
+
+fn request_filter(mut s: AppState, filter: SearchFilter) {
+    if !s.live || s.query.trim().is_empty() || filter is .Top || filter is .Songs { return }
+    for f in s.search_filled { if f == filter { return } }
+    s.search_filled.push(filter)
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.SearchFilter { seq: s.search_seq, query: s.query.trim().clone(), filter: filter, session: sess })
+}
+
+fn search_filled(mut s: AppState, filter: SearchFilter, found: ytm.model.SearchResults) {
+    let .Some(shown) = s.results.clone() else { return }
+    match filter {
+        .Albums => {
+            for c in found.albums { if find_in_collections(shown.albums, c.id) is .None { shown.albums.push(c.clone()) } }
+        }
+        .Playlists => {
+            for c in found.playlists { if find_in_collections(shown.playlists, c.id) is .None { shown.playlists.push(c.clone()) } }
+        }
+        .Artists => {
+            for a in found.artists {
+                let known = false
+                for x in shown.artists { if x.id == a.id { known = true } }
+                if !known { shown.artists.push(a.clone()) }
+            }
+        }
+        .Videos => if !found.videos.is_empty() { shown.videos = found.videos.clone() },
+        .Songs | .Top => (),
+    }
+    s.results = .Some(move shown)
+}

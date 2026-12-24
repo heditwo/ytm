@@ -1,0 +1,52 @@
+/// The parts of the app that load by themselves, and which of them could not.
+namespace ytm
+
+/// The part of the app that could not load.
+@derive(Copy, Eq)
+pub enum Part { Home, Saved, Library, Liked, Recent, Explore, Genre, Artist, Collection, Search }
+
+pub fn Part.key(part: Part) -> str {
+    match part {
+        .Home => "home"
+        .Saved => "saved"
+        .Library => "library"
+        .Liked => "liked"
+        .Recent => "recent"
+        .Explore => "explore"
+        .Genre => "genre"
+        .Artist => "artist"
+        .Collection => "collection"
+        .Search => "search"
+    }
+}
+
+pub fn shown_part(s: AppState) -> Option<Part> {
+    if has_query(s) { return .Some(.Search) }
+    match s.page {
+        .Home => .Some(.Home)
+        .Library => .Some(.Library)
+        .Liked => .Some(.Liked)
+        .Recent => .Some(.Recent)
+        .Explore => .Some(.Explore)
+        .Genre => .Some(.Genre)
+        .Artist => .Some(.Artist)
+        .Collection => .Some(.Collection)
+        .Downloads | .Settings => .None
+    }
+}
+
+priv fn has_content(s: AppState, part: Part) -> bool {
+    match part {
+        .Home => !s.shelves.is_empty()
+        .Saved => !s.saved.is_empty()
+        .Library => s.library_data is .Some(_)
+        .Liked | .Recent => !s.browse_tracks.is_empty()
+        .Explore => !s.explore_shelves.is_empty()
+        .Genre => !s.genre_shelves.is_empty()
+        .Artist => s.artist_page is .Some(_)
+        .Collection => s.collection_loaded
+        .Search => s.results is .Some(_)
+    }
+}
+
+pub fn load_error(s: AppState, part: Part) -> Option<str> { s.load_errors.lookup(part.key()) }

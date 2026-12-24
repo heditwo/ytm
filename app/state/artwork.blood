@@ -1,0 +1,23 @@
+namespace ytm
+
+pub struct ArtUpload {
+    pub url: str
+    pub w: u32
+    pub h: u32
+    pub rgba: Vec<u8>
+}
+
+/// Everything that decides the wanted covers. Comparing it is cheap enough for every message.
+@derive(Eq, Copy)
+pub struct ArtView {
+    page: Page = .Home
+    filter: SearchFilter = .Top
+    searching: bool = false
+    section: LibrarySection = .Playlists
+    sort: LibrarySort = .Recent
+    library_step: u64 = 0u64
+    found: u64 = 0u64
+    seqs: [u64; 8] = [0u64; 8]
+    lens: [u64; 10] = [0u64; 10]
+    starts: [u64; 4] = [0u64; 4]
+}

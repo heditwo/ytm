@@ -1,0 +1,69 @@
+/// Signing in and out, and what a change of session clears.
+namespace ytm
+
+priv fn invalidate_session_state(mut s: AppState, stop_player: bool) {
+    s.streams.clear()
+    s.stream_lru.clear()
+    s.saved.clear()
+    s.library_data = .None
+    s.library_data_loaded = false
+    s.library_local = false
+    s.results = .None
+    s.search_loaded = false
+    s.search_waiting = false
+    s.pending_query = ""
+    s.collection = .None
+    s.collection_artists = ""
+    s.collection_meta = ""
+    s.collection_tracks.clear()
+    s.collection_feed = TrackFeed {}
+    s.collection_controls = CollectionControls {}
+    s.collection_loaded = false
+    s.collection_failed = false
+    s.artist_page = .None
+    s.artist_loaded = false
+    s.artist_failed = false
+    s.artist_subscribed = false
+    s.explore_shelves.clear()
+    s.explore_genres.clear()
+    s.explore_loaded = false
+    s.history.clear()
+    s.home_loaded = false
+    s.liked_tracks.clear()
+    s.disliked_tracks.clear()
+    s.browse_tracks.clear()
+    s.recent_list.clear()
+    s.liked_list.clear()
+    s.queue_feed = TrackFeed {}
+    s.feeds_loading.clear()
+    reset_edits(mut s)
+    reset_play_reports(mut s)
+    s.account = AccountLookup { seq: s.account.seq + 1u64 }
+    s.load_errors.clear()
+    s.saved_loaded = false
+    s.home_seq += 1u64
+    s.search_seq += 1u64
+    s.collection_seq += 1u64
+    s.library_seq += 1u64
+    s.library_data_seq += 1u64
+    s.artist_seq += 1u64
+    s.explore_seq += 1u64
+    s.recent_seq += 1u64
+    s.liked_seq += 1u64
+    s.recent_loaded = false
+    s.liked_loaded = false
+    s.play_gen += 1u64
+    s.play_retries = 0u32
+    s.crossfading = false
+    s.prefetching.clear()
+    s.hover_prefetching.clear()
+    s.prefetch_floor = s.prefetch_gen
+    if s.page is .Collection || s.page is .Liked || s.page is .Library { s.page = .Home }
+    s.jobs.push(Job.ClearUrlCache)
+    if stop_player {
+        s.stopped = true
+        s.player_loaded_id = ""
+        s.playback.paused = true
+        s.player_ops.push(PlayerOp.Stop)
+    }
+}
