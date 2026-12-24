@@ -76,7 +76,7 @@ test "a folder that cannot be written does not lose the account, and the log say
         let t = std.r#test.TempDir.with_prefix("ytm-account3")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = std.r#test.TempDir.path(t).clone()
-        std.sys.Fs.write("$root/ytm-blood", std.bytes.of_str("a file, not a folder"))?
+        std.sys.Fs.write("$root/ytm", std.bytes.of_str("a file, not a folder"))?
         std.sys.Env.Test.set("XDG_DATA_HOME", root)
         std.sys.Env.Test.set(LOG_VAR, "$root/log")
         assert find_account(session_of("a")) is .Some(a) && a.auth_user == "2"
@@ -104,7 +104,7 @@ test "dead cookies and no network give no account and different reasons in the l
     }
 }
 
-test "the account that the Rust app found counts only for the same cookies" {
+test "the account that a Rust version found counts only for the same cookies" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test } {
         let t = std.r#test.TempDir.with_prefix("ytm-account5")?
         defer std.r#test.TempDir.close_quiet(move t)

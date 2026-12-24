@@ -1,4 +1,4 @@
-/// Sign-in in a Chromium-family browser with a private profile under ytm-blood. The user signs in in a
+/// Sign-in in a Chromium-family browser with a private profile under ytm. The user signs in in a
 /// plain window (browser_window.blood); after it closes, a headless browser on the same profile gives
 /// the cookies over the DevTools protocol, and the profile is removed.
 namespace ytm.auth
@@ -461,7 +461,7 @@ pub fn persist_session_from_cookies(cookies: Vec<Cookie>) -> Session needs { std
         if is_youtube_domain(c.domain) { youtube.push(c.clone()) }
     }
     let text = to_netscape(youtube)
-    write_private(cookies_write_path(), text)?
+    save_new_cookies(text)?
     parse_cookies_txt(text) catch {
         Error.Missing => fail SignInError { message: "YouTube did not set cookies" },
         Error.Malformed => fail SignInError { message: "YouTube cookies were not usable" },

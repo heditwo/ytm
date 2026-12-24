@@ -158,7 +158,7 @@ priv fn get_prop(
     prop: str,
     mut cmds: Vec<Command>,
 ) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    drive_busctl(dir, address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", iface.clone(), prop.clone()], mut cmds)
+    drive_busctl(dir, address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", iface.clone(), prop.clone()], mut cmds)
 }
 
 priv fn set_prop(
@@ -170,7 +170,7 @@ priv fn set_prop(
     value: str,
     mut cmds: Vec<Command>,
 ) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    drive_busctl(dir, address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set", "ssv", iface.clone(), prop.clone(), sig.clone(), "--", value.clone()], mut cmds)
+    drive_busctl(dir, address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set", "ssv", iface.clone(), prop.clone(), sig.clone(), "--", value.clone()], mut cmds)
 }
 
 priv struct Monitor {
@@ -297,32 +297,32 @@ test "private bus exposes properties, metadata and live position" {
             let cmds: Vec<Command> = []
             MediaControls.set_metadata(sample_track())
             MediaControls.set_playback(true, 12.5)
-            let identity = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"], mut cmds)
-            let entry = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "DesktopEntry"], mut cmds)
-            let can_quit = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanQuit"], mut cmds)
-            let schemes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedUriSchemes"], mut cmds)
-            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
-            let status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
-            let pos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let identity = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"], mut cmds)
+            let entry = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "DesktopEntry"], mut cmds)
+            let can_quit = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanQuit"], mut cmds)
+            let schemes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedUriSchemes"], mut cmds)
+            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
+            let status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
+            let pos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
             std.sys.Clock.sleep(std.time.millis(60))
-            let pos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
-            let can_control = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanControl"], mut cmds)
-            let can_raise = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanRaise"], mut cmds)
-            let mimes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedMimeTypes"], mut cmds)
-            let rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Rate"], mut cmds)
-            let min_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MinimumRate"], mut cmds)
-            let max_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MaximumRate"], mut cmds)
-            let shuffle = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Shuffle"], mut cmds)
-            let loop_status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "LoopStatus"], mut cmds)
-            let volume = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Volume"], mut cmds)
-            let can_next = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoNext"], mut cmds)
-            let can_prev = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoPrevious"], mut cmds)
-            let can_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanSeek"], mut cmds)
+            let pos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let can_control = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanControl"], mut cmds)
+            let can_raise = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanRaise"], mut cmds)
+            let mimes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedMimeTypes"], mut cmds)
+            let rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Rate"], mut cmds)
+            let min_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MinimumRate"], mut cmds)
+            let max_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MaximumRate"], mut cmds)
+            let shuffle = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Shuffle"], mut cmds)
+            let loop_status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "LoopStatus"], mut cmds)
+            let volume = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Volume"], mut cmds)
+            let can_next = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoNext"], mut cmds)
+            let can_prev = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoPrevious"], mut cmds)
+            let can_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanSeek"], mut cmds)
             MediaControls.set_playback(false, 20.0)
-            let paused = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
-            let ppos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let paused = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
+            let ppos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
             std.sys.Clock.sleep(std.time.millis(40))
-            let ppos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let ppos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
             MediaControls.close()
             let fd_closed = MediaControls.fd()
             stop_test_bus(bus)
@@ -386,17 +386,17 @@ test "player methods queue commands and seek updates position" {
             MediaControls.set_metadata(track)
             MediaControls.set_playback(true, 10.0)
             let cmds: Vec<Command> = []
-            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seek", "x", "2500000"], mut cmds)
-            let pos_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
-            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition", "ox", "/io/github/heditwo/ytm/track/tabc_2ddef_5fghi", "5000000"], mut cmds)
-            let pos_set = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
-            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
-            let play = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Play"], mut cmds)
-            let pause = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause"], mut cmds)
-            let toggle = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"], mut cmds)
-            let stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Stop"], mut cmds)
-            let next = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Next"], mut cmds)
-            let prev = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Previous"], mut cmds)
+            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seek", "x", "2500000"], mut cmds)
+            let pos_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition", "ox", "/io/github/heditwo/ytm/track/tabc_2ddef_5fghi", "5000000"], mut cmds)
+            let pos_set = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
+            let play = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Play"], mut cmds)
+            let pause = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause"], mut cmds)
+            let toggle = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"], mut cmds)
+            let stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Stop"], mut cmds)
+            let next = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Next"], mut cmds)
+            let prev = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Previous"], mut cmds)
             let idle = MediaControls.poll()
             MediaControls.close()
             stop_test_bus(bus)
@@ -637,7 +637,7 @@ test "metadata art url supports local cached path and https" {
                 artists: "A, B",
                 album: .None,
                 duration: .None,
-                cover: .Some("/home/u/.cache/ytm-blood/art/ab cd#1.jpg"),
+                cover: .Some("/home/u/.cache/ytm/art/ab cd#1.jpg"),
             }
             MediaControls.set_metadata(local_track)
             let meta = get_prop(dir, bus.address, player, "Metadata", mut cmds)
@@ -669,7 +669,7 @@ test "metadata art url supports local cached path and https" {
             cleanup_dir(dir)
 
             assert opened
-            assert meta.ok && meta.stdout.contains("file:///home/u/.cache/ytm-blood/art/ab%20cd%231.jpg")
+            assert meta.ok && meta.stdout.contains("file:///home/u/.cache/ytm/art/ab%20cd%231.jpg")
             assert !meta.stdout.contains("mpris:length") && !meta.stdout.contains("xesam:album")
             assert meta.stdout.contains("xesam:url") && meta.stdout.contains("music.youtube.com/watch?v=loc1")
             assert meta2.ok && meta2.stdout.contains("file:///tmp/cover.png")
@@ -693,12 +693,12 @@ test "root raise quit and open uri queue commands" {
             let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
             let opened = MediaControls.open(.Some(bus.address.clone()))
             let cmds: Vec<Command> = []
-            let raise = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise"], mut cmds)
-            let quit = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit"], mut cmds)
-            let open_ok = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM"], mut cmds)
-            let open_bad = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://example.com/watch?v=abc"], mut cmds)
-            let open_pl = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/playlist?list=abc"], mut cmds)
-            let open_junk = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "not-a-uri"], mut cmds)
+            let raise = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise"], mut cmds)
+            let quit = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit"], mut cmds)
+            let open_ok = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM"], mut cmds)
+            let open_bad = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://example.com/watch?v=abc"], mut cmds)
+            let open_pl = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/playlist?list=abc"], mut cmds)
+            let open_junk = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "not-a-uri"], mut cmds)
             let idle = MediaControls.poll()
             MediaControls.close()
             stop_test_bus(bus)
@@ -726,14 +726,14 @@ test "close releases the bus name" {
             let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
             let opened = MediaControls.open(.Some(bus.address.clone()))
             let cmds: Vec<Command> = []
-            let before = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            let before = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
             assert MediaControls.is_connected()
             MediaControls.close()
             assert !MediaControls.is_connected()
             let fd_closed = MediaControls.fd()
-            let after = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            let after = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
             let reopened = MediaControls.open(.Some(bus.address.clone()))
-            let again = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            let again = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
             MediaControls.close()
             stop_test_bus(bus)
             cleanup_dir(dir)
@@ -760,15 +760,15 @@ test "seek and set position emit Seeked and queue commands" {
             let mon = start_monitor(dir, bus.address)
             let player = "org.mpris.MediaPlayer2.Player"
             let cmds: Vec<Command> = []
-            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "2500000"], mut cmds)
-            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "5000000"], mut cmds)
-            let setpos_wrong = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/twrong", "9000000"], mut cmds)
-            let seek_zero = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "0"], mut cmds)
-            let seek_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-99999999"], mut cmds)
-            let setpos_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "--", "-1"], mut cmds)
+            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "2500000"], mut cmds)
+            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "5000000"], mut cmds)
+            let setpos_wrong = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/twrong", "9000000"], mut cmds)
+            let seek_zero = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "0"], mut cmds)
+            let seek_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-99999999"], mut cmds)
+            let setpos_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "--", "-1"], mut cmds)
             MediaControls.set_stopped()
             let stopped = get_prop(dir, bus.address, player, "PlaybackStatus", mut cmds)
-            let after_stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player, "Seek", "x", "1000000"], mut cmds)
+            let after_stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player, "Seek", "x", "1000000"], mut cmds)
             std.sys.Clock.sleep(std.time.millis(80))
             stop_monitor(mon)
             let signals = monitor_text(mon)
@@ -931,7 +931,7 @@ test "reconnects after the bus restarts and restores state" {
             let next = get_prop(dir, addr, player, "CanGoNext", mut cmds)
             let prev = get_prop(dir, addr, player, "CanGoPrevious", mut cmds)
             let meta = get_prop(dir, addr, player, "Metadata", mut cmds)
-            let pp = drive_busctl(dir, addr, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player, "PlayPause"], mut cmds)
+            let pp = drive_busctl(dir, addr, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player, "PlayPause"], mut cmds)
             let idle = MediaControls.poll()
             MediaControls.close()
             stop_test_bus(bus2)
@@ -1021,7 +1021,7 @@ test "introspection exposes the MPRIS interfaces" {
             let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
             let opened = MediaControls.open(.Some(bus.address.clone()))
             let cmds: Vec<Command> = []
-            let res = drive_busctl(dir, bus.address, ["introspect", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2"], mut cmds)
+            let res = drive_busctl(dir, bus.address, ["introspect", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2"], mut cmds)
             let idle = MediaControls.poll()
             MediaControls.close()
             stop_test_bus(bus)
@@ -1051,11 +1051,11 @@ test "seek and set position clamp extreme offsets and positions" {
             let player = "org.mpris.MediaPlayer2.Player"
             let path = "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ"
             let cmds: Vec<Command> = []
-            let seek_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
+            let seek_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
             let pos_max = get_prop(dir, bus.address, player, "Position", mut cmds)
-            let seek_min = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-9223372036854775808"], mut cmds)
+            let seek_min = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-9223372036854775808"], mut cmds)
             let pos_min = get_prop(dir, bus.address, player, "Position", mut cmds)
-            let set_huge = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", path, "9223372036854775807"], mut cmds)
+            let set_huge = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", path, "9223372036854775807"], mut cmds)
             let pos_after_huge = get_prop(dir, bus.address, player, "Position", mut cmds)
             let big = ytm.model.Track {
                 id: "big",
@@ -1069,9 +1069,9 @@ test "seek and set position clamp extreme offsets and positions" {
             MediaControls.set_playback(false, 2000000000.0)
             let pos_cap = get_prop(dir, bus.address, player, "Position", mut cmds)
             let big_path = "/io/github/heditwo/ytm/track/tbig"
-            let set_over = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "1000000000000001"], mut cmds)
-            let set_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "9223372036854775807"], mut cmds)
-            let seek_uncapped = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
+            let set_over = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "1000000000000001"], mut cmds)
+            let set_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "9223372036854775807"], mut cmds)
+            let seek_uncapped = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
             let pos_final = get_prop(dir, bus.address, player, "Position", mut cmds)
             let idle = MediaControls.poll()
             MediaControls.close()

@@ -249,105 +249,13 @@ test "malformed artist links read as empty" {
     }
 }
 
-priv fn write_rust_source(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_writer(path, "")?
-    defer bsqlite.Database.close(move db)
-    let _ = db.exec("""
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE tracks (
-            id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL,
-            artist_links TEXT, album TEXT, album_id TEXT, duration INTEGER, cover TEXT
-        );
-        CREATE TABLE plays (track_id TEXT NOT NULL REFERENCES tracks(id), played_at INTEGER NOT NULL);
-        CREATE INDEX plays_by_track ON plays(track_id, played_at);
-        CREATE TABLE liked (position INTEGER PRIMARY KEY, track_id TEXT NOT NULL REFERENCES tracks(id));
-        CREATE TABLE reported_plays (track_id TEXT NOT NULL, reported_at INTEGER NOT NULL);
-        CREATE INDEX reported_plays_by_track ON reported_plays(track_id, reported_at);
-        INSERT INTO tracks VALUES ('a', 'Alpha', 'One', '[[\"UC1\",\"One\"]]', 'Alb', 'MPREb_1', 180, 'a.jpg');
-        INSERT INTO tracks VALUES ('b', 'Beta', 'Two', '[[null,\"Two\"],[\"UC2\",\"Feat\"]]', NULL, NULL, NULL, NULL);
-        INSERT INTO plays VALUES ('a', 100);
-        INSERT INTO plays VALUES ('a', 300);
-        INSERT INTO plays VALUES ('b', 200);
-        INSERT INTO liked VALUES (0, 'b');
-        INSERT INTO liked VALUES (1, 'a');
-        INSERT INTO reported_plays VALUES ('a', 350);
-    """)?
-}
-
-test "imports the Rust database idempotently" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-import")?
-        defer { std.r#test.TempDir.close_quiet(move td) }
-        let source = td.join("rust/library.db")?
-        std.sys.Fs.make_dir_all(td.join("rust")?)?
-        write_rust_source(source)?
-        let lib = Library.open_in(td.join("blood")?)?
-        defer Library.close(move lib)
-        let stats = lib.import_rust(source)?
-        assert stats.tracks == 2
-        assert stats.plays == 3
-        assert stats.liked == 2
-        assert stats.reported == 1
-        let recent = lib.recently_played(10)?
-        assert ids_of(recent) == ["a", "b"]
-        assert recent[0].title == "Alpha"
-        assert recent[0].album == Option.Some("Alb")
-        assert recent[0].album_id == Option.Some("MPREb_1")
-        assert recent[0].duration == Option.Some(180)
-        assert recent[0].artist_links[0].id == Option.Some("UC1")
-        assert recent[1].artist_links.len() == 2
-        assert recent[1].artist_links[0].id == Option.None
-        assert recent[1].artist_links[1].name == "Feat"
-        assert ids_of(lib.liked_tracks()?) == ["b", "a"]
-        let reports = lib.reported_since(0)?
-        assert reports.lookup("a") == Option.Some(350)
-        let pending = lib.unreported_plays(10)?
-        assert pending.len() == 1
-        assert pending[0].track.id == "b"
-        assert pending[0].played_at == 200
-        let again = lib.import_rust(source)?
-        assert again.tracks == 2
-        assert again.plays == 0
-        assert again.liked == 0
-        assert again.reported == 0
-        assert lib.recently_played(10)?.len() == 2
-    }
-}
-
-test "imports old schema source without artist links" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-import-old")?
-        defer { std.r#test.TempDir.close_quiet(move td) }
-        let source = td.join("old.db")?
-        let db = bsqlite.Database.open_writer(source, "")?
-        defer bsqlite.Database.close(move db)
-        let _ = db.exec("""
-            CREATE TABLE tracks (id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL,
-                album TEXT, duration INTEGER, cover TEXT);
-            CREATE TABLE plays (track_id TEXT NOT NULL, played_at INTEGER NOT NULL);
-            CREATE TABLE liked (position INTEGER PRIMARY KEY, track_id TEXT NOT NULL);
-            CREATE TABLE reported_plays (track_id TEXT NOT NULL, reported_at INTEGER NOT NULL);
-            INSERT INTO tracks VALUES ('x', 'X', 'A', 'Old', 99, NULL);
-            INSERT INTO plays VALUES ('x', 55);
-            INSERT INTO liked VALUES (0, 'x');
-        """)?
-        let lib = Library.open_in(td.join("blood")?)?
-        defer Library.close(move lib)
-        let stats = lib.import_rust(source)?
-        assert stats.tracks == 1 && stats.plays == 1 && stats.liked == 1
-        let recent = lib.recently_played(5)?
-        assert recent.len() == 1 && recent[0].title == "X"
-        assert recent[0].artist_links.len() == 0
-    }
-}
-
 test "default path uses xdg and home" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/u")
         std.sys.Env.Test.unset("XDG_DATA_HOME")
-        assert library_path() == "/home/u/.local/share/ytm-blood/library.db"
+        assert library_path() == "/home/u/.local/share/ytm/library.db"
         std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
-        assert library_path() == "/xdg/ytm-blood/library.db"
+        assert library_path() == "/xdg/ytm/library.db"
     }
 }
 

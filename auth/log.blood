@@ -75,7 +75,7 @@ pub fn start_log(version: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, s
         std.sys.IoError { .. } => false,
     }
     let os = match std.os.target() { .Windows => "Windows", .Linux => "Linux", _ => "other" }
-    let head = "--- ytm (Blood) $version started ${stamp()}, $os, process ${std.sys.Process.pid()} ---\n"
+    let head = "--- ytm $version started ${stamp()}, $os, process ${std.sys.Process.pid()} ---\n"
     if ready && append_line(path, head) { .Some(path) } else { .None }
 }
 

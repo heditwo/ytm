@@ -46,7 +46,7 @@ fn dl_write_prefix(path: str, n: u64, seed: u8) -> bool needs { std.sys.Fs } {
     ok
 }
 
-test "downloads track writes audio, manifest, progress snapshot and offline lookup" {
+test "downloads track writes audio, record, progress snapshot and offline lookup" {
     let url_file = "/tmp/opencode/offline-dl-url-basic.txt"
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), RefreshFromFile(url_file.clone()) } {
         let td = std.r#test.TempDir.with_prefix("ytm-dl-basic")?
@@ -111,7 +111,7 @@ test "downloads track writes audio, manifest, progress snapshot and offline look
                 .None => assert false,
             }
             assert offline_stream(root.clone(), "missingTrck") is .None
-            let manifest = manifest_path(root.clone())
+            let manifest = record_path(root.clone(), "dlTrack0001")
             assert is_file(manifest.clone())
             let text = (std.sys.Fs.read_text(manifest.clone()) ?? "")
             assert text.contains("dlTrack0001")
@@ -126,6 +126,45 @@ test "downloads track writes audio, manifest, progress snapshot and offline look
     }
 }
 
+test "downloads that a Rust version made are listed, played and stay in its format" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let td = std.r#test.TempDir.with_prefix("ytm-dl-rust")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = std.path.join(td.path().clone(), "downloads")
+        write_private("$root/tracks/rustTrack02.webm", "audio-two")?
+        write_private("$root/tracks/rustTrack02.json", r#"{"added_at":1760000002000,"collection_ids":["MPREb_1"],"ext":"webm","gain_db":-3.5,"individual":false,"size":9,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"B","cover":null,"duration":null,"id":"rustTrack02","title":"Two"}}"#)?
+        write_private("$root/tracks/rustTrack01.m4a", "audio-one")?
+        write_private("$root/tracks/rustTrack01.json", r#"{"added_at":1760000001000,"collection_ids":["MPREb_1"],"ext":"m4a","gain_db":0.0,"individual":true,"size":9,"track":{"album":"Alb","album_id":"MPREb_1","artist_links":[{"id":"UC1","name":"A"},{"id":null,"name":"C"}],"artists":"A, C","cover":"https://x/c","duration":180,"id":"rustTrack01","title":"One"}}"#)?
+        write_private("$root/tracks/rustTrack03.json", r#"{"ext":"webm","track":{"id":"rustTrack03","title":"No audio"}}"#)?
+        write_private("$root/collections.json", r#"{"collections":[{"added_at":1760000000000,"collection":{"cover":null,"id":"MPREb_1","kind":"album","subtitle":"A","title":"Alb"},"track_ids":["rustTrack01","rustTrack02"]}]}"#)?
+        write_private("$root/queue.json", r#"{"queue":[{"collection_ids":[],"individual":true,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"Q","cover":null,"duration":3,"id":"rustQueued1","title":"Later"}}]}"#)?
+        assert offline_stream(root, "rustTrack02") is .Some(s) && s.gain_db == -3.5 && s.url.ends_with("rustTrack02.webm")
+        assert offline_stream(root, "rustTrack03") is .None
+        let dl = Downloads.open(root.clone())
+        let snap = Downloads.snapshot(dl)
+        assert snap.tracks.len() == 2u64 && snap.tracks[0].track.title == "One" && snap.tracks[1].track.title == "Two"
+        assert snap.tracks[0].track.artist_links.len() == 2u64 && snap.tracks[0].track.artist_links[1].id is .None
+        assert snap.collections.len() == 1u64 && snap.collections[0].downloaded == 2u64
+        assert snap.active.len() == 1u64 && snap.active[0].track.id == "rustQueued1"
+        // Leaves the song that a person also downloaded on its own, and its record follows.
+        assert Downloads.remove_collection(dl, "MPREb_1")
+        assert Downloads.cancel(dl, "rustQueued1")
+        Downloads.close(move dl)
+        assert !is_file(record_path(root, "rustTrack02")) && !is_file(audio_path(root, "rustTrack02", "webm"))
+        let left = std.json.Value.parse(std.sys.Fs.read_text(record_path(root, "rustTrack01"))?)?
+        assert std.json.encode(left).contains("\"collection_ids\":[]") && std.json.encode(left).contains("\"added_at\":1760000001000")
+        assert std.sys.Fs.read_text(collections_path(root))? == "{\"collections\":[]}"
+        assert std.sys.Fs.read_text(queue_path(root))? == "{\"queue\":[]}"
+        assert !is_file(std.path.join(root, "manifest.json"))
+    }
+}
+
+test "covers of downloads have the names that Rust versions gave them" {
+    // From Rust's DefaultHasher.
+    assert downloaded_cover_path("/d", "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj") == "/d/covers/c82ce8c3747bc0bc"
+    assert downloaded_cover_path("/d", "") == "/d/covers/30406ea523c53def"
+    assert downloaded_cover_path("/d", "12345678") == "/d/covers/40cc4e544a5af2cd"
+}
 test "downloads report progress and cancel an in-flight download" {
     let url_file = "/tmp/opencode/offline-dl-url-cancel.txt"
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), RefreshFromFile(url_file.clone()) } {
@@ -361,7 +400,7 @@ test "downloads collections add membership and delete semantics persist" {
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)
         }
-        // Reopen from disk: manifest reflects deleted state.
+        // Reopen from disk: the files reflect deleted state.
         let dl2 = Downloads.open(root.clone())
         defer Downloads.close(move dl2)
         assert Downloads.snapshot(dl2).tracks.len() == 0u64

@@ -76,7 +76,7 @@ test "import_cookies_txt writes filtered private file and rejects bad input" {
         let jar = ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tb\n"
         let session = import_cookies_txt(jar)?
         assert session.cookie_header == "SID=a"
-        let path = std.path.join(std.path.join(root, "ytm-blood"), "cookies.txt")
+        let path = std.path.join(std.path.join(root, "ytm"), "cookies.txt")
         let written = std.sys.Fs.read_text(path)?
         assert written.contains("SID\ta") && !written.contains("google.com")
         let st = std.sys.Fs.stat(path)?
@@ -97,36 +97,25 @@ test "import_cookies_txt writes filtered private file and rejects bad input" {
     }
 }
 
-test "sign_out removes own cookies, profile and caches but keeps settings and legacy file" {
+test "sign_out removes every copy of the session but keeps settings, library, downloads and audio" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
         let root = "/tmp/opencode/ytm-auth-signout-${std.sys.Process.pid()}"
         std.sys.Env.Test.set("HOME", root)
         std.sys.Env.Test.set("XDG_DATA_HOME", "${root}/data")
         std.sys.Env.Test.set("XDG_CACHE_HOME", "${root}/cache")
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
-        let data = "${root}/data/ytm-blood"
-        let cache = "${root}/cache/ytm-blood"
-        let legacy = "${root}/data/ytm"
+        let data = "${root}/data/ytm"
+        let cache = "${root}/cache/ytm"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
-        std.sys.Fs.make_dir_all("${data}/sign-in-browser/Default")?
-        std.sys.Fs.write("${data}/sign-in-browser/Default/History", std.bytes.of_str("h"))?
-        std.sys.Fs.write("${data}/cookies.txt", std.bytes.of_str("c"))?
-        std.sys.Fs.write("${data}/settings.json", std.bytes.of_str("s"))?
-        std.sys.Fs.write("${data}/library.db", std.bytes.of_str("db"))?
-        std.sys.Fs.make_dir_all(cache)?
-        std.sys.Fs.write("${cache}/thumb.jpg", std.bytes.of_str("jpg"))?
-        std.sys.Fs.make_dir_all(legacy)?
-        std.sys.Fs.write("${legacy}/cookies.txt", std.bytes.of_str("legacy"))?
+        let gone = ["$data/cookies.txt", "$data/rustypipe_cache.json", "$data/account.json", "$data/sign-in-browser/History", "$cache/streams/urls.json", "$cache/discover/home.json", "$cache/library/songs.json", "$cache/visitor.json", "$cache/web_visitor.json"]
+        let kept = ["$data/settings.json", "$data/library.db", "$data/downloads/collections.json", "$cache/audio/a.webm", "$cache/players/a.js", "$cache/player_current"]
+        for path in gone { write_private(path, "x")? }
+        for path in kept { write_private(path, "x")? }
         sign_out()?
-        assert !(std.sys.Fs.exists("${data}/cookies.txt")?)
-        assert !(std.sys.Fs.exists("${data}/sign-in-browser")?)
-        assert !(std.sys.Fs.exists(cache)?)
-        assert std.sys.Fs.exists("${data}/settings.json")?
-        assert std.sys.Fs.exists("${data}/library.db")?
-        assert std.sys.Fs.exists("${legacy}/cookies.txt")?
+        for path in gone { assert !std.sys.Fs.exists(path)? }
+        for path in kept { assert std.sys.Fs.exists(path)? }
     }
-}
-priv fn response_with_logged(value: str) -> str {
+}priv fn response_with_logged(value: str) -> str {
     let json = "{\"responseContext\":{\"serviceTrackingParams\":[{\"service\":\"CSI\",\"params\":[{\"key\":\"c\",\"value\":\"WEB_REMIX\"}]},{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"browse_id\",\"value\":\"FEmusic_home\"},{\"key\":\"logged_in\",\"value\":\""
     json.push(value)
     json.push("\"}]}]}}")
@@ -187,7 +176,7 @@ test "merge_set_cookies updates session and persist writes mode 600" {
         let merged = merge_set_cookies(session, headers, "https://music.youtube.com/", 2000i64)
         assert merged.cookie_header.contains("SID=new")
         assert merged.sapisid == Option.Some("abc")
-        let path = cookies_write_path()
+        let path = cookies_path()
         persist_session(merged)?
         let st = std.sys.Fs.stat(path)?
         assert st.mode & 0o777 == 0o600
@@ -196,7 +185,7 @@ test "merge_set_cookies updates session and persist writes mode 600" {
         let update1: Vec<str> = ["SID=newer; Domain=.youtube.com; Path=/"]
         let second = merge_and_persist_session(reloaded, update1, "https://music.youtube.com/", 3000i64)?
         assert second.cookie_header.contains("SID=newer")
-        let again = load(cookies_write_path())?
+        let again = load(cookies_path())?
         assert again.cookie_header.contains("SID=newer")
         let update2: Vec<str> = ["NOPE=1; Domain=.google.com; Path=/"]
         let bad = merge_set_cookies(again, update2, "https://music.youtube.com/", 4000i64)
@@ -280,33 +269,20 @@ test "private directory mode is 0700 and existing directories are tightened" {
     }
 }
 
-test "clear_session_caches keeps cookies settings library and clears url visitor player caches" {
+test "a new sign-in replaces the session that a Rust version saved" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
         let root = "/tmp/opencode/ytm-auth-clear-${std.sys.Process.pid()}"
         std.sys.Env.Test.set("XDG_DATA_HOME", "${root}/data")
         std.sys.Env.Test.set("XDG_CACHE_HOME", "${root}/cache")
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
-        let data = "${root}/data/ytm-blood"
-        let cache = "${root}/cache/ytm-blood"
-        std.sys.Fs.make_dir_all("${data}/players")?
-        std.sys.Fs.make_dir_all("${data}/streams")?
-        std.sys.Fs.make_dir_all("${cache}/players")?
-        std.sys.Fs.write("${data}/cookies.txt", std.bytes.of_str("c"))?
-        std.sys.Fs.write("${data}/settings.json", std.bytes.of_str("{}"))?
-        std.sys.Fs.write("${data}/library.db", std.bytes.of_str("db"))?
-        std.sys.Fs.write("${data}/visitor.json", std.bytes.of_str("{}"))?
-        std.sys.Fs.write("${data}/player_current", std.bytes.of_str("p"))?
-        std.sys.Fs.write("${data}/players/a.js", std.bytes.of_str("j"))?
-        std.sys.Fs.write("${data}/streams/urls.json", std.bytes.of_str("{}"))?
-        std.sys.Fs.write("${cache}/players/b.js", std.bytes.of_str("j"))?
+        let data = "${root}/data/ytm"
+        write_private("$data/cookies.txt", "old")?
+        write_private("$data/rustypipe_cache.json", "old")?
         clear_session_caches()?
-        assert std.sys.Fs.exists("${data}/cookies.txt")?
-        assert std.sys.Fs.exists("${data}/settings.json")?
-        assert std.sys.Fs.exists("${data}/library.db")?
-        assert !(std.sys.Fs.exists("${data}/visitor.json")?)
-        assert !(std.sys.Fs.exists("${data}/player_current")?)
-        assert !(std.sys.Fs.exists("${data}/players")?)
-        assert !(std.sys.Fs.exists("${data}/streams")?)
-        assert !(std.sys.Fs.exists("${cache}/players")?)
+        assert std.sys.Fs.read_text("$data/cookies.txt")? == "old"
+        assert std.sys.Fs.exists("$data/rustypipe_cache.json")?
+        let _ = import_cookies_txt(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n")?
+        assert std.sys.Fs.read_text("$data/cookies.txt")?.contains("SID\ta")
+        assert !std.sys.Fs.exists("$data/rustypipe_cache.json")?
     }
 }

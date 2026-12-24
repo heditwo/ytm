@@ -4,17 +4,16 @@ pub const DEFAULT_AUDIO_LIMIT: u64 = 2147483648u64
 pub const LOCAL_LIFETIME_SECS: u64 = 31536000u64
 pub const MAX_AUDIO_TRACK_BYTES: u64 = 536870912u64
 
-/// `~/.local/share/ytm-blood/audio`.
+/// `~/.cache/ytm/audio`.
 pub fn audio_root() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.data_dir(), "audio")
+    std.path.join(ytm.auth.cache_dir(), "audio")
 }
 
-/// `~/.local/share/ytm-blood/downloads`.
+/// `~/.local/share/ytm/downloads`.
 pub fn downloads_root() -> str needs { std.sys.Env } {
     std.path.join(ytm.auth.data_dir(), "downloads")
 }
 
-/// `~/.local/share/ytm-blood/library.db`.
 pub fn now_secs() -> u64 needs { std.sys.Clock } {
     let ns = std.time.wall_ns()
     if ns > 0i64 {
@@ -22,6 +21,11 @@ pub fn now_secs() -> u64 needs { std.sys.Clock } {
     } else {
         0u64
     }
+}
+
+pub fn unix_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns > 0i64 { (ns / 1_000_000i64).to_u64() } else { 0u64 }
 }
 
 pub fn now_ms() -> u64 needs { std.sys.Clock } {
@@ -240,6 +244,12 @@ fn remove_with_sidecar(root: str, name: str) needs { std.sys.Fs } {
     remove_if_exists(side2)
 }
 
+/// Rust versions of ytm touch a file when they play it and write no play time.
+priv fn modified_secs(path: str) -> u64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0u64 }
+    if st.modified.ns > 0i64 { (st.modified.ns / 1_000_000_000i64).to_u64() } else { 0u64 }
+}
+
 /// Removes least recently played audio files until the directory is within `limit` bytes.
 pub fn evict_lru(root: str, limit: u64) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(root) catch {
@@ -257,7 +267,7 @@ pub fn evict_lru(root: str, limit: u64) needs { std.sys.Fs } {
         let sc = read_sidecar(side)
         names.push(e.name.clone())
         sizes.push(len)
-        played.push(sc.played_at)
+        played.push(if sc.played_at > 0u64 || e.name.ends_with(".part") { sc.played_at } else { modified_secs(path) })
         total += len
     }
     if total <= limit { return }

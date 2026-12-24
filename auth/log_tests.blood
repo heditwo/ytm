@@ -22,7 +22,7 @@ test "the log starts with a header, appends, rotates when large, and stays off w
         std.sys.Env.Test.set(LOG_VAR, path)
         log("home: failed")
         let text = std.sys.Fs.read_text(path)?
-        assert text.starts_with("--- ytm (Blood) 1.2.3 started 20") && text.contains("Z home: failed\n")
+        assert text.starts_with("--- ytm 1.2.3 started 20") && text.contains("Z home: failed\n")
         assert !std.sys.Fs.exists("$path.1")?
         std.sys.Fs.write(path, std.bytes.of_str("x".repeat(2_097_153u64)))?
         assert start_log("1.2.3") is .Some(_)

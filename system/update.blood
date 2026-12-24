@@ -2,16 +2,12 @@
 namespace ytm.system
 
 pub const UPDATE_URL_ENV: str = "YTM_UPDATE_URL"
-/// The Rust app has its releases in the same repository, so `releases/latest` can be one of those.
-pub const DEFAULT_RELEASE_URL: str = "https://api.github.com/repos/heditwo/ytm/releases?per_page=100"
-/// Tags of this app's releases are `blood-vX.Y.Z`; the Rust app uses `vX.Y.Z`.
-pub const TAG_PREFIX: str = "blood-v"
-pub const CURRENT_VERSION: str = "0.1.0"
+pub const DEFAULT_RELEASE_URL: str = "https://api.github.com/repos/heditwo/ytm/releases/latest"
+pub const TAG_PREFIX: str = "v"
 pub const SHA256SUMS: str = "SHA256SUMS"
-pub const USER_AGENT_VALUE: str = "ytm/0.1.0"
 /// The Windows zip is over 80 MB with libmpv and yt-dlp; the HTTP client's own limit is lower.
 pub const MAX_ARCHIVE_BYTES: u64 = 536870912u64
-pub const LINUX_ASSET_NAME: str = "ytm-blood-linux-x86_64.tar.gz"
+pub const LINUX_ASSET_NAME: str = "ytm-linux-x86_64.tar.gz"
 
 pub struct UpdateError {
     pub message: str
@@ -58,9 +54,9 @@ priv struct ReleaseJson {
     assets: Vec<ReleaseAsset> = []
 }
 
-pub fn current_version() -> str {
-    CURRENT_VERSION
-}
+pub fn current_version() -> str { ytm.model.VERSION.clone() }
+
+priv fn user_agent() -> str { "ytm/${ytm.model.VERSION}" }
 
 priv fn find_byte(s: str, target: u8) -> u64 {
     for i in 0u64..s.len() {
@@ -114,11 +110,11 @@ pub fn parse_version(text: str) -> Option<Version> {
     .Some(Version { major, minor, patch, prerelease })
 }
 
-/// The version in a `blood-vX.Y.Z` tag; None for every other tag.
+/// The version in a `vX.Y.Z` tag; None for every other tag.
 pub fn parse_tag_version(tag: str) -> Option<Version> {
     if !tag.starts_with(TAG_PREFIX) { return .None }
     let rest = tag[TAG_PREFIX.len()..tag.len()].clone()
-    // parse_version also takes a leading v, which would accept blood-vv1.2.3.
+    // parse_version also takes a leading v, which would accept vv1.2.3.
     if rest.is_empty() || !std.text.is_ascii_digit(rest.byte(0u64)) { return .None }
     parse_version(rest)
 }
@@ -162,9 +158,9 @@ priv fn asset_url(release: ReleaseJson, name: str) -> Option<str> {
     .None
 }
 
-/// `release` as an update from `current`. None for drafts, prereleases, the Rust app's releases, a
-/// release without `asset_name`, and versions that are not newer.
-priv fn as_update(release: ReleaseJson, current: Version, asset_name: str) -> Option<(Version, Release)> {
+/// `release` as an update from `current`. None for drafts, prereleases, other tags, a release without
+/// `asset_name`, and versions that are not newer.
+priv fn as_update(release: ReleaseJson, current: Version, asset_name: str) -> Option<Release> {
     if release.draft || release.prerelease { return .None }
     let version = parse_tag_version(release.tag_name) ?? return .None
     if compare_versions(version, current) <= 0i32 { return .None }
@@ -174,41 +170,26 @@ priv fn as_update(release: ReleaseJson, current: Version, asset_name: str) -> Op
     } else {
         release.html_url.clone()
     }
-    let found = Release {
+    .Some(Release {
         version: version_text(version),
         tag: release.tag_name.clone(),
         notes_url: notes,
         asset_name: asset_name.clone(),
         asset_url: url,
         checksums_url: asset_url(release, SHA256SUMS),
-    }
-    .Some((version, found))
+    })
 }
 
-/// The newest update in GitHub's release JSON: a list of releases, or one release.
+/// The update in GitHub's JSON of the latest release, if it is one.
 pub fn parse_release_json(text: str, current: str, asset_name: str) -> Option<Release> fails { UpdateError } {
-    let releases: Vec<ReleaseJson> = try {
-        if text.trim().starts_with("[") {
-            std.json.decode<Vec<ReleaseJson>>(text)?
-        } else {
-            let one: Vec<ReleaseJson> = [std.json.decode<ReleaseJson>(text)?]
-            one
-        }
-    } catch {
+    let release = std.json.decode<ReleaseJson>(text) catch {
         std.json.Bad { .. } => fail UpdateError { message: "bad release json" },
     }
-    let newest = match parse_version(current) {
+    let running = match parse_version(current) {
         Option.Some(v) => v,
         Option.None => fail UpdateError { message: "bad running version ${current}" },
     }
-    let best: Option<Release> = .None
-    for release in releases {
-        if as_update(release, newest, asset_name) is .Some((version, found)) {
-            newest = version
-            best = .Some(found)
-        }
-    }
-    best
+    as_update(release, running, asset_name)
 }
 
 pub fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
@@ -303,12 +284,12 @@ priv fn fetch_bytes(url: str, accept: Option<str>) -> Vec<u8> needs { Native, ht
 priv fn fetch_request(move req: http.ClientRequest, accept: Option<str>) -> Vec<u8> needs { Native, http.Client } fails { UpdateError } {
     let url = req.url.clone()
     if std.os.target() is .Windows {
-        let got = Native.fetch(url, USER_AGENT_VALUE, accept ?? "", req.max_response_bytes)
+        let got = Native.fetch(url, user_agent(), accept ?? "", req.max_response_bytes)
         if got.status < 0i32 { fail UpdateError { message: "request failed for ${url} (Windows error ${-got.status})" } }
         if got.status < 200i32 || got.status >= 300i32 { fail UpdateError { message: "HTTP ${got.status} for ${url}" } }
         return got.body.clone()
     }
-    let with_ua = try { req.with_header("user-agent", USER_AGENT_VALUE)? } catch {
+    let with_ua = try { req.with_header("user-agent", user_agent())? } catch {
         _ => fail UpdateError { message: "invalid user-agent header" },
     }
     let with_accept = match accept {
@@ -340,7 +321,7 @@ pub fn check_for_version(current: str, asset_name: str) -> Option<Release> needs
 }
 
 pub fn check_latest() -> Option<Release> needs { Native, http.Client, std.sys.Env } fails { UpdateError } {
-    let found = check_for_version(CURRENT_VERSION, asset_name_for(std.os.target()))?
+    let found = check_for_version(current_version(), asset_name_for(std.os.target()))?
     found
 }
 
@@ -401,8 +382,11 @@ pub fn current_install_mode() -> InstallMode needs { std.sys.Fs, std.sys.Process
         let dir = ytm.auth.exe_dir() ?? return InstallMode.NotifyOnly
         return windows_install_mode_for(dir_writable(dir))
     }
-    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return InstallMode.NotifyOnly }
-    install_mode_for(exe, true)
+    let exe = ytm.auth.exe_path() ?? return InstallMode.NotifyOnly
+    let dir = ytm.auth.exe_dir() ?? return InstallMode.NotifyOnly
+    // A build in a source checkout must not replace itself with a release.
+    if std.sys.Fs.exists(std.path.join(dir, "../workspace.blood")) catch { std.sys.IoError { .. } => false } { return InstallMode.NotifyOnly }
+    install_mode_for(exe, dir_writable(dir))
 }
 priv fn find_ytm_binary(dir: str) -> Option<str> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return Option.None }

@@ -36,7 +36,6 @@ priv fn meta_absorb(mut meta: SignedInMeta, next: SignedInMeta) {
     }
 }
 
-pub const DATA_DIR: str = "/.local/share/ytm-blood"
 
 priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
     try {

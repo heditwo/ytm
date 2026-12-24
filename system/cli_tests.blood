@@ -21,6 +21,9 @@ test "CLI help, unknown command and usage errors" {
     } {
         assert run(Vec.new()) is Option.None
         assert run(["not-a-command"]) is Option.None
+        assert run(["--version"]) == Option.Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == "ytm ${ytm.model.VERSION}\n"
+        std.sys.Stdio.Capture.clear_stdout()
         assert run(["help"]) == Option.Some(0u8)
         let usage = std.sys.Stdio.Capture.stdout_text()?
         assert usage.contains("ytm login [cookies.txt]")
@@ -62,7 +65,7 @@ test "CLI login from cookies.txt filters expired cookies and logout clears sessi
         std.sys.Fs.write(jar, std.bytes.of_str(text))?
         assert run(["login", jar.clone()]) == Option.Some(0u8)
         assert std.sys.Stdio.Capture.stdout_text()? == "Signed in.\n"
-        let stored = ytm.auth.cookies_write_path()
+        let stored = ytm.auth.cookies_path()
         let stored_text = std.sys.Fs.read_text(stored)?
         assert stored_text.contains("SID\tok") && !stored_text.contains("OLD") && !stored_text.contains("google.com")
         assert std.sys.Fs.stat(stored)?.mode & 0o777 == 0o600
@@ -108,8 +111,8 @@ test "CLI install and uninstall --purge use HOME and XDG directories" {
             assert std.sys.Fs.stat(bin)?.mode & 0o777 == 0o755
             assert std.sys.Fs.read_text(desktop)? == DESKTOP_ENTRY
             assert std.sys.Fs.read_text(icon)? == ICON_SVG
-            std.sys.Fs.make_dir_all("${root}/data/ytm-blood")?
-            std.sys.Fs.write("${root}/data/ytm-blood/cookies.txt", std.bytes.of_str("secret"))?
+            std.sys.Fs.make_dir_all("${root}/data/ytm")?
+            std.sys.Fs.write("${root}/data/ytm/cookies.txt", std.bytes.of_str("secret"))?
             std.sys.Stdio.Capture.clear_stdout()
             std.sys.Stdio.Capture.clear_stderr()
             assert run(["uninstall", "--purge"]) == Option.Some(0u8)
@@ -117,7 +120,7 @@ test "CLI install and uninstall --purge use HOME and XDG directories" {
             assert !(std.sys.Fs.exists(bin)?)
             assert !(std.sys.Fs.exists(desktop)?)
             assert !(std.sys.Fs.exists(icon)?)
-            assert !(std.sys.Fs.exists("${root}/data/ytm-blood")?)
+            assert !(std.sys.Fs.exists("${root}/data/ytm")?)
         }
     }
 }
@@ -140,7 +143,7 @@ test "CLI update reports up to date from an offline stub" {
         let patch = std.sys.EnvPatch.new().set("YTM_UPDATE_URL", "http://example.test/releases/latest")?
         provide { std.sys.Env.Overlay(move patch) } {
             assert run(["update"]) == Option.Some(0u8)
-            assert std.sys.Stdio.Capture.stdout_text()? == "ytm 0.1.0 is up to date.\n"
+            assert std.sys.Stdio.Capture.stdout_text()? == "ytm ${ytm.model.VERSION} is up to date.\n"
         }
     }
 }

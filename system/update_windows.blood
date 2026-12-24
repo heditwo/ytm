@@ -2,7 +2,7 @@
 /// files become `NAME.old` and are deleted on the next start.
 namespace ytm.system
 
-pub const WINDOWS_ASSET_NAME: str = "ytm-blood-windows-x86_64.zip"
+pub const WINDOWS_ASSET_NAME: str = "ytm-windows-x86_64.zip"
 priv const OLD_SUFFIX: str = ".old"
 
 /// The release archive for `os`.
@@ -165,15 +165,29 @@ fn replaced_name(name: str) -> Option<str> {
     .Some(base)
 }
 
-/// Deletes the `NAME.old` files an update left in `dir`; a file still in use stays for the next start.
-pub fn cleanup_old_files(dir: str) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+/// Deletes the `NAME.old` files an update left in `dir`. False when one is still in use.
+pub fn cleanup_old_files(dir: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return true }
+    let clean = true
     let names: Vec<str> = []
     for e in entries { names.push(e.name.clone()) }
     for name in names {
         let base = replaced_name(name) ?? continue
         // Only files that an update replaced: ytm.exe can run from a folder with unrelated files.
         if !names.contains(base) { continue }
-        let _ = try { std.sys.Fs.remove(std.path.join(dir, name))?; true } catch { std.sys.IoError { .. } => false }
+        let removed = try { std.sys.Fs.remove(std.path.join(dir, name))?; true } catch { std.sys.IoError { .. } => false }
+        if !removed { clean = false }
+    }
+    clean
+}
+
+/// Like `cleanup_old_files` for the installed app, which starts while the version it replaced still
+/// closes: tries again for ten seconds, and leaves the rest to the next start.
+pub fn finish_update() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Windows) { return }
+    let dir = ytm.auth.exe_dir() ?? return
+    for _ in 0u64..100u64 {
+        if cleanup_old_files(dir) { return }
+        std.sys.Clock.sleep(std.time.millis(100))
     }
 }

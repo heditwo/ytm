@@ -7,7 +7,8 @@ pub const USAGE: str = "Usage:
   ytm logout                Sign out
   ytm update                Install the latest release
   ytm install               Add ytm to the Start menu or app launcher
-  ytm uninstall [--purge]   Remove ytm; --purge also removes your data"
+  ytm uninstall [--purge]   Remove ytm; --purge also removes your data
+  ytm --version             Show the version"
 
 pub struct CliError {
     pub message: str
@@ -97,9 +98,7 @@ priv fn cmd_update(args: Vec<str>) -> str needs { Native, http.Client, std.sys.C
     if current_install_mode() is InstallMode.NotifyOnly {
         return "Update ${release.version} available: ${release.notes_url}"
     }
-    let exe = std.sys.Process.self_path() catch {
-        std.sys.IoError { kind, path } => fail io_failure("find executable", path, kind),
-    }
+    let exe = ytm.auth.exe_path() ?? fail CliError { message: "Couldn't find the ytm executable" }
     note("Updating ytm ${current_version()} to ${release.version}…")
     download_and_install(release, exe) catch {
         UpdateError { message } => fail CliError { message },
@@ -151,14 +150,14 @@ priv fn cmd_uninstall(args: Vec<str>) -> str needs { Native, std.sys.Env, std.sy
 /// Whether `args` name a subcommand, which starts no app.
 pub fn is_command(args: Vec<str>) -> bool {
     let first = args.get_cloned(0u64) ?? return false
-    for name in ["login", "logout", "update", "install", "uninstall", "help", "--help", "-h"] { if first == name { return true } }
+    for name in ["login", "logout", "update", "install", "uninstall", "help", "--help", "-h", "--version", "-V"] { if first == name { return true } }
     false
 }
 
 pub fn run(args: Vec<str>) -> Option<u8>
     needs { Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } {
     if std.os.target() is .Windows {
-        if ytm.auth.exe_dir() is Option.Some(dir) { cleanup_old_files(dir) }
+        if ytm.auth.exe_dir() is Option.Some(dir) { let _ = cleanup_old_files(dir) }
     }
     if args.len() == 0u64 { return Option.None }
     let first = args[0u64].clone()
@@ -176,6 +175,8 @@ pub fn run(args: Vec<str>) -> Option<u8>
             Result<str, CliError>.Ok(cmd_uninstall(rest)?)
         } else if first == "help" || first == "--help" || first == "-h" {
             Result<str, CliError>.Ok(USAGE.clone())
+        } else if first == "--version" || first == "-V" {
+            Result<str, CliError>.Ok("ytm ${current_version()}")
         } else {
             return Option.None
         }

@@ -239,8 +239,8 @@ test "validates player and video ids and rejects corrupted player_current" {
         let root = "/tmp/opencode/ytm-player-current-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
-        std.sys.Env.Test.set("XDG_DATA_HOME", root)
-        let dir = "$root/ytm-blood"
+        std.sys.Env.Test.set("XDG_CACHE_HOME", root)
+        let dir = "$root/ytm"
         std.sys.Fs.make_dir_all(dir)?
         let path = "$dir/player_current"
         std.sys.Fs.write(path, std.bytes.of_str("bad&id\n90\n"))?
@@ -282,7 +282,7 @@ test "private data dirs and files are owner only" {
         let root = "/tmp/opencode/ytm-private-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
-        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", root)
         let nested = "$root/a/b"
         ensure_private_dir(nested)
         let st = std.sys.Fs.stat(nested)?

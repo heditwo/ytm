@@ -118,7 +118,7 @@ pub fn main() -> u8 needs {
         }
     }
     let env_snapshot = std.sys.Env.snapshot()
-    if bench_kind.is_empty() && !ytm.system.is_command(args) && ytm.auth.start_log(ytm.system.CURRENT_VERSION) is .Some(log) {
+    if bench_kind.is_empty() && !ytm.system.is_command(args) && ytm.auth.start_log(ytm.model.VERSION) is .Some(log) {
         env_snapshot = env_snapshot.clone().set(ytm.auth.LOG_VAR, log) catch { std.Malformed { .. } => env_snapshot }
     }
     provide { std.sys.Env.Fixed(move env_snapshot) } {

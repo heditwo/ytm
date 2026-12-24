@@ -331,9 +331,9 @@ pub fn persist_cookies(session: Session, path: str) needs { std.sys.Fs } fails {
     write_private(path, text)?
 }
 
-/// Persists to ytm-blood's cookies.txt.
+/// Persists to ytm's cookies.txt.
 pub fn persist_session(session: Session) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    persist_cookies(session, cookies_write_path())?
+    persist_cookies(session, cookies_path())?
 }
 
 /// Merges Set-Cookie updates and persists the updated jar to cookies.txt.

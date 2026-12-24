@@ -58,8 +58,8 @@ pub fn paths_for(home: str, data_home: Option<str>, cache_home: Option<str>) -> 
         bin: std.path.join(std.path.join(std.path.join(home, ".local"), "bin"), "ytm"),
         desktop: std.path.join(desktop_dir, "${APP_ID}.desktop"),
         icon_svg: std.path.join(std.path.join(std.path.join(hicolor_dir, "scalable"), "apps"), "${APP_ID}.svg"),
-        data_dir: std.path.join(data, "ytm-blood"),
-        cache_dir: std.path.join(cache, "ytm-blood"),
+        data_dir: std.path.join(data, "ytm"),
+        cache_dir: std.path.join(cache, "ytm"),
         desktop_dir,
         hicolor_dir,
     }
@@ -75,24 +75,9 @@ pub fn paths_from_env() -> InstallPaths needs { std.sys.Env } fails { InstallErr
     paths_for(home, data, cache)
 }
 
-/// Mirrors the Rust updater: /usr, Cargo target directories and read-only installs only notify.
+/// Installs from a package manager or without write access only tell the user about an update.
 pub fn install_mode_for(exe: str, writable: bool) -> InstallMode {
-    if !writable || exe.starts_with("/usr") || has_cargo_target_dir(exe) { InstallMode.NotifyOnly } else { InstallMode.InPlace }
-}
-
-priv fn has_cargo_target_dir(path: str) -> bool {
-    let parts = path.split("/")
-    for i in 0u64..parts.len() {
-        if parts[i] == "target" && i + 1u64 < parts.len() {
-            let a = parts[i + 1u64]
-            if a == "debug" || a == "release" { return true }
-            if a.contains("-") && i + 2u64 < parts.len() {
-                let b = parts[i + 2u64]
-                if b == "debug" || b == "release" { return true }
-            }
-        }
-    }
-    false
+    if !writable || exe.starts_with("/usr") { InstallMode.NotifyOnly } else { InstallMode.InPlace }
 }
 
 priv fn io_error(action: str, path: str, kind: std.sys.IoKind) -> InstallError {

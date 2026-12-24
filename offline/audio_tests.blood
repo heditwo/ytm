@@ -110,6 +110,20 @@ priv fn seed_file(root: str, name: str, size: u64, played_at: u64, seed: u8) -> 
     true
 }
 
+test "files from a Rust version, which writes no play time, count from their last change" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-lru-rust")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        assert seed_file(root, "longago.webm", 100u64, 1u64, 1u8)
+        assert seed_file(root, "rustnew.webm", 100u64, 2u64, 2u8)
+        write_private(std.path.join(root, "rustnew.json"), "{\"gain_db\":-2.0}")?
+        evict_lru(root, 150u64)
+        assert is_file(std.path.join(root, "rustnew.webm"))
+        assert !is_file(std.path.join(root, "longago.webm"))
+    }
+}
+
 test "evicts least recently played above the limit" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ytm-audio-lru")?

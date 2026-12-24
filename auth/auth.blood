@@ -182,12 +182,19 @@ pub fn load_at(path: str, now_secs: i64) -> Session needs { std.sys.Fs } fails {
     parse_cookies_txt_at(text, now_secs)?
 }
 
+/// Saves the cookies of a new sign-in. Rust versions of ytm keep a second copy of the session in
+/// rustypipe_cache.json, which would sign a person who goes back to one in to the old account.
+fn save_new_cookies(cookies_txt: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    write_private(cookies_path(), cookies_txt)?
+    std.sys.Fs.remove_tree(rustypipe_cache_path())?
+}
+
 /// Validates the text as a cookies.txt, keeps only youtube.com lines and writes it mode 600 into
-/// ytm-blood's data directory.
+/// the data directory.
 pub fn import_cookies_txt(text: str) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
     let session = parse_cookies_txt(text)?
     let filtered = youtube_only(text)
-    write_private(cookies_write_path(), filtered)?
+    save_new_cookies(filtered)?
     session
 }
 
@@ -205,36 +212,33 @@ pub fn import_cookies_file(path: str) -> Session needs { std.sys.Env, std.sys.Fs
 /// Imports a cookies.txt file, dropping expired cookies.
 pub fn import_cookies_file_at(path: str, now_secs: i64) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
     let session = load_at(path, now_secs)?
-    write_private(cookies_write_path(), to_netscape(session.cookies))?
+    save_new_cookies(to_netscape(session.cookies))?
     session
 }
 
-/// Clears session-dependent caches (stream URLs, visitor and player caches) but keeps cookies,
-/// settings, library and downloads. Call on sign-in and sign-out.
+/// Clears what depends on the session (stream URLs, visitor IDs, the account, Rust versions' saved pages)
+/// but keeps cookies, settings, library, downloads and audio. Call on sign-in and sign-out.
 pub fn clear_session_caches() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let data = data_dir()
     let cache = cache_dir()
     let targets = [
-        url_cache_path(),
         account_path(),
-        std.path.join(data, "streams"),
-        std.path.join(data, "visitor.json"),
-        std.path.join(data, "player_current"),
-        std.path.join(data, "players"),
         std.path.join(cache, "streams"),
-        std.path.join(cache, "players"),
+        std.path.join(cache, "visitor.json"),
+        std.path.join(cache, "web_visitor.json"),
+        std.path.join(cache, "discover"),
+        std.path.join(cache, "library"),
     ]
     for p in targets {
         std.sys.Fs.remove_tree(p)?
     }
 }
 
-/// Forgets the session, the sign-in browser profile and caches; settings and library stay.
+/// Forgets the session and the sign-in browser profile; settings, library and downloads stay.
 pub fn sign_out() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     clear_session_caches()?
-    std.sys.Fs.remove_tree(cookies_write_path())?
+    std.sys.Fs.remove_tree(cookies_path())?
+    std.sys.Fs.remove_tree(rustypipe_cache_path())?
     std.sys.Fs.remove_tree(sign_in_profile_dir())?
-    clear_caches()?
 }
 
 /// `SAPISIDHASH <ts>_<sha1>` for the `Authorization` header; None when signed out.

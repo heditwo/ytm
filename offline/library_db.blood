@@ -6,21 +6,8 @@ pub struct Play {
     pub played_at: i64
 }
 
-@derive(Copy, Eq)
-pub struct ImportStats {
-    pub tracks: u64 = 0
-    pub plays: u64 = 0
-    pub liked: u64 = 0
-    pub reported: u64 = 0
-}
-
 pub linear struct Library {
     priv db: bsqlite.Database
-}
-
-priv struct RawPlay {
-    track_id: str
-    at: i64
 }
 
 const SCHEMA: str = """
@@ -91,7 +78,7 @@ ORDER BY p.played_at DESC, t.id
 LIMIT ?1
 """
 
-/// Default database path: `$XDG_DATA_HOME/ytm-blood/library.db` or `~/.local/share/ytm-blood/library.db`.
+/// Default database path: `$XDG_DATA_HOME/ytm/library.db` or `~/.local/share/ytm/library.db`.
 pub fn library_path() -> str needs { std.sys.Env } {
     std.path.join(ytm.auth.data_dir(), "library.db")
 }
@@ -253,139 +240,6 @@ pub fn Library.unreported_plays(mut lib: Library, limit: u64) -> Vec<Play> needs
         out.push(Play { track: track_from_row(rows, i), played_at: row_int(rows, i, 8) ?? 0 })
     }
     out
-}
-
-/// Copies tracks, plays, liked order and reported plays from a Rust app database.
-pub fn Library.import_rust(mut lib: Library, source_path: str) -> ImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
-    let source = bsqlite.Database.open(source_path)?
-    let read = try {
-        let tracks = read_source_tracks(mut source)?
-        let plays = read_source_plays(mut source)?
-        let liked_ids = read_source_liked(mut source)?
-        let reported = read_source_reported(mut source)?
-        SourceData { tracks, plays, liked_ids, reported }
-    } catch {
-        e => {
-            bsqlite.Database.close(move source)
-            fail e
-        }
-    }
-    bsqlite.Database.close(move source)
-    let SourceData { tracks, plays, liked_ids, reported } = read
-    let stats = bsqlite.Database.transaction_immediate(mut lib.db, { db =>
-        apply_import(mut db, tracks, plays, liked_ids, reported)?
-    })?
-    stats
-}
-
-priv struct SourceData {
-    tracks: Vec<ytm.model.Track>
-    plays: Vec<RawPlay>
-    liked_ids: Vec<str>
-    reported: Vec<RawPlay>
-}
-
-priv fn read_source_tracks(mut source: bsqlite.Database) -> Vec<ytm.model.Track> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let schema = tracks_sql(mut source)?
-    let has_links = schema.contains("artist_links")
-    let has_album_id = schema.contains("album_id")
-    let sql = "SELECT id, title, artists, "
-    if has_links { sql.push("artist_links") } else { sql.push("NULL") }
-    sql.push(", album, ")
-    if has_album_id { sql.push("album_id") } else { sql.push("NULL") }
-    sql.push(", duration, cover FROM tracks")
-    let rows = source.query(sql)?
-    tracks_from_rows(rows)
-}
-
-priv fn read_source_plays(mut source: bsqlite.Database) -> Vec<RawPlay> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = source.query("SELECT track_id, played_at FROM plays")?
-    let out: Vec<RawPlay> = []
-    for i in 0..rows.len() {
-        out.push(RawPlay { track_id: row_text(rows, i, 0), at: row_int(rows, i, 1) ?? 0 })
-    }
-    out
-}
-
-priv fn read_source_liked(mut source: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = source.query("SELECT track_id FROM liked ORDER BY position")?
-    let out: Vec<str> = []
-    for i in 0..rows.len() { out.push(row_text(rows, i, 0)) }
-    out
-}
-
-priv fn read_source_reported(mut source: bsqlite.Database) -> Vec<RawPlay> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = source.query("SELECT track_id, reported_at FROM reported_plays")?
-    let out: Vec<RawPlay> = []
-    for i in 0..rows.len() {
-        out.push(RawPlay { track_id: row_text(rows, i, 0), at: row_int(rows, i, 1) ?? 0 })
-    }
-    out
-}
-
-priv fn apply_import(
-    mut db: bsqlite.Database,
-    tracks: Vec<ytm.model.Track>,
-    plays: Vec<RawPlay>,
-    liked_ids: Vec<str>,
-    reported: Vec<RawPlay>,
-) -> ImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
-    let stats = ImportStats {}
-    for i in 0..tracks.len() {
-        save_track(mut db, tracks[i])?
-    }
-    stats.tracks = tracks.len()
-    for i in 0..plays.len() {
-        if !play_exists(mut db, plays[i].track_id, plays[i].at)? {
-            let params: Vec<bsqlite.OwnedVal> = [
-                bsqlite.OwnedVal.text(plays[i].track_id),
-                .Int(plays[i].at),
-            ]
-            let _ = db.exec_params(INSERT_PLAY_SQL, params.view_of())?
-            stats.plays += 1
-        }
-    }
-    let pos = next_liked_position(mut db)?
-    for i in 0..liked_ids.len() {
-        if !liked_contains(mut db, liked_ids[i])? {
-            let params: Vec<bsqlite.OwnedVal> = [.Int(pos), bsqlite.OwnedVal.text(liked_ids[i])]
-            let _ = db.exec_params("INSERT INTO liked (position, track_id) VALUES (?1, ?2)", params.view_of())?
-            pos += 1
-            stats.liked += 1
-        }
-    }
-    for i in 0..reported.len() {
-        if !reported_exists(mut db, reported[i].track_id, reported[i].at)? {
-            let params: Vec<bsqlite.OwnedVal> = [
-                bsqlite.OwnedVal.text(reported[i].track_id),
-                .Int(reported[i].at),
-            ]
-            let _ = db.exec_params(
-                "INSERT INTO reported_plays (track_id, reported_at) VALUES (?1, ?2)",
-                params.view_of(),
-            )?
-            stats.reported += 1
-        }
-    }
-    stats
-}
-
-priv fn play_exists(mut db: bsqlite.Database, track_id: str, at: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track_id), .Int(at)]
-    let rows = db.query_params(
-        "SELECT 1 FROM plays WHERE track_id = ?1 AND played_at = ?2 LIMIT 1",
-        params.view_of(),
-    )?
-    !rows.is_empty()
-}
-
-priv fn reported_exists(mut db: bsqlite.Database, track_id: str, at: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track_id), .Int(at)]
-    let rows = db.query_params(
-        "SELECT 1 FROM reported_plays WHERE track_id = ?1 AND reported_at = ?2 LIMIT 1",
-        params.view_of(),
-    )?
-    !rows.is_empty()
 }
 
 priv fn liked_contains(mut db: bsqlite.Database, track_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {

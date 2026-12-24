@@ -4,33 +4,53 @@ test "data dirs use xdg and home" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/u")
         std.sys.Env.Test.unset("XDG_DATA_HOME")
-        assert data_dir() == "/home/u/.local/share/ytm-blood"
-        assert legacy_data_dir() == "/home/u/.local/share/ytm"
+        assert data_dir() == "/home/u/.local/share/ytm"
         std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
-        assert data_dir() == "/xdg/ytm-blood"
-        assert cookies_write_path() == "/xdg/ytm-blood/cookies.txt"
-        assert settings_path() == "/xdg/ytm-blood/settings.json"
-        assert url_cache_path() == "/xdg/ytm-blood/streams/urls.json"
+        assert data_dir() == "/xdg/ytm"
+        assert cookies_path() == "/xdg/ytm/cookies.txt"
+        assert settings_path() == "/xdg/ytm/settings.json"
+        std.sys.Env.Test.unset("XDG_CACHE_HOME")
+        assert url_cache_path() == "/home/u/.cache/ytm/streams/urls.json"
     }
 }
 
-test "cookies path prefers new dir and falls back to legacy read only" {
-    provide { std.sys.Env.Test, std.sys.MemFs } {
-        std.sys.Env.Test.set("HOME", "/home/u")
-        std.sys.Env.Test.unset("XDG_DATA_HOME")
-        assert cookies_path() == "/home/u/.local/share/ytm-blood/cookies.txt"
-
-        std.sys.Fs.make_dir_all("/home/u/.local/share/ytm")?
-        std.sys.Fs.write("/home/u/.local/share/ytm/cookies.txt", std.bytes.of_str("legacy"))?
-        assert cookies_path() == "/home/u/.local/share/ytm/cookies.txt"
-
-        std.sys.Fs.make_dir_all("/home/u/.local/share/ytm-blood")?
-        std.sys.Fs.write("/home/u/.local/share/ytm-blood/cookies.txt", std.bytes.of_str("new"))?
-        assert cookies_path() == "/home/u/.local/share/ytm-blood/cookies.txt"
-        assert std.sys.Fs.read_text("/home/u/.local/share/ytm/cookies.txt")? == "legacy"
+test "settings written by a Rust version keep every value and unknown members survive a save" {
+    provide { std.sys.MemFs } {
+        // What Rust 0.1.2 writes, plus a member from some later version.
+        let rust = """
+{
+  "audio_cache_limit_bytes": 5368709120,
+  "audio_quality": "high",
+  "auto_update": false,
+  "crossfade_seconds": 5.5,
+  "discord_presence": false,
+  "future": {"a": [1, "x"]},
+  "muted": true,
+  "normalize_volume": false,
+  "repeat": "all",
+  "report_history": false,
+  "shuffle": true,
+  "volume": 37.0
+}
+"""
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/settings.json", std.bytes.of_str(rust))?
+        let s = load_settings("/d/settings.json")
+        assert s.volume == 37.0 && s.muted && s.shuffle && s.repeat == "all" && s.crossfade_seconds == 5.5
+        assert s.audio_quality == "high" && s.audio_cache_limit_bytes == 5u64 * GIB
+        assert !s.auto_update && !s.discord_presence && !s.normalize_volume && !s.report_history
+        s.volume = 12.0
+        save_settings("/d/settings.json", s)?
+        save_settings("/d/settings.json", s)?
+        let root = std.json.Value.parse(std.sys.Fs.read_text("/d/settings.json")?)?
+        assert root.len() == 13u64
+        let .Some(future) = std.json.Value.get_view(root, "future") else { assert false; return }
+        assert std.json.encode(future.to_owned()) == r#"{"a":[1,"x"]}"#
+        assert load_settings("/d/settings.json").volume == 12.0
+        // Rust reads the limit only as an integer.
+        assert std.sys.Fs.read_text("/d/settings.json")?.contains("\"audio_cache_limit_bytes\":5368709120")
     }
 }
-
 test "writes private files atomically" {
     provide { std.sys.MemFs } {
         write_private("/data/settings.json", "one")?

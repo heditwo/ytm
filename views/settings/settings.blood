@@ -2,7 +2,6 @@ namespace ytm.views.settings
 
 priv const GIB: u64 = 1073741824u64
 priv const MAX_CROSSFADE: f32 = 12.0
-pub const VERSION: str = "0.1.2"
 pub const REPO_URL: str = "https://github.com/heditwo/ytm"
 pub const ISSUES_URL: str = "https://github.com/heditwo/ytm/issues"
 pub const RELEASES_URL: str = "https://github.com/heditwo/ytm/releases"
@@ -711,7 +710,7 @@ priv fn about_section(mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
     let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
     let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
-    let ver = "ytm ${VERSION}"
+    let ver = "ytm ${ytm.model.VERSION}"
     v.col("section-about", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
         v.text("about-title", "About", title_st)
         v.col("card-about", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
@@ -740,7 +739,7 @@ priv fn updates_section(s: State, mut v: ui.View<Msg>) {
     let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
     let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
     let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
-    let ver = "v${VERSION}"
+    let ver = "v${ytm.model.VERSION}"
     let status = update_status(s)
     let busy = update_busy(s)
     let status_color = match s.update {

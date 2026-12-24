@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     ffi: .Some { value: Ffi {
         symbols: ["ytm_media_*"]
-        linux: Link { c_sources: ["dbus_shim.c"], c_flags: ["-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include"], libs: ["dbus-1"] }
+        linux: Link { c_sources: ["dbus_shim.c"], c_flags: ["-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"], libs: ["dbus-1"] }
         windows: Link { c_sources: ["smtc_shim.c"], libs: ["runtimeobject", "ole32", "user32", "uuid"] }
     } }
     deps: [Dep { name: "ytm.model" }]

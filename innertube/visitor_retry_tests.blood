@@ -2,7 +2,7 @@ namespace ytm.innertube
 
 priv fn player_requests(reply: str) -> (u64, bool, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Process } {
     let root = "/tmp/opencode/ytm-visitor-retry-${std.sys.Process.pid()}"
-    std.sys.Env.Test.set("XDG_DATA_HOME", root)
+    std.sys.Env.Test.set("XDG_CACHE_HOME", root)
     defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
     let players = players_dir()
     assert write_private_file("$players/aaaaaaaa.js", "x")
@@ -44,7 +44,7 @@ test "a bot-checked request is repeated on new connections, but an unavailable v
 /// (signed-out player requests, signed-in ones, X-Goog-AuthUser of the last signed-in one)
 priv fn signed_in_requests(prepared: bool) -> (u64, u64, str) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Process } {
     let root = "/tmp/opencode/ytm-signed-in-${std.sys.Process.pid()}-$prepared"
-    std.sys.Env.Test.set("XDG_DATA_HOME", root)
+    std.sys.Env.Test.set("XDG_CACHE_HOME", root)
     defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
     let players = players_dir()
     if prepared { assert write_private_file("$players/aaaaaaaa.js", "x") }

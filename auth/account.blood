@@ -94,10 +94,10 @@ priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
     match std.json.Value.get_view(v, key) { .Some(at) => std.json.Value.as_str(at.to_owned()), .None => .None }
 }
 
-/// The account that the Rust app found for the same cookies; it keeps it next to its cookies.txt.
+/// The account that a Rust version of ytm found for the same cookies.
 priv fn rust_account(session: Session) -> Option<Account> needs { std.sys.Env, std.sys.Fs } {
     let .Some(sapisid) = session.sapisid else { return .None }
-    let text = std.sys.Fs.read_text(std.path.join(legacy_data_dir(), "rustypipe_cache.json")) catch {
+    let text = std.sys.Fs.read_text(rustypipe_cache_path()) catch {
         std.sys.IoError { .. } => return .None,
         std.Malformed { .. } => return .None,
     }
@@ -118,7 +118,7 @@ pub fn with_known_account(session: Session) -> Session needs { std.sys.Env, std.
         return with_account_of(session, account)
     }
     if rust_account(session) is .Some(account) {
-        log("account: known from the Rust app (${describe_account(account)})")
+        log("account: known from an earlier version (${describe_account(account)})")
         return with_account_of(session, account)
     }
     log("account: not known yet")

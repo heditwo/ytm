@@ -35,10 +35,11 @@ pub fn local_app_data() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(profile, "AppData/Local"))
 }
 
-/// The running program's path.
+/// The running program's path. After an update replaced the file, Linux adds " (deleted)" to it.
 pub fn exe_path() -> Option<str> needs { std.sys.Process } {
     let raw = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
     if raw.is_empty() { return .None }
+    if raw.ends_with(" (deleted)") { return .Some(raw[0u64..raw.len() - 10u64].clone()) }
     .Some(slash_path_in(std.os.target() is .Windows, raw))
 }
 

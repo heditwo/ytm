@@ -108,7 +108,7 @@ test "persists browser cookies private and filters non-youtube cookies" {
         let session = persist_session_from_cookies(cookies)?
         assert session.cookie_header == "LOGIN_INFO=v; SAPISID=s"
         assert session.sapisid == Option.Some("s")
-        let path = cookies_write_path()
+        let path = cookies_path()
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("LOGIN_INFO\tv") && !text.contains("google.com") && !text.contains("SID\tg")
         assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600

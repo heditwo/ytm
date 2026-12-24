@@ -67,12 +67,12 @@ priv fn ensure_private_dir(path: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn data_dir() -> str needs { std.sys.Env } {
-    ytm.auth.data_dir()
+priv fn cache_dir() -> str needs { std.sys.Env } {
+    ytm.auth.cache_dir()
 }
 
 priv fn players_dir() -> str needs { std.sys.Env } {
-    let d = data_dir()
+    let d = cache_dir()
     "$d/players"
 }
 
@@ -107,7 +107,7 @@ priv fn visitor_fresh(s: VisitorState, now: u64) -> bool {
 }
 
 priv fn visitor_path(kind: str) -> str needs { std.sys.Env } {
-    let d = data_dir()
+    let d = cache_dir()
     if kind == "web" { "$d/web_visitor.json" } else { "$d/visitor.json" }
 }
 
@@ -139,7 +139,7 @@ priv fn get_visitor(kind: str) -> VisitorState needs { std.sys.Fs, std.sys.Env }
 }
 
 priv fn player_current_path() -> str needs { std.sys.Env } {
-    let d = data_dir()
+    let d = cache_dir()
     "$d/player_current"
 }
 

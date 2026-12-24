@@ -7,7 +7,7 @@
 #include <time.h>
 
 #define MPRIS_PATH "/org/mpris/MediaPlayer2"
-#define MPRIS_NAME "org.mpris.MediaPlayer2.ytm_blood"
+#define MPRIS_NAME "org.mpris.MediaPlayer2.ytm"
 #define ROOT_IFACE "org.mpris.MediaPlayer2"
 #define PLAYER_IFACE "org.mpris.MediaPlayer2.Player"
 #define PROPS_IFACE "org.freedesktop.DBus.Properties"
@@ -872,9 +872,11 @@ static int open_connection(Handle *h) {
         close_conn(conn);
         return 0;
     }
-    int ret = dbus_bus_request_name(conn, MPRIS_NAME, DBUS_NAME_FLAG_DO_NOT_QUEUE, &err);
+    // After an update the old process can still own the name. The bus hands it over when that one ends.
+    int ret = dbus_bus_request_name(conn, MPRIS_NAME, 0, &err);
     if (dbus_error_is_set(&err) ||
-        (ret != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER && ret != DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER)) {
+        (ret != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER && ret != DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER &&
+         ret != DBUS_REQUEST_NAME_REPLY_IN_QUEUE)) {
         if (dbus_error_is_set(&err)) dbus_error_free(&err);
         dbus_connection_unregister_object_path(conn, MPRIS_PATH);
         close_conn(conn);

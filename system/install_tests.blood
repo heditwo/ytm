@@ -15,13 +15,13 @@ test "install paths follow home and XDG data and cache overrides" {
     assert p.bin == "/home/tester/.local/bin/ytm"
     assert p.desktop == "/home/tester/.local/share/applications/io.github.heditwo.ytm.desktop"
     assert p.icon_svg == "/home/tester/.local/share/icons/hicolor/scalable/apps/io.github.heditwo.ytm.svg"
-    assert p.data_dir == "/home/tester/.local/share/ytm-blood"
-    assert p.cache_dir == "/home/tester/.cache/ytm-blood"
+    assert p.data_dir == "/home/tester/.local/share/ytm"
+    assert p.cache_dir == "/home/tester/.cache/ytm"
     let x = paths_for(home, Option.Some("/xdg-data"), Option.Some("/xdg-cache"))
     assert x.desktop == "/xdg-data/applications/io.github.heditwo.ytm.desktop"
     assert x.icon_svg == "/xdg-data/icons/hicolor/scalable/apps/io.github.heditwo.ytm.svg"
-    assert x.data_dir == "/xdg-data/ytm-blood"
-    assert x.cache_dir == "/xdg-cache/ytm-blood"
+    assert x.data_dir == "/xdg-data/ytm"
+    assert x.cache_dir == "/xdg-cache/ytm"
 }
 
 test "paths_from_env reads HOME and optional XDG variables" {
@@ -31,12 +31,12 @@ test "paths_from_env reads HOME and optional XDG variables" {
         std.sys.Env.Test.unset("XDG_CACHE_HOME")
         let p = paths_from_env()?
         assert p.bin == "/home/envtest/.local/bin/ytm"
-        assert p.data_dir == "/home/envtest/.local/share/ytm-blood"
+        assert p.data_dir == "/home/envtest/.local/share/ytm"
         std.sys.Env.Test.set("XDG_DATA_HOME", "/tmp/xdg-data")
         std.sys.Env.Test.set("XDG_CACHE_HOME", "/tmp/xdg-cache")
         let q = paths_from_env()?
         assert q.desktop == "/tmp/xdg-data/applications/io.github.heditwo.ytm.desktop"
-        assert q.cache_dir == "/tmp/xdg-cache/ytm-blood"
+        assert q.cache_dir == "/tmp/xdg-cache/ytm"
         std.sys.Env.Test.unset("HOME")
         let missing = try { let _ = paths_from_env()?; false } catch { InstallError { .. } => true }
         assert missing
@@ -79,7 +79,7 @@ test "install copies binary with desktop entry and icon; uninstall keeps data wi
     }
 }
 
-test "uninstall purge removes ytm-blood data and cache; reinstall skips copied binary" {
+test "uninstall purge removes ytm data and cache; reinstall skips copied binary" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = test_root("purge")
         clean_root(root)
@@ -105,13 +105,10 @@ test "uninstall purge removes ytm-blood data and cache; reinstall skips copied b
     }
 }
 
-test "install mode refuses read-only usr and cargo target paths" {
+test "install mode refuses read-only and system folders" {
     assert install_mode_for("/home/tester/.local/bin/ytm", true) is .InPlace
     assert install_mode_for("/home/tester/.local/bin/ytm", false) is .NotifyOnly
     assert install_mode_for("/usr/bin/ytm", true) is .NotifyOnly
     assert install_mode_for("/usr/local/bin/ytm", true) is .NotifyOnly
-    assert install_mode_for("/home/tester/rune/target/debug/ytm", true) is .NotifyOnly
-    assert install_mode_for("/home/tester/rune/target/release/ytm", true) is .NotifyOnly
-    assert install_mode_for("/home/tester/rune/target/x86_64-unknown-linux-gnu/release/ytm", true) is .NotifyOnly
     assert install_mode_for("/home/tester/Downloads/ytm-linux-x86_64/ytm", true) is .InPlace
 }

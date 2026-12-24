@@ -129,6 +129,9 @@ pub enum Job {
     ClearCache
     CheckUpdates
     InstallUpdate
+    OpenUrl { url: str }
+    OpenDataFolder
+    OpenLog
     WarmPlayer
     ReloadAuth
     SignInBrowser
@@ -142,7 +145,6 @@ pub enum Job {
     FindAccount { seq: u64, session: ytm.auth.Session }
     ReportStarted { seq: u64, id: str, tracking: Option<ytm.innertube.Tracking>, session: ytm.auth.Session }
     ReportStopped { play: StoppedPlay, session: ytm.auth.Session }
-    ImportRust
     LikedLocal { seq: u64 }
     LibraryLocal { seq: u64 }
     Quit
@@ -290,6 +292,11 @@ pub struct AppState {
     /// The queue ended before its radio arrived.
     pub autoplay_waiting: bool = false
     pub player_check_ms: u64 = 0
+    pub update_check_ms: u64 = 0
+    /// Ends the app and starts the installed update.
+    pub restarting: bool = false
+    /// Text on its way to the clipboard.
+    pub copy_text: str = ""
     pub crossfading: bool = false
     pub crossfade_next_index: u64 = 0
     pub crossfade_next_id: str = ""
@@ -630,6 +637,7 @@ const PREFETCH_RETRY_MS: u64 = 10_000u64
 const HOVER_DELAY_MS: u64 = 150u64
 const MAX_HOVER_PREFETCHES: u64 = 2u64
 const PLAYER_CHECK_MS: u64 = 1_800_000u64
+const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
 /// A stream URL this close to its end is resolved again before it is needed.
 const EXPIRY_LEAD_SECS: u64 = 600u64
 
@@ -2129,6 +2137,10 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.player_check_ms = s.now_ms
                 s.jobs.push(Job.WarmPlayer)
             }
+            if s.live && !s.headless && s.now_ms >= s.update_check_ms + UPDATE_CHECK_MS {
+                s.update_check_ms = s.now_ms
+                check_for_updates_now(mut s)
+            }
             tick_account(mut s)
             load_feeds(mut s)
             tick_edits(mut s)
@@ -2220,6 +2232,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.UpdateAvailable { version, notes_url } => {
             s.update = .Available { version: version, notes_url: notes_url }
+            if s.auto_update { install_update(mut s) }
         }
         Msg.UpdateDownloading { pct } => {
             let v: u8 = if pct > 100u8 { 100u8 } else { pct }
@@ -2325,6 +2338,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.menu = .None
             s.status = "Link copied"
             s.toast = "Link copied"
+            if s.live { s.copy_text = "https://music.youtube.com/watch?v=$id" }
         }
         Msg.PlayDownloads => {
             let tracks: Vec<ytm.model.Track> = []
@@ -2501,7 +2515,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     .CheckUpdate => on(mut s, Msg.CheckUpdates, mut cmds),
                     .InstallUpdate => on(mut s, Msg.InstallUpdate, mut cmds),
                     .RestartUpdate => on(mut s, Msg.RestartUpdate, mut cmds),
-                    .OpenUrl { url } => s.status = "Opening $url",
+                    .OpenUrl { url } => open_url(mut s, url),
                     .SetSleepMode { index } => on(mut s, Msg.SetSleepMode { mode: sleep_mode_at(index) }, mut cmds),
                     .ToggleDiscord => on(mut s, Msg.SetDiscordPresence { on: st.discord_presence }, mut cmds),
                     .SetReportHistory { on: flag } => on(mut s, Msg.SetReportHistory { on: flag }, mut cmds),
@@ -2516,7 +2530,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     .OpenDataFolder => on(mut s, Msg.OpenDataFolder, mut cmds),
                     .SignIn => on(mut s, Msg.SignIn, mut cmds),
                     .SignOut => on(mut s, Msg.SignOut, mut cmds),
-                    .OpenLog => s.status = "Logs are not available yet",
+                    .OpenLog => if s.live { s.jobs.push(Job.OpenLog) },
                 },
                 .None => (),
             }
@@ -2631,7 +2645,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                         let _ = (version, notes_url)
                         on(mut s, Msg.RestartUpdate, mut cmds)
                     }
-                    .OpenReleaseNotes { url } => s.status = "Opening $url",
+                    .OpenReleaseNotes { url } => open_url(mut s, url),
                 },
                 .None => (),
             }

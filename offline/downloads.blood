@@ -1,6 +1,7 @@
 namespace ytm.offline
 
-pub const DEFAULT_DOWNLOADS_LIMIT: u64 = 4294967296u64
+/// Downloads stay until a person removes them.
+pub const DEFAULT_DOWNLOADS_LIMIT: u64 = std.u64.MAX
 pub const MAX_DOWNLOAD_TRACK_BYTES: u64 = 536870912u64
 const DL_CHUNK: u64 = 4194304u64
 
@@ -36,7 +37,7 @@ struct TrackRecordDto {
     track: TrackDto
     gain_db: f64 = 0.0
     ext: str
-    size: u64
+    size: u64 = 0u64
     collection_ids: Vec<str> = []
     individual: bool = false
     added_at: u64 = 0u64
@@ -57,9 +58,12 @@ struct QueueJobDto {
 }
 
 @derive(std.Json)
-struct ManifestDto {
-    tracks: Vec<TrackRecordDto> = []
+struct CollectionsDto {
     collections: Vec<CollectionRecordDto> = []
+}
+
+@derive(std.Json)
+struct QueueDto {
     queue: Vec<QueueJobDto> = []
 }
 
@@ -225,35 +229,41 @@ fn empty_state(root: str, limit: u64) -> DownloadState {
     }
 }
 
-fn manifest_path(root: str) -> str {
-    std.path.join(root, "manifest.json")
+fn collections_path(root: str) -> str { std.path.join(root, "collections.json") }
+fn queue_path(root: str) -> str { std.path.join(root, "queue.json") }
+fn record_path(root: str, id: str) -> str { std.path.join(std.path.join(root, "tracks"), "${safe_name(id)}.json") }
+
+priv fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "" }
+}
+
+/// The record next to a downloaded audio file.
+fn read_record(path: str) -> Option<DlTrack> needs { std.sys.Fs } {
+    let rec = std.json.decode<TrackRecordDto>(read_text_or_empty(path)) catch { std.json.Bad { .. } => return .None }
+    let track = track_from_dto(rec.track.clone())
+    if !is_valid_video_id(track.id.clone()) || (rec.ext != "webm" && rec.ext != "m4a") { return .None }
+    .Some(DlTrack {
+        track,
+        gain_db: rec.gain_db,
+        ext: rec.ext.clone(),
+        size: rec.size,
+        collection_ids: rec.collection_ids.clone(),
+        individual: rec.individual,
+        added_at: rec.added_at,
+    })
 }
 
 fn load_state(root: str, limit: u64) -> DownloadState needs { std.sys.Fs } {
     let st = empty_state(root.clone(), limit)
-    let text = std.sys.Fs.read_text(manifest_path(root.clone())) catch {
-        std.sys.IoError { .. } => return st,
-        std.Malformed { .. } => return st,
+    let dir = std.path.join(root.clone(), "tracks")
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if e.name.ends_with(".json") && read_record(std.path.join(dir, e.name)) is .Some(rec) { st.tracks.push(rec) }
     }
-    let m = std.json.decode<ManifestDto>(text) catch {
-        std.json.Bad { .. } => return st,
-    }
-    for rec in m.tracks {
-        let track = track_from_dto(rec.track.clone())
-        if !is_valid_video_id(track.id.clone()) { continue }
-        let ext = if rec.ext == "m4a" { "m4a" } else { "webm" }
-        st.tracks.push(DlTrack {
-            track,
-            gain_db: rec.gain_db,
-            ext,
-            size: rec.size,
-            collection_ids: rec.collection_ids.clone(),
-            individual: rec.individual,
-            added_at: rec.added_at,
-        })
-        st.order.push(rec.track.id.clone())
-    }
-    for rec in m.collections {
+    st.tracks.sort_by(|a, b| if a.added_at < b.added_at { std.Ordering.Less } else if a.added_at > b.added_at { std.Ordering.Greater } else { std.Ordering.Equal })
+    for i in 0u64..st.tracks.len() { st.order.push(st.tracks[i].track.id.clone()) }
+    let collections = std.json.decode<CollectionsDto>(read_text_or_empty(collections_path(root))) catch { std.json.Bad { .. } => CollectionsDto {} }
+    for rec in collections.collections {
         let .Some(collection) = collection_from_dto(rec.collection.clone()) else { continue }
         st.collections.push(DlCollection {
             collection,
@@ -261,7 +271,8 @@ fn load_state(root: str, limit: u64) -> DownloadState needs { std.sys.Fs } {
             added_at: rec.added_at,
         })
     }
-    for job in m.queue {
+    let queue = std.json.decode<QueueDto>(read_text_or_empty(queue_path(root))) catch { std.json.Bad { .. } => QueueDto {} }
+    for job in queue.queue {
         let track = track_from_dto(job.track.clone())
         if !is_valid_video_id(track.id.clone()) { continue }
         st.queue.push(DlJob {
@@ -272,7 +283,6 @@ fn load_state(root: str, limit: u64) -> DownloadState needs { std.sys.Fs } {
     }
     st
 }
-
 fn remove_orphan_tracks(root: str, st: DownloadState) -> DownloadState needs { std.sys.Fs } {
     let kept = Vec.new<DlTrack>()
     let kept_order = Vec.new<str>()
@@ -329,20 +339,7 @@ fn cleanup_download_parts(root: str, _queued_hint: u64, st: DownloadState) needs
     }
 }
 
-fn manifest_dto(st: DownloadState) -> ManifestDto {
-    let tracks = Vec.new<TrackRecordDto>()
-    for i in 0..st.tracks.len() {
-        let r = st.tracks[i].clone()
-        tracks.push(TrackRecordDto {
-            track: track_to_dto(r.track.clone()),
-            gain_db: r.gain_db,
-            ext: r.ext.clone(),
-            size: r.size,
-            collection_ids: r.collection_ids.clone(),
-            individual: r.individual,
-            added_at: r.added_at,
-        })
-    }
+fn collections_dto(st: DownloadState) -> CollectionsDto {
     let collections = Vec.new<CollectionRecordDto>()
     for i in 0..st.collections.len() {
         let c = st.collections[i].clone()
@@ -352,6 +349,10 @@ fn manifest_dto(st: DownloadState) -> ManifestDto {
             added_at: c.added_at,
         })
     }
+    CollectionsDto { collections }
+}
+
+fn queue_dto(st: DownloadState) -> QueueDto {
     let queue = Vec.new<QueueJobDto>()
     for i in 0..st.queue.len() {
         let j = st.queue[i].clone()
@@ -361,15 +362,28 @@ fn manifest_dto(st: DownloadState) -> ManifestDto {
             individual: j.individual,
         })
     }
-    ManifestDto { tracks, collections, queue }
+    QueueDto { queue }
 }
 
+/// Saves the record of one downloaded track. Rust versions of ytm delete audio files without one.
+fn persist_record(root: str, r: DlTrack) needs { std.sys.Fs } {
+    let dto = TrackRecordDto {
+        track: track_to_dto(r.track.clone()),
+        gain_db: r.gain_db,
+        ext: r.ext.clone(),
+        size: r.size,
+        collection_ids: r.collection_ids.clone(),
+        individual: r.individual,
+        added_at: r.added_at,
+    }
+    let _ = write_private(record_path(root, r.track.id), std.json.encode(dto)) catch { std.sys.IoError { .. } => () }
+}
+
+/// Saves the queue and the collections; `persist_record` saves tracks.
 fn persist(st: DownloadState) needs { std.sys.Fs } {
-    let dto = manifest_dto(st)
-    let text = std.json.encode(dto)
-    let _ = write_private(manifest_path(st.root.clone()), text) catch { std.sys.IoError { .. } => () }
+    let _ = write_private(collections_path(st.root), std.json.encode(collections_dto(st))) catch { std.sys.IoError { .. } => () }
+    let _ = write_private(queue_path(st.root), std.json.encode(queue_dto(st))) catch { std.sys.IoError { .. } => () }
 }
-
 fn clone_state(st: DownloadState) -> DownloadState {
     let tracks = Vec.new<DlTrack>()
     for i in 0..st.tracks.len() {
@@ -508,6 +522,7 @@ fn delete_track_files(root: str, id: str) needs { std.sys.Fs } {
         remove_if_exists(audio_path(root.clone(), id.clone(), ext.clone()))
         remove_if_exists(part_path(root.clone(), id.clone(), ext))
     }
+    remove_if_exists(record_path(root, id))
 }
 
 fn total_track_bytes(st: DownloadState) -> u64 {
@@ -533,7 +548,7 @@ pub fn Downloads.download_track(p: Downloads, track: ytm.model.Track) -> bool ne
             .Some(i) => {
                 if !st.tracks[i].individual {
                     st.tracks[i].individual = true
-                    persist(st)
+                    persist_record(st.root, st.tracks[i])
                     true
                 } else {
                     false
@@ -580,7 +595,7 @@ pub fn Downloads.download_collection(
     tracks: Vec<ytm.model.Track>,
 ) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if tracks.len() == 0u64 { return false }
-    let now = now_ms()
+    let now = unix_ms()
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
         let changed = false
         let cidx = collection_index(st, collection.id.clone())
@@ -620,6 +635,7 @@ pub fn Downloads.download_collection(
                 .Some(ti) => {
                     if !contains_str(st.tracks[ti].collection_ids.clone(), collection.id.clone()) {
                         st.tracks[ti].collection_ids.push(collection.id.clone())
+                        persist_record(st.root, st.tracks[ti])
                         changed = true
                     }
                 },
@@ -751,6 +767,8 @@ pub fn Downloads.remove_collection(p: Downloads, collection_id: str) -> bool nee
                         st.tracks = drop_track_at(st.tracks.clone(), ti)
                         st.order = remove_str(st.order.clone(), tid.clone())
                         delete_track_files(root.clone(), tid.clone())
+                    } else {
+                        persist_record(root, st.tracks[ti])
                     }
                 },
                 .None => {},
@@ -865,33 +883,67 @@ pub fn Downloads.local_file(p: Downloads, track_id: str) -> Option<str> needs { 
     }
 }
 
-/// Looks up an offline audio file for a track from the manifest (no Downloads handle needed).
+/// Looks up an offline audio file for a track from its record (no Downloads handle needed).
 pub fn offline_stream(root: str, track_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Clock } {
     if !is_valid_video_id(track_id.clone()) { return .None }
-    let text = std.sys.Fs.read_text(manifest_path(root.clone())) catch {
-        std.sys.IoError { .. } => return .None,
-        std.Malformed { .. } => return .None,
-    }
-    let m = std.json.decode<ManifestDto>(text) catch {
-        std.json.Bad { .. } => return .None,
-    }
-    for rec in m.tracks {
-        if rec.track.id == track_id {
-            let path = audio_path(root.clone(), track_id.clone(), if rec.ext == "m4a" { "m4a" } else { "webm" })
-            if is_file(path.clone()) {
-                let now = now_secs()
-                return .Some(ytm.model.Stream {
-                    url: path,
-                    user_agent: Option.None,
-                    gain_db: rec.gain_db,
-                    expires_at: usat_add(now, LOCAL_LIFETIME_SECS),
-                })
-            }
-        }
-    }
-    .None
+    let rec = read_record(record_path(root, track_id)) ?? return .None
+    let path = audio_path(root, track_id, rec.ext)
+    if !is_file(path) { return .None }
+    .Some(ytm.model.Stream {
+        url: path,
+        user_agent: Option.None,
+        gain_db: rec.gain_db,
+        expires_at: usat_add(now_secs(), LOCAL_LIFETIME_SECS),
+    })
 }
 
+/// Rust's DefaultHasher (SipHash-1-3 with zero keys) of a string.
+priv fn rust_hash(text: str) -> u64 {
+    let v0 = 0x736f6d6570736575u64
+    let v1 = 0x646f72616e646f6du64
+    let v2 = 0x6c7967656e657261u64
+    let v3 = 0x7465646279746573u64
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 1u64)
+    bytes.push_str(text)
+    // Rust's str hash ends with 0xff.
+    bytes.push_byte(255u8)
+    let n = bytes.len()
+    let view = bytes.view_of()
+    let blocks = n / 8u64
+    for i in 0u64..blocks + 4u64 {
+        let m = 0u64
+        if i <= blocks {
+            for j in 0u64..8u64 {
+                let at = i * 8u64 + j
+                if at < n { m = m | (view[at].to_u64() << (j * 8u64)) }
+            }
+            if i == blocks { m = m | ((n & 255u64) << 56u64) }
+        }
+        if i == blocks + 1u64 { v2 = v2 ^ 255u64 }
+        v3 = v3 ^ m
+        v0 = v0.wrapping_add(v1)
+        v1 = ((v1 << 13u64) | (v1 >> 51u64)) ^ v0
+        v0 = (v0 << 32u64) | (v0 >> 32u64)
+        v2 = v2.wrapping_add(v3)
+        v3 = ((v3 << 16u64) | (v3 >> 48u64)) ^ v2
+        v0 = v0.wrapping_add(v3)
+        v3 = ((v3 << 21u64) | (v3 >> 43u64)) ^ v0
+        v2 = v2.wrapping_add(v1)
+        v1 = ((v1 << 17u64) | (v1 >> 47u64)) ^ v2
+        v2 = (v2 << 32u64) | (v2 >> 32u64)
+        v0 = v0 ^ m
+    }
+    v0 ^ v1 ^ v2 ^ v3
+}
+
+/// Where Rust versions of ytm keep the cover of a downloaded track, for use without a network.
+pub fn downloaded_cover_path(root: str, url: str) -> str {
+    let digits = "0123456789abcdef"
+    let hash = rust_hash(url)
+    let name = ""
+    for i in 0u64..16u64 { name.push_byte(digits.byte((hash >> (60u64 - i * 4u64)) & 15u64) & 127u8) }
+    std.path.join(std.path.join(root, "covers"), name)
+}
 fn local_downloaded_file(root: str, track_id: str) -> Option<str> needs { std.sys.Fs } {
     for ext in ["webm", "m4a"] {
         let path = audio_path(root.clone(), track_id.clone(), ext)
@@ -1165,6 +1217,16 @@ fn finish_job(p: Downloads, job: DlJob, done: DlDone) -> bool needs { std.sys.Fs
             persist(st)
             return false
         }
+        let rec = DlTrack {
+            track: job.track.clone(),
+            gain_db: done.gain_db,
+            ext: done.ext.clone(),
+            size: done.size,
+            collection_ids: st.queue[present ?? 0u64].collection_ids.clone(),
+            individual: st.queue[present ?? 0u64].individual,
+            added_at: unix_ms(),
+        }
+        persist_record(root, rec)
         let had_part = is_file(part.clone())
         let ok = if had_part {
             try {
@@ -1175,22 +1237,12 @@ fn finish_job(p: Downloads, job: DlJob, done: DlDone) -> bool needs { std.sys.Fs
             is_file(audio.clone())
         }
         if !ok {
-            remove_if_exists(part)
-            remove_if_exists(audio)
+            delete_track_files(root, id)
             st.failed.push(DlFailed { id: id.clone(), reason: "cannot finalize audio file" })
             persist(st)
             return false
         }
         let qi = present ?? 0u64
-        let rec = DlTrack {
-            track: job.track.clone(),
-            gain_db: done.gain_db,
-            ext: done.ext.clone(),
-            size: done.size,
-            collection_ids: job.collection_ids.clone(),
-            individual: job.individual,
-            added_at: now_ms(),
-        }
         st.queue = drop_job_at(st.queue.clone(), qi)
         st.tracks.push(rec)
         st.order.push(id.clone())

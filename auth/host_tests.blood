@@ -5,14 +5,13 @@ test "Windows data and cache live under LOCALAPPDATA with forward slashes" {
         std.sys.Env.Test.set("OS", "Windows_NT")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/ignored")
         std.sys.Env.Test.set("LOCALAPPDATA", r"C:\Users\John Doe\AppData\Local\")
-        assert data_dir() == "C:/Users/John Doe/AppData/Local/ytm-blood"
-        assert cache_dir() == "C:/Users/John Doe/AppData/Local/ytm-blood/cache"
-        assert updates_cache_dir() == "C:/Users/John Doe/AppData/Local/ytm-blood/cache/updates"
-        assert legacy_data_dir() == "C:/Users/John Doe/AppData/Local/ytm"
-        assert cookies_write_path() == "C:/Users/John Doe/AppData/Local/ytm-blood/cookies.txt"
+        assert data_dir() == "C:/Users/John Doe/AppData/Local/ytm"
+        assert cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache"
+        assert updates_cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache/updates"
+        assert cookies_path() == "C:/Users/John Doe/AppData/Local/ytm/cookies.txt"
         std.sys.Env.Test.unset("LOCALAPPDATA")
         std.sys.Env.Test.set("USERPROFILE", r"C:\Users\me")
-        assert data_dir() == "C:/Users/me/AppData/Local/ytm-blood"
+        assert data_dir() == "C:/Users/me/AppData/Local/ytm"
     }
 }
 
@@ -51,8 +50,8 @@ test "Windows helpers next to ytm.exe win" {
 }
 
 test "the profile process query quotes the native profile path" {
-    let query = windows_profile_query("C:/Users/O'Neil/ytm-blood/sign-in-browser")
-    assert query.contains(r"IndexOf('C:\Users\O''Neil\ytm-blood\sign-in-browser',")
+    let query = windows_profile_query("C:/Users/O'Neil/ytm/sign-in-browser")
+    assert query.contains(r"IndexOf('C:\Users\O''Neil\ytm\sign-in-browser',")
     assert query.contains("Name='msedge.exe'")
     assert query.ends_with(r"{ $_.ProcessId }")
     let pids = parse_pids("123\r\n 456 \r\n\r\nx\r\n")

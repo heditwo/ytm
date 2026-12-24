@@ -111,7 +111,7 @@ test "Windows install paths and uninstall entry" {
     assert p.install_dir == "C:/Users/me/AppData/Local/Programs/ytm"
     assert p.exe == "C:/Users/me/AppData/Local/Programs/ytm/ytm.exe"
     assert p.shortcut == "C:/Users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/YouTube Music.lnk"
-    assert p.data_dir == "C:/Users/me/AppData/Local/ytm-blood"
+    assert p.data_dir == "C:/Users/me/AppData/Local/ytm"
     let entries = uninstall_entries(p, "1.2.3")
     assert entries[1u64].1 == r#""C:\Users\me\AppData\Local\Programs\ytm\ytm.exe",0"#
     assert entries[2u64].1 == r#""C:\Users\me\AppData\Local\Programs\ytm\ytm.exe" uninstall"#
@@ -136,8 +136,8 @@ test "Windows paths come from LOCALAPPDATA and APPDATA" {
 }
 
 test "each OS has its own release asset and install mode" {
-    assert asset_name_for(std.os.Os.Windows) == "ytm-blood-windows-x86_64.zip"
-    assert asset_name_for(std.os.Os.Linux) == "ytm-blood-linux-x86_64.tar.gz"
+    assert asset_name_for(std.os.Os.Windows) == "ytm-windows-x86_64.zip"
+    assert asset_name_for(std.os.Os.Linux) == "ytm-linux-x86_64.tar.gz"
     assert windows_install_mode_for(true) is .InPlace
     assert windows_install_mode_for(false) is .NotifyOnly
 }
@@ -181,7 +181,7 @@ test "zip update renames old files, adds new ones, and the next start deletes th
         assert std.sys.Fs.read_text("$root/app/qjs.exe")? == "qjs"
         assert std.sys.Fs.read_text("$root/app/ytm.exe.old")? == "old exe"
         assert std.sys.Fs.list("$root/app")?.len() == 6u64
-        cleanup_old_files("$root/app")
+        assert cleanup_old_files("$root/app")
         assert std.sys.Fs.list("$root/app")?.len() == 4u64
         assert std.sys.Fs.read_text("$root/app/holiday.old")? == "not ours"
         assert dir_writable("$root/app")
@@ -204,7 +204,7 @@ test "an old file that cannot be deleted does not block the next update" {
         replace_files([FileCopy { source: "$root/ytm.exe", name: "ytm.exe" }], "$root/app")?
         assert std.sys.Fs.read_text("$root/app/ytm.exe")? == "new"
         assert std.sys.Fs.read_text("$root/app/ytm.exe.1.old")? == "old"
-        cleanup_old_files("$root/app")
+        assert !cleanup_old_files("$root/app")
         assert !std.sys.Fs.exists("$root/app/ytm.exe.1.old")?
     }
 }
@@ -245,11 +245,11 @@ test "Windows install copies the runtime files and uninstall removes them" {
         let exe = "$root/unzipped/ytm (1).exe"
         put(exe, "exe")?
         let message = try { windows_install_at(paths, exe, "9.9.9")?; "" } catch { InstallError { message } => message }
-        assert message.contains("missing libmpv-2.dll, yt-dlp.exe")
-        for name in WINDOWS_RUNTIME_FILES { if name != WINDOWS_EXE { put("$root/unzipped/$name", name)? } }
+        assert message.contains("missing libmpv-2.dll in")
+        for name in ["libmpv-2.dll", "yt-dlp.exe", "README.txt"] { put("$root/unzipped/$name", name)? }
         windows_install_at(paths, exe, "9.9.9")?
         assert std.sys.Fs.read_text(paths.exe)? == "exe"
-        assert std.sys.Fs.list(paths.install_dir)?.len() == WINDOWS_RUNTIME_FILES.len()
+        assert std.sys.Fs.list(paths.install_dir)?.len() == 3u64
         let shortcuts = std.sync.Shared.with_mutex<FakeNative, Vec<str>>(state, |mut st: FakeNative| st.shortcuts.clone())
         assert shortcuts.len() == 1u64 && shortcuts[0u64].ends_with("|io.github.heditwo.ytm")
         let values = std.sync.Shared.with_mutex<FakeNative, Vec<str>>(state, |mut st: FakeNative| st.registry.clone())

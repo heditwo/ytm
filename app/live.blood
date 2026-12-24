@@ -28,11 +28,11 @@ pub fn init_live_state(headless: bool, query: Option<str>) -> AppState needs { s
         request_library(mut s)
         s.jobs.push(Job.LikedCache)
     }
-    s.jobs.push(Job.ImportRust)
     s.jobs.push(Job.RefreshDownloads)
     s.jobs.push(Job.RefreshCache { limit: s.cache_limit_bytes })
     if !headless {
         s.jobs.push(Job.CheckUpdates)
+        s.update_check_ms = s.now_ms
         s.jobs.push(Job.WarmPlayer)
         s.player_check_ms = s.now_ms
     }
@@ -373,9 +373,16 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
             upload_artwork(mut r, mut state)
             persist_if_dirty(mut state)
             sync_titlebar(mut r, mut state)
+            if !state.copy_text.is_empty() {
+                let text = std.mem.replace(mut state.copy_text, "")
+                let host = ui.app.Runner.window_handle(r, ui.app.MAIN)
+                if !ui.engine.host_clipboard_write(host, text) { state.toast = "Couldn’t copy the link" }
+            }
+            if state.restarting { break }
         }
         close_player(mut state)
         let _ = ytm.mpris.MediaControls.close()
+        if state.restarting && !ytm.system.relaunch(std.os.args()) { ytm.auth.log("update: couldn't start the new version") }
         std.sync.Atomic.store(quit, 1u64, std.sync.Ordering.Release)
         let _ = stream_jobs.try_send(Job.Quit)
         let _ = browse_jobs.try_send(Job.Quit)

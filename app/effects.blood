@@ -2,21 +2,20 @@ namespace ytm
 
 pub fn load_session_from_disk() -> Option<ytm.auth.Session> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = ytm.auth.cookies_path()
-    let from = if path == ytm.auth.cookies_write_path() { "its own cookies.txt" } else { "the Rust app's cookies.txt" }
     let now = std.time.wall_ns() / 1_000_000_000i64
     let session = try {
         ytm.auth.load_at(path, now)?
     } catch {
         ytm.auth.Error.Missing => {
-            ytm.auth.log("session: none; no readable cookies in $from")
+            ytm.auth.log("session: none; no readable cookies in cookies.txt")
             return .None
         },
         ytm.auth.Error.Malformed => {
-            ytm.auth.log("session: none; no youtube.com cookies in $from")
+            ytm.auth.log("session: none; no youtube.com cookies in cookies.txt")
             return .None
         },
     }
-    ytm.auth.log("session: ${session.cookies.len()} cookies from $from, ${cookie_words(session)}")
+    ytm.auth.log("session: ${session.cookies.len()} cookies from cookies.txt, ${cookie_words(session)}")
     .Some(ytm.auth.with_known_account(session))
 }
 
@@ -187,6 +186,9 @@ fn fetch_art(key: str) -> Option<ArtUpload> needs { http.Client, std.sys.Env, st
     let path = art_cache_path(source)
     let cached: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
     if cached is .Some(bytes) && decode_art(bytes, key) is .Some(done) { return .Some(done) }
+    let kept = ytm.offline.downloaded_cover_path(ytm.offline.downloads_root(), key[2u64..key.len()].clone())
+    let saved: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(kept)?) } catch { std.sys.IoError { .. } => .None }
+    if saved is .Some(bytes) && decode_art(bytes, key) is .Some(done) { return .Some(done) }
     let bytes = download_art(source)?
     let done = decode_art(bytes, key)?
     let _ = try { ytm.auth.write_private_bytes(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
@@ -339,7 +341,11 @@ pub fn effect_clear_cache(mut s: AppState) {
 }
 
 pub fn effect_open_data_folder(mut s: AppState) {
-    s.cache_notice = "Data folder opened"
+    if s.live { s.jobs.push(Job.OpenDataFolder) }
+}
+
+pub fn open_url(mut s: AppState, url: str) {
+    if s.live { s.jobs.push(Job.OpenUrl { url: url.clone() }) }
 }
 
 pub fn check_for_updates_now(mut s: AppState) {
@@ -374,6 +380,7 @@ pub fn install_update(mut s: AppState) {
 pub fn restart_for_update(mut s: AppState) {
     if s.update is .Ready { .. } {
         s.status = "Restarting…"
+        s.restarting = s.live
     }
 }
 
@@ -1080,14 +1087,9 @@ priv fn worker_install_update(results: std.sync.Channel<Msg>) needs { ytm.system
         let _ = results.try_send(Msg.UpdateNotifyOnly { version: release.version.clone(), notes_url: release.notes_url.clone() })
         return
     }
-    let exe = try {
-        std.sys.Process.self_path()?
-    } catch {
-        std.sys.IoError { kind, path } => {
-            let _ = path
-            let _ = results.try_send(Msg.UpdateFailed { message: kind.message() })
-            return
-        }
+    let exe = ytm.auth.exe_path() ?? {
+        let _ = results.try_send(Msg.UpdateFailed { message: "Couldn’t find the ytm executable" })
+        return
     }
     try {
         ytm.system.download_and_install(release, exe)?
@@ -1123,46 +1125,6 @@ priv fn worker_set_liked(track: Option<ytm.model.Track>, id: str, liked: bool) n
         },
     }
     ytm.offline.Library.close(move lib)
-}
-
-priv fn worker_import_rust(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let data = ytm.auth.data_dir()
-    let marker = std.path.join(data, "rust-imported")
-    if std.sys.Fs.exists(marker) catch { std.sys.IoError { .. } => true } { return }
-    let source = std.path.join(ytm.auth.legacy_data_dir(), "library.db")
-    if !(std.sys.Fs.exists(source) catch { std.sys.IoError { .. } => false }) { return }
-    let copy = std.path.join(data, "rust-library-import.db")
-    let copied = try {
-        let bytes = std.sys.Fs.read(source)?
-        ytm.auth.write_private_bytes(copy, bytes)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !copied { return }
-    let lib = ytm.offline.Library.open_default() catch {
-        err => {
-            let _ = std.sys.Fs.remove(copy) catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Temp cleanup failed" }) } }
-            let _ = std.text.show(err)
-            let _ = results.try_send(Msg.ShowToast { message: "Rust library import failed" })
-            return
-        },
-    }
-    let imported = try {
-        let stats = lib.import_rust(copy)?
-        let _ = stats
-        true
-    } catch {
-        err => {
-            let _ = std.text.show(err)
-            false
-        },
-    }
-    ytm.offline.Library.close(move lib)
-    let _ = std.sys.Fs.remove(copy) catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Temp cleanup failed" }) } }
-    if imported {
-        let _ = ytm.auth.write_private(marker, "1") catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Import marker failed" }) } }
-    }
 }
 
 priv fn worker_liked_local(seq: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -1259,7 +1221,6 @@ priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Chann
         // Goes to the presence task instead.
         Job.Discord { .. } => (),
         Job.SetLiked { track, id, liked } => worker_set_liked(track, id, liked),
-        Job.ImportRust => worker_import_rust(results),
         Job.LikedLocal { seq } => worker_liked_local(seq, results),
         Job.LibraryLocal { seq } => worker_library_local(seq, results),
         Job.Home { seq, session } => worker_home(seq, session, results),
@@ -1317,7 +1278,19 @@ priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Chann
         Job.Keep { id } => worker_keep(proxy, id),
         Job.RefreshCache { limit } => worker_cache_refresh(limit, results),
         Job.ClearCache => worker_cache_clear(results),
-        Job.CheckUpdates => worker_check_updates(results),
+        Job.CheckUpdates => {
+            ytm.system.finish_update()
+            worker_check_updates(results)
+        }
+        Job.OpenUrl { url } => {
+            if !ytm.system.open_url(url) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the link" }) }
+        }
+        Job.OpenDataFolder => {
+            if !ytm.system.open_path(ytm.auth.data_dir()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the folder" }) }
+        }
+        Job.OpenLog => {
+            if !ytm.system.open_path(ytm.auth.log_path()) { let _ = results.try_send(Msg.ShowToast { message: "Couldn’t open the log" }) }
+        }
         Job.InstallUpdate => worker_install_update(results),
         Job.WarmPlayer => ytm.innertube.warm_player(),
         Job.Artwork { key } => worker_art(key, results),
@@ -1420,9 +1393,6 @@ pub fn flush_jobs(
             }
             Job.SetLiked { track, id, liked } => {
                 let _ = dl_jobs.try_send(Job.SetLiked { track: track, id: id, liked: liked })
-            }
-            Job.ImportRust => {
-                let _ = dl_jobs.try_send(Job.ImportRust)
             }
             Job.Keep { id } => {
                 let _ = dl_jobs.try_send(Job.Keep { id: id })
