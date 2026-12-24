@@ -384,6 +384,8 @@ pub struct AppState {
     pub suggestions_open: bool = false
     pub suggestion_index: Option<u64> = .None
     pub query_focused: bool = false
+    /// Where the search field is in the window.
+    pub search_box: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub lyrics: Option<ytm.model.Lyrics> = .None
     pub lyrics_track_id: str = ""
     pub lyrics_loaded: bool = false

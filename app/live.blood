@@ -164,6 +164,7 @@ fn sync_focus(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { u
     let lw = ui.app.Runner.take_slot(mut r, ix)
     if move lw is .Some(slot) {
         focused = slot.session.scene.focused()
+        s.search_box = header_control(slot.session.scene, "search-box")
         ui.app.Runner.restore_slot(mut r, ix, move slot)
     }
     if note_focus(mut s, focused) { ui.app.Runner.invalidate(mut r, ui.app.MAIN) }

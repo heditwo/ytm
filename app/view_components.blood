@@ -241,7 +241,8 @@ pub fn update_banner_state(s: AppState) -> ytm.views.menus.UpdateBannerState {
 }
 
 pub fn suggestions_state(s: AppState, vw: f32) -> ytm.views.menus.SuggestionsState {
-    let left = if vw > 900.0 { (vw - 421.0) / 2.0 } else { 40.0 }
+    let placed = s.search_box.w > 0.0
+    let left = if placed { s.search_box.x } else if vw > 900.0 { (vw - 421.0) / 2.0 } else { 40.0 }
     ytm.views.menus.SuggestionsState {
         query: s.query.clone()
         suggestions: s.search_suggestions.clone()
@@ -250,7 +251,7 @@ pub fn suggestions_state(s: AppState, vw: f32) -> ytm.views.menus.SuggestionsSta
         selected: s.suggestion_index
         anchor_x: left
         anchor_y: 8.0
-        anchor_w: 421.0
+        anchor_w: if placed { s.search_box.w } else { 421.0 }
         anchor_h: 36.0
     }
 }
