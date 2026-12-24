@@ -256,7 +256,7 @@ fn run_lanes(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
     scope {
         let w_stream = fork { run_workers(STREAM_WORKERS, stream_jobs, proxy, results, quit, done, latest_search, latest_stream) }
         let w_browse = fork { run_workers(BROWSE_WORKERS, browse_jobs, proxy, results, quit, done, latest_search, latest_stream) }
@@ -283,7 +283,7 @@ fn run_workers(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _i in 0u64..count {
@@ -309,7 +309,7 @@ pub fn run_gui(w: f32, h: f32) -> u8 needs {
     std.tasks.Tasks,
     ytm.App,
     ytm.offline.StreamRefresher,
-    ytm.innertube.Solver,
+    ytm.js.Solver,
     std.sys.Poll,
     std.sys.Random,
     std.sys.TlsRoots,
@@ -412,7 +412,7 @@ pub fn run_live_snap(path: str, w: f32, h: f32, query: Option<str>, open_collect
     std.tasks.Tasks,
     ytm.App,
     ytm.offline.StreamRefresher,
-    ytm.innertube.Solver,
+    ytm.js.Solver,
     std.sys.Poll,
     std.sys.Random,
     std.sys.TlsRoots,
@@ -518,7 +518,7 @@ pub fn run_smoke_play(video_id: str) -> u8 needs {
     std.tasks.Tasks,
     ytm.App,
     ytm.offline.StreamRefresher,
-    ytm.innertube.Solver,
+    ytm.js.Solver,
     std.sys.Poll,
     std.sys.Random,
     std.sys.TlsRoots,

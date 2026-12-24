@@ -11,7 +11,7 @@ priv fn player_requests(reply: str) -> (u64, bool, bool) needs { std.sys.Fs, std
     let cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, reply))
-    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, Solver.None } {
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, ytm.js.Solver.None } {
         set_player_current("aaaaaaaa", current_secs())
         let prof = prof_start()
         let failed = try {
@@ -54,7 +54,7 @@ priv fn signed_in_requests(prepared: bool) -> (u64, u64, str) needs { std.sys.Fs
     let cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, playable))
-    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, Solver.None } {
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, ytm.js.Solver.None } {
         set_player_current("aaaaaaaa", current_secs())
         let session = ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("2"), page_id: .Some("77") }
         let _ = try { stream_detailed("dQw4w9WgXcQ", .Some(session))?; true } catch { _ => false }

@@ -473,7 +473,7 @@ priv fn run_stream(
     quality: ytm.model.AudioQuality,
     fresh: bool,
     timings: bool,
-) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Solver } {
+) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
     let prof = prof_start()
     let result = try {
         stream_detailed_impl(video_id, session, quality, fresh, fresh, mut prof)?
@@ -488,7 +488,7 @@ priv fn run_stream(
     0
 }
 
-priv fn run_stream_seq(ids: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Solver } {
+priv fn run_stream_seq(ids: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
     if ids.len() == 0 {
         say("usage: stream-seq VIDEO_ID...")
         return 2
@@ -511,7 +511,7 @@ priv fn run_stream_seq(ids: Vec<str>, timings: bool) -> u8 needs { http.Client, 
     0
 }
 
-priv fn run_validate(video_id: str, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Solver } {
+priv fn run_validate(video_id: str, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
     let prof = prof_start()
     let result = try {
         stream_detailed_impl(video_id, Option.None, .Auto, false, false, mut prof)?
@@ -529,7 +529,7 @@ priv fn run_validate(video_id: str, timings: bool) -> u8 needs { http.Client, st
     0
 }
 
-priv fn run_cli(args: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, Solver } {
+priv fn run_cli(args: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ytm.js.Solver } {
     if args.len() == 0 {
         say("usage: ${USAGE}")
         return 2
@@ -732,7 +732,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Proc
     }
     provide { std.tasks.PoolTasks } {
         provide { http.DnsLookup } {
-            provide { http.Client.Reactor(http.ClientReactorConfig.default()), Solver.Live } {
+            provide { http.Client.Reactor(http.ClientReactorConfig.default()), ytm.js.Solver.Live } {
                 run_cli(args, timings)
             }
         }

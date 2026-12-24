@@ -250,46 +250,6 @@ priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
 }
 
-priv fn has_ejs(dir: str) -> bool needs { std.sys.Fs } {
-    file_exists("$dir/yt.solver.lib.min.js") && file_exists("$dir/yt.solver.core.min.js")
-}
-
-priv fn find_ejs_in(exe: str, override: Option<str>) -> Option<str> needs { std.sys.Fs } {
-    if override is .Some(custom) {
-        if std.path.is_abs_in(std.path.host_flavor(), custom) && !custom.contains("..") && has_ejs(custom) {
-            return .Some(custom.clone())
-        }
-        return .None
-    }
-    if exe.len() == 0 { return .None }
-    let candidates = [
-        "$exe/innertube/vendor/ejs",
-        "$exe/ejs",
-        exe.clone(),
-        "$exe/../innertube/vendor/ejs",
-        "$exe/../share/ytm/ejs",
-        "$exe/../share/ytm-blood/ejs",
-        "$exe/../../share/ytm/ejs",
-        "$exe/../../share/ytm-blood/ejs",
-    ]
-    for c in candidates {
-        let norm = std.path.normalize(c)
-        if has_ejs(norm) { return .Some(norm) }
-    }
-    .None
-}
-
-priv fn find_ejs_dir() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
-    let exe = match ytm.auth.exe_dir() {
-        Option.Some(v) => v,
-        Option.None => "",
-    }
-    if find_ejs_in(exe, std.sys.Env.var("YTM_BLOOD_EJS")) is .Some(dir) {
-        return dir
-    }
-    fail Error.Challenge { detail: "ejs solver files not found" }
-}
-
 priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
     let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     if st.kind == .Dir { return false }
@@ -312,128 +272,6 @@ priv fn helper_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, s
         if is_executable(candidate) { return .Some(candidate) }
     }
     .None
-}
-
-/// How to run the solver script: over stdin, or from a file for runtimes that cannot read stdin.
-struct JsRun {
-    program: str
-    args: Vec<str>
-    from_file: bool
-}
-
-/// Prefers runtimes that can deny file, network and process access; QuickJS cannot, but it gives
-/// scripts no such API unless they import its modules.
-fn js_run(deno: Option<str>, node: Option<str>, qjs: Option<str>) -> Option<JsRun> {
-    if deno is .Some(program) {
-        return .Some(JsRun {
-            program: program.clone(),
-            args: ["run", "--no-config", "--no-prompt", "--no-code-cache", "--v8-flags=--max-old-space-size=256", "-"],
-            from_file: false,
-        })
-    }
-    if node is .Some(program) {
-        return .Some(JsRun {
-            program: program.clone(),
-            args: ["--permission", "--max-old-space-size=256", "-"],
-            from_file: false,
-        })
-    }
-    if qjs is .Some(program) {
-        return .Some(JsRun { program: program.clone(), args: ["--script"], from_file: true })
-    }
-    .None
-}
-
-/// The runtime gets an empty environment, except for what Windows programs need to start.
-fn sandbox_env() -> Vec<str> needs { std.sys.Env } {
-    let env: Vec<str> = []
-    if !std.sys.host_is_windows() { return env }
-    for name in ["SystemRoot", "SystemDrive", "TEMP", "TMP"] {
-        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
-    }
-    env
-}
-
-priv fn run_sandbox_script(script: str, timeout_ns: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
-    let qjs: Option<str> = if std.os.target() is .Windows { helper_path("qjs") } else { .None }
-    let .Some(run) = js_run(helper_path("deno"), helper_path("node"), qjs) else {
-        fail Error.Process { detail: "no JS runtime (deno or node)" }
-    }
-    run_js(run, script, timeout_ns)?
-}
-
-fn run_js(run: JsRun, script: str, timeout_ns: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
-    if !run.from_file { return run_js_command(run, "", script, timeout_ns)? }
-    let dir = players_dir()
-    ensure_private_dir(dir)
-    let (pid, seed) = std.sys.Fs.temp_seed("preprocess")
-    let path = "$dir/preprocess-$pid-$seed.js"
-    ytm.auth.write_private(path, script) catch {
-        std.sys.IoError { .. } => fail Error.Process { detail: "could not write the solver script" },
-    }
-    defer { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
-    run_js_command(run, path, "", timeout_ns)?
-}
-
-priv fn run_js_command(run: JsRun, file: str, input: str, timeout_ns: u64) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
-    std.sys.Process.ignore_sigpipe()
-    let cmd = std.sys.command(run.program)
-    for a in run.args { std.sys.arg(mut cmd, a) }
-    if !file.is_empty() { std.sys.arg(mut cmd, file) }
-    std.sys.timeout(mut cmd, timeout_ns)
-    cmd.env = .Some(sandbox_env())
-    let child = std.sys.spawn_stdin(cmd) catch {
-        std.sys.IoError { .. } => fail Error.Process { detail: "could not start JS runtime" },
-    }
-    let write_ok = input.is_empty() || try {
-        std.sys.PipeChild.write_all(mut child, std.bytes.of_str(input))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    std.sys.PipeChild.close_stdin(mut child)
-    let out = try {
-        std.sys.PipeChild.close(move child)?
-    } catch {
-        std.sys.IoError { .. } => fail Error.Process { detail: "JS runtime failed" },
-    }
-    let ok = write_ok && match out.status {
-        .Code { code } => code == 0,
-        _ => false,
-    }
-    if !ok {
-        let err = out.stderr.trim()
-        fail Error.Process { detail: "JS runtime failed: $err" }
-    }
-    out.stdout
-}
-
-priv fn preprocess_player(player_js: str, ejs_dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
-    let lib = std.sys.Fs.read_text("$ejs_dir/yt.solver.lib.min.js") catch { _ => fail Error.Challenge { detail: "missing solver lib" } }
-    let core = std.sys.Fs.read_text("$ejs_dir/yt.solver.core.min.js") catch { _ => fail Error.Challenge { detail: "missing solver core" } }
-    let glue = """
-function require(name) { const found = (lib?.lib ?? lib)[name]; if (!found) { throw "Missing library: " + name; } return found; }
-if (typeof structuredClone !== "function") { var structuredClone = (x) => JSON.parse(JSON.stringify(x)); }
-"""
-    let input = ""
-    input.push("{\"type\":\"player\",\"player\":")
-    input.push(std.json.encode(player_js))
-    input.push(",\"requests\":[],\"output_preprocessed\":true}")
-    let script = ""
-    script.push(lib)
-    script.push("\n")
-    script.push(glue)
-    script.push("\n")
-    script.push(core)
-    script.push("\nvar INPUT = ")
-    script.push(input)
-    script.push(";\nconsole.log(JSON.stringify(jsc.default(INPUT).preprocessed_player));\n")
-    let output = run_sandbox_script(script, 90_000_000_000)?
-    try {
-        std.json.decode<str>(output)?
-    } catch {
-        _ => fail Error.Challenge { detail: "bad preprocess output" },
-    }
 }
 
 priv fn prune_players(dir: str, keep_id: str) needs { std.sys.Fs } {
@@ -493,9 +331,9 @@ priv fn cached_player(dir: str, id: str) -> Option<Player> needs { std.sys.Fs } 
 }
 
 /// Prepares everything a first track needs: the current player, its loaded solver and a visitor ID.
-/// The app calls this at startup and then every half hour, because QuickJS needs 5 to 40 s for a new
-/// player version. Tracks keep using the previous version until the new one is ready.
-pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } {
+/// The app calls this at startup and then every half hour, because a new player version takes 4 to 40 s
+/// to prepare. Tracks keep using the previous version until the new one is ready.
+pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     let prof = prof_start()
     let _ = try {
         let now = current_secs()
@@ -505,7 +343,7 @@ pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.E
         prepare_solver(player)?
         prof_mark(mut prof, "preprocess")
         if fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) is .None { set_player_current(id, now) }
-        let _ = Solver.warm(player.id, solver_path(player.id))
+        let _ = ytm.js.Solver.warm(player.id, solver_path(player.id))
         prof_mark(mut prof, "solver")
         if !visitor_fresh(get_visitor("visionos"), current_secs()) {
             set_visitor("visionos", VisitorState { visitor: fresh_visitor()?, range_ok: false, saved_at: current_secs() })
@@ -559,7 +397,7 @@ priv fn known_player(id: str) -> Player needs { http.Client, std.sys.Fs, std.sys
 }
 
 /// Makes the solver code of a player once; a second caller waits for the first one's result.
-priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.Env, ytm.js.Solver } fails { Error } {
     let path = solver_path(player.id)
     if file_exists(path) { return }
     let dir = players_dir()
@@ -567,7 +405,10 @@ priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.
     try {
         std.sys.Fs.with_lock("$dir/prepare.lock", .Exclusive, || {
             if !file_exists(path) {
-                let code = preprocess_player(player_script(player.id)?, find_ejs_dir()?)?
+                let script = player_script(player.id)?
+                let code = ytm.js.Solver.prepare(script) catch {
+                    ytm.js.JsError { message } => fail Error.Challenge { detail: message },
+                }
                 if !write_private_file(path, code) { fail Error.Io { detail: "write player code" } }
                 prune_players(dir, player.id)
             }
@@ -578,19 +419,20 @@ priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.
     }
 }
 
+/// The current player version, without its solver.
 pub fn load_player() -> Player needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
     let prof = prof_start()
-    let player = load_player_impl(mut prof)?
-    prepare_solver(player)?
-    player
+    load_player_impl(mut prof)?
 }
 
-priv fn solve_challenges(player: Player, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, Solver } fails { Error } {
+priv fn solve_challenges(player: Player, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.js.Solver } fails { Error } {
     if n is .None && sig is .None {
         return (.None, .None)
     }
     prepare_solver(player)?
-    Solver.solve(player.id, solver_path(player.id), n, sig)?
+    ytm.js.Solver.solve(player.id, solver_path(player.id), n, sig) catch {
+        ytm.js.JsError { message } => fail Error.Challenge { detail: message },
+    }
 }
 
 priv fn hex_val(b: u8) -> i32 {
@@ -738,7 +580,7 @@ priv fn format_challenged(fmt: Format) -> bool {
     find_query_param(fmt.url, "n") is .Some(_) || fmt.sig_challenge is .Some(_)
 }
 
-priv fn answer_format(player: Player, fmt: Format, mut prof: Prof) -> str needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+priv fn answer_format(player: Player, fmt: Format, mut prof: Prof) -> str needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let n_ch = find_query_param(fmt.url, "n")
     let sig_ch = fmt.sig_challenge
     if n_ch is .None && sig_ch is .None {
@@ -1005,7 +847,7 @@ priv fn resolve_visionos(
     fresh: bool,
     new_connection: bool,
     mut prof: Prof,
-) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let player = load_player_impl(mut prof)?
     let now = current_secs()
     let state = get_visitor("visionos")
@@ -1052,7 +894,7 @@ priv fn resolve_signed_out(
     fresh: bool,
     must_validate: bool,
     mut prof: Prof,
-) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let attempt: u64 = 1
     let fresh_visitor_next = fresh
     let new_connection = get_visitor("visionos").avoid_kept_until > current_secs()
@@ -1090,7 +932,7 @@ priv fn resolve_web(
     quality: ytm.model.AudioQuality,
     fresh: bool,
     mut prof: Prof,
-) -> (ytm.model.Stream, bool, SignedInMeta) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> (ytm.model.Stream, bool, SignedInMeta) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let player = load_player_impl(mut prof)?
     let now = current_secs()
     let state = get_visitor("web")
@@ -1240,7 +1082,7 @@ priv fn stream_detailed_impl(
     fresh: bool,
     must_validate: bool,
     mut prof: Prof,
-) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     if !valid_video_id(video_id) {
         fail Error.NoStream { id: video_id.clone(), reason: "invalid video id" }
     }
@@ -1320,7 +1162,7 @@ pub fn stream_detailed_with_quality(
     video_id: str,
     session: Option<ytm.auth.Session>,
     quality: ytm.model.AudioQuality,
-) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let prof = prof_start()
     defer prof_trace("resolve id=$video_id", prof)
     stream_detailed_impl(video_id, session, quality, false, false, mut prof)?
@@ -1329,14 +1171,14 @@ pub fn stream_detailed_with_quality(
 pub fn stream_detailed(
     video_id: str,
     session: Option<ytm.auth.Session>,
-) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_detailed_with_quality(video_id, session, .Auto)?
 }
 
 pub fn stream_with_quality(
     video_id: str,
     quality: ytm.model.AudioQuality,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_detailed_with_quality(video_id, Option.None, quality)?.stream
 }
 
@@ -1344,7 +1186,7 @@ pub fn stream_signed_in_with_quality(
     session: ytm.auth.Session,
     video_id: str,
     quality: ytm.model.AudioQuality,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_detailed_with_quality(video_id, .Some(session.clone()), quality)?.stream
 }
 
@@ -1352,7 +1194,7 @@ pub fn stream_fresh_with_quality(
     video_id: str,
     session: Option<ytm.auth.Session>,
     quality: ytm.model.AudioQuality,
-) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let prof = prof_start()
     defer prof_trace("resolve-fresh id=$video_id", prof)
     stream_detailed_impl(video_id, session, quality, true, true, mut prof)?
@@ -1362,15 +1204,15 @@ pub fn stream_fresh_with_quality(
 pub fn stream_fresh(
     video_id: str,
     session: Option<ytm.auth.Session>,
-) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_fresh_with_quality(video_id, session, .Auto)?
 }
 
-pub fn stream_fresh_signed_in(session: ytm.auth.Session, video_id: str) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+pub fn stream_fresh_signed_in(session: ytm.auth.Session, video_id: str) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_fresh(video_id, .Some(session.clone()))?
 }
 
-pub fn stream(video_id: str) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+pub fn stream(video_id: str) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let prof = prof_start()
     let result = stream_detailed_impl(video_id, Option.None, .Auto, false, false, mut prof)?
     result.stream
@@ -1379,7 +1221,7 @@ pub fn stream(video_id: str) -> ytm.model.Stream needs { http.Client, std.sys.Fs
 pub fn stream_signed_in(
     session: ytm.auth.Session,
     video_id: str,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Solver } fails { Error } {
+) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let prof = prof_start()
     let result = stream_detailed_impl(video_id, .Some(session.clone()), .Auto, false, false, mut prof)?
     result.stream

@@ -1,0 +1,36 @@
+namespace ytm.js
+
+test "one engine answers every challenge and reloads for a new player" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Solver.Live } {
+        let td = std.r#test.TempDir.with_prefix("ytm-solver")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let first = std.path.join(td.path(), "a.js")
+        let second = std.path.join(td.path(), "b.js")
+        // The counter lives in the player, so it only grows while the same engine keeps answering.
+        std.sys.write_text(first, "let calls = 0; _result.n = c => 'n:' + c + (++calls); _result.sig = c => 'sig:' + c;")?
+        std.sys.write_text(second, "_result.n = c => 'other:' + c; _result.sig = c => null;")?
+        assert Solver.warm("aaaaaaaa", first)
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .Some("y"))? == (Option.Some("n:x1"), Option.Some("sig:y"))
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .None)? == (Option.Some("n:x2"), Option<str>.None)
+        std.sys.Fs.remove(first)?
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .None)?.0 is .Some(r) && r == "n:x3"
+        assert Solver.solve("bbbbbbbb", second, .Some("x"), .None)?.0 is .Some(r) && r == "other:x"
+        let unsolved = try { let _ = Solver.solve("bbbbbbbb", second, .None, .Some("y"))?; false } catch { _ => true }
+        assert unsolved
+        assert Solver.solve("bbbbbbbb", second, .Some("z"), .None)?.0 is .Some(r) && r == "other:z"
+    }
+}
+
+test "broken player code is an error and does not stop the solver" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Solver.Live } {
+        let td = std.r#test.TempDir.with_prefix("ytm-solver-broken")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let broken = std.path.join(td.path(), "a.js")
+        let good = std.path.join(td.path(), "b.js")
+        std.sys.write_text(broken, "this is not JavaScript")?
+        std.sys.write_text(good, "_result.n = c => c; _result.sig = c => c;")?
+        assert !Solver.warm("aaaaaaaa", broken)
+        assert !Solver.warm("cccccccc", std.path.join(td.path(), "missing.js"))
+        assert Solver.solve("bbbbbbbb", good, .Some("x"), .None)?.0 is .Some(r) && r == "x"
+    }
+}

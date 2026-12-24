@@ -126,7 +126,7 @@ pub fn main() -> u8 needs {
         set_private_umask()
         let cli_code = provide { std.tasks.PoolTasks } {
             provide { http.DnsLookup } {
-                provide { http.Client.Reactor(web_config()), ytm.innertube.Solver.Live } {
+                provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                     ytm.system.run(args)
                 }
             }
@@ -145,7 +145,7 @@ pub fn main() -> u8 needs {
             return provide { ui.WindowHost } {
                 provide { std.tasks.PoolTasks } {
                     provide { http.DnsLookup } {
-                        provide { http.Client.Reactor(web_config()), ytm.innertube.Solver.Live } {
+                        provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                             provide { ytm.offline.StreamRefresher.Live } {
                                 provide { ytm.player.Player.Live } {
                                     provide { ytm.mpris.MediaControls.Fake } {
@@ -162,7 +162,7 @@ pub fn main() -> u8 needs {
             return provide { ui.WindowHost } {
                 provide { std.tasks.PoolTasks } {
                     provide { http.DnsLookup } {
-                        provide { http.Client.Reactor(web_config()), ytm.innertube.Solver.Live } {
+                        provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                             provide { ytm.offline.StreamRefresher.Live } {
                             provide { ytm.player.Player.Live } {
                                 provide { ytm.mpris.MediaControls.Fake } {
@@ -180,7 +180,7 @@ pub fn main() -> u8 needs {
                 return provide { ui.WindowHost } {
                     provide { std.tasks.PoolTasks } {
                         provide { http.DnsLookup } {
-                            provide { http.Client.Reactor(web_config()), ytm.innertube.Solver.Live } {
+                            provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                                 provide { ytm.offline.StreamRefresher.Live } {
                                     provide { ytm.player.Player.Live } {
                                         provide { ytm.mpris.MediaControls.Fake } {
@@ -197,7 +197,7 @@ pub fn main() -> u8 needs {
         provide { ui.WindowHost } {
             provide { std.tasks.PoolTasks } {
                 provide { http.DnsLookup } {
-                    provide { http.Client.Reactor(web_config()), ytm.innertube.Solver.Live } {
+                    provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
                         provide { ytm.offline.StreamRefresher.Live } {
                             provide { ytm.player.Player.Live } {
                                 provide { ytm.mpris.MediaControls.Live } {

@@ -12,7 +12,7 @@ pub layer StreamRefresher.None: StreamRefresher {
 }
 
 /// Re-resolves through ytm.innertube after dropping the stale URL-cache entry.
-pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.innertube.Solver } {
+pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     fn refresh(track_id: str) -> Option<ytm.model.Stream> {
         let upath = ytm.auth.url_cache_path()
         let urls = ytm.auth.load_urls(upath)

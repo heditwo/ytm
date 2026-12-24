@@ -139,7 +139,7 @@ pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
     std.tasks.Tasks,
     ytm.App,
     ytm.offline.StreamRefresher,
-    ytm.innertube.Solver,
+    ytm.js.Solver,
     std.sys.Poll,
     std.sys.Random,
     std.sys.TlsRoots,

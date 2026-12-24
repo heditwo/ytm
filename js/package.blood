@@ -1,0 +1,12 @@
+/// yt-dlp's YouTube challenge solver (`ejs/`) in an embedded QuickJS (`quickjs/`).
+Package {
+    name: "ytm.js"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["ytm_js_*"]
+        common: Link {
+            c_sources: ["js_shim.c", "quickjs_build.c"]
+            c_flags: ["-std=gnu23"]
+        }
+    } }
+}

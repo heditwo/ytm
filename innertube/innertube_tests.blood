@@ -201,50 +201,6 @@ test "audio quality picks preferred itags with fallback" {
     assert preferred_audio_rank(774u64, .Auto) is .None
 }
 
-test "sandboxed js runtime denies fs env and child processes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let script = """
-const out = { sum: 1 + 1 };
-try {
-  if (typeof Deno !== 'undefined') { Deno.readTextFileSync('/etc/passwd'); out.fs = 'leak'; }
-  else { require('fs').readFileSync('/etc/passwd'); out.fs = 'leak'; }
-} catch (e) { out.fs = 'denied'; }
-if (typeof Deno !== 'undefined') { out.env = 'none'; }
-else { out.env = process.env.HOME ?? 'empty'; }
-try {
-  if (typeof Deno !== 'undefined') { new Deno.Command('/bin/sh', { args: ['-c', 'id'] }).outputSync(); out.child = 'leak'; }
-  else { require('child_process').execSync('id'); out.child = 'leak'; }
-} catch (e) { out.child = 'denied'; }
-console.log(JSON.stringify(out));
-"""
-        let out = run_sandbox_script(script, 10_000_000_000)?
-        let parsed = std.json.Value.parse(out)?
-        assert field_u64(parsed, "sum") is .Some(2u64)
-        assert field_str(parsed, "fs") is .Some("denied")
-        assert field_str(parsed, "child") is .Some("denied")
-        let env = field_str(parsed, "env") ?? ""
-        assert env == "empty" || env == "none"
-    }
-}
-
-test "ejs solver is located relative to the executable and never cwd" {
-    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
-        let root = "/tmp/opencode/ytm-ejs-test-${std.sys.Process.pid()}"
-        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
-        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
-        let ejs = "$root/blood/innertube/vendor/ejs"
-        std.sys.Fs.make_dir_all(ejs)?
-        std.sys.Fs.write("$ejs/yt.solver.lib.min.js", std.bytes.of_str("lib"))?
-        std.sys.Fs.write("$ejs/yt.solver.core.min.js", std.bytes.of_str("core"))?
-        let found = find_ejs_in("$root/blood/out", .None)
-        assert found is .Some(d) && d == ejs
-        assert find_ejs_in("$root/empty", .None) is .None
-        assert find_ejs_in("", .Some("innertube/vendor/ejs")) is .None
-        assert find_ejs_in("", .Some("$ejs/../ejs")) is .None
-        assert find_ejs_in("", .Some(ejs.clone())) is .Some(d) && d == ejs
-    }
-}
-
 test "caps absurd stream expiries and durations without trapping" {
     provide { std.sys.Clock.Test } {
         let raw = r#"{"streamingData":{"expiresInSeconds":"18446744073709551615"},"playerConfig":{"audioConfig":{"loudnessDb":4.5}}}"#

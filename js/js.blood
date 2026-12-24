@@ -1,0 +1,71 @@
+/// yt-dlp's challenge solver in an embedded QuickJS. The scripts are in the binary, and player code
+/// runs without any file, network or process API.
+namespace ytm.js
+
+/// An engine must not be used by two threads at once; `prepare` opens its own and can run anywhere.
+pub shareable extern service JsC {
+    fn prepare(player: [u8], timeout_ms: u32, mut out: u64, mut len: u64) -> i32 = "ytm_js_prepare"
+    fn open() -> u64 = "ytm_js_open"
+    fn close(engine: u64) = "ytm_js_close"
+    fn load(engine: u64, code: [u8], timeout_ms: u32, mut out: u64, mut len: u64) -> i32 = "ytm_js_load"
+    fn solve(engine: u64, sig: u32, challenge: [u8], timeout_ms: u32, mut out: u64, mut len: u64) -> i32 = "ytm_js_solve"
+    fn copy(text: u64, mut out: [u8]) = "ytm_js_copy"
+    fn free(text: u64) = "ytm_js_free"
+}
+
+pub struct JsError {
+    pub message: str
+}
+
+priv fn take(text: u64, len: u64) -> str needs { JsC } {
+    if text == 0u64 { return "" }
+    let copy = std.bytes.Bytes.zeroed(len)
+    if len > 0u64 {
+        let out = copy.slice_mut(0u64, len)
+        JsC.copy(text, mut out)
+    }
+    JsC.free(text)
+    std.text.from_utf8_lossy(copy.view_of())
+}
+
+priv fn finish(ok: i32, text: u64, len: u64) -> str needs { JsC } fails { JsError } {
+    let reply = take(text, len)
+    if ok != 1i32 { fail JsError { message: if reply.is_empty() { "JavaScript engine failed" } else { reply } } }
+    reply
+}
+
+/// Cuts a YouTube player script down to its challenge functions. Takes seconds.
+fn prepare_player(player: str, timeout_ms: u32) -> str needs { JsC } fails { JsError } {
+    let text = 0u64
+    let len = 0u64
+    let ok = JsC.prepare(std.bytes.of_str(player), timeout_ms, mut text, mut len)
+    finish(ok, text, len)?
+}
+
+/// Loads prepared player code into a new engine. The caller closes the engine.
+fn open_player(code: str, timeout_ms: u32) -> u64 needs { JsC } fails { JsError } {
+    let engine = JsC.open()
+    if engine == 0u64 { fail JsError { message: "JavaScript engine did not start" } }
+    let text = 0u64
+    let len = 0u64
+    let ok = JsC.load(engine, std.bytes.of_str(code), timeout_ms, mut text, mut len)
+    let _ = finish(ok, text, len) catch {
+        JsError { message } => {
+            JsC.close(engine)
+            fail JsError { message }
+        },
+    }
+    engine
+}
+
+fn close_engine(engine: u64) needs { JsC } { JsC.close(engine) }
+
+enum Challenge { N, Sig }
+
+fn solve_one(engine: u64, kind: Challenge, challenge: str, timeout_ms: u32) -> str needs { JsC } fails { JsError } {
+    let text = 0u64
+    let len = 0u64
+    let sig = if kind is .Sig { 1u32 } else { 0u32 }
+    let ok = JsC.solve(engine, sig, std.bytes.of_str(challenge), timeout_ms, mut text, mut len)
+    finish(ok, text, len)?
+}

@@ -598,7 +598,7 @@ priv fn worker_search(seq: u64, query: str, session: Option<ytm.auth.Session>, r
 
 /// A person waits for a clicked track, so it starts at once and the proxy checks the URL while it
 /// plays. A prefetched one is checked here, where a refused URL costs nobody time.
-priv fn resolve_stream_once(video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, prefetch: bool) -> ytm.innertube.StreamResult needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.innertube.Solver } fails { ytm.innertube.Error } {
+priv fn resolve_stream_once(video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, prefetch: bool) -> ytm.innertube.StreamResult needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.js.Solver } fails { ytm.innertube.Error } {
     if force { return ytm.innertube.stream_fresh_with_quality(video_id, session, quality)? }
     let first = ytm.innertube.stream_detailed_with_quality(video_id, session, quality)?
     if !prefetch || first.path is .YtDlp || ytm.innertube.validate(first.stream) { return first }
@@ -606,7 +606,7 @@ priv fn resolve_stream_once(video_id: str, session: Option<ytm.auth.Session>, qu
     ytm.innertube.stream_fresh_with_quality(video_id, session, quality)?
 }
 
-priv fn worker_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.innertube.Solver } {
+priv fn worker_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.js.Solver } {
     let prefetch = is_prefetch_gen(gen)
     match ytm.offline.offline_stream(ytm.offline.downloads_root(), video_id) {
         .Some(local) => {
@@ -1239,7 +1239,7 @@ priv fn worker_find_account(seq: u64, session: ytm.auth.Session, results: std.sy
     let _ = results.try_send(Msg.AccountFound { seq: seq, account: ytm.auth.find_account(session) })
 }
 
-priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>, latest_search: std.sync.Atomic<u64>, latest_stream: std.sync.Atomic<u64>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>, latest_search: std.sync.Atomic<u64>, latest_stream: std.sync.Atomic<u64>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
     match move job {
         Job.Quit => return false,
         Job.ReloadAuth => {
@@ -1347,7 +1347,7 @@ pub fn worker_loop(
     done: std.sync.Atomic<u64>,
     latest_search: std.sync.Atomic<u64>,
     latest_stream: std.sync.Atomic<u64>,
-) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.js.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
     loop {
         if std.sync.Atomic.load(quit, std.sync.Ordering.Acquire) != 0u64 { break }
         let r = jobs.recv_timeout(50_000_000u64)
