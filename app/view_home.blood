@@ -1,0 +1,107 @@
+namespace ytm
+
+pub fn home_page(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    if s.shelves.is_empty() {
+        let hint = if s.live && !s.home_loaded { "Loading…" } else { "Nothing here yet" }
+        v.col(
+            "home-empty",
+            ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center },
+            |mut v| {
+                let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
+                v.label_styled(hint, st)
+            },
+        )
+        return
+    }
+    let content_w = v.vp().w - 636.0
+    let inner_w = if content_w > 100.0 { content_w } else { 300.0 }
+    v.col("home", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+        v.scroll("home-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col(
+                "home-content",
+                ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 32.0 }
+                    gap: 28.0
+                },
+                |mut v| {
+                    for i in 0..s.shelves.len() {
+                        shelf(mut v, s, i, inner_w)
+                    }
+                },
+            )
+        })
+    })
+}
+
+priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
+    let pal = ytm.theme.palette()
+    let sh = s.shelves[ix]
+    let all_tracks = true
+    for item in sh.items {
+        if item is .Coll(_) { all_tracks = false }
+    }
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        let title_st = v.style(ui.Style { font: ytm.theme.font(18.0, 700u16), color: .Some(pal.text) })
+        v.label_styled(sh.title, title_st)
+        if all_tracks {
+            track_shelf(mut v, s, ix, inner_w)
+        } else {
+            card_shelf(mut v, s, ix)
+        }
+    })
+}
+
+priv fn track_shelf(mut v: ui.View<Msg>, s: AppState, shelf_ix: u64, inner_w: f32) {
+    let tracks: Vec<ytm.model.Track> = []
+    let sh = s.shelves[shelf_ix]
+    let limit = if sh.items.len() < 8u64 { sh.items.len() } else { 8u64 }
+    let k: u64 = 0u64
+    while k < limit {
+        if sh.items[k] is .Song(t) { tracks.push(t.clone()) }
+        k += 1u64
+    }
+    let col_w = (inner_w - 16.0) / 2.0
+    let text_w = if col_w > 150.0 { col_w - 146.0 } else { 60.0 }
+    v.row("track-shelf", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        v.col("left", ui.Box { w: .Fill, h: .Hug, min_w: 0.0 }, |mut v| {
+            let i: u64 = 0u64
+            while i < tracks.len() {
+                track_row(mut v, s, tracks[i].clone(), i, text_w, true, Msg.PlayTrackId { id: tracks[i].id.clone() }, .List, "", .None)
+                i += 2u64
+            }
+        })
+        v.col("right", ui.Box { w: .Fill, h: .Hug, min_w: 0.0 }, |mut v| {
+            let i: u64 = 1u64
+            while i < tracks.len() {
+                track_row(mut v, s, tracks[i].clone(), i, text_w, true, Msg.PlayTrackId { id: tracks[i].id.clone() }, .List, "", .None)
+                i += 2u64
+            }
+        })
+    })
+}
+
+priv fn card_shelf(mut v: ui.View<Msg>, s: AppState, shelf_ix: u64) {
+    let sh = s.shelves[shelf_ix]
+    let strip = v.open_stack("strip", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } })
+    defer v.end(move strip)
+    v.scroll_x(
+        "card-strip",
+        ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } },
+        |mut v| {
+            v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: 220.0 }, gap: 16.0 }, |mut v| {
+                for j in 0..sh.items.len() {
+                    let item = sh.items[j]
+                    if item is .Song(t) {
+                        track_card(mut v, s, j, t.clone())
+                    } else if item is .Coll(c) {
+                        collection_card(mut v, s, j, c.clone())
+                    }
+                }
+            })
+        },
+    )
+    ytm.theme.edge_fade(mut v)
+}

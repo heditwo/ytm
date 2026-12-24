@@ -1,0 +1,11 @@
+namespace repro.j_tests
+
+test "system font slots can be rebound with Window.font on Linux" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(80.0, 40.0, "font", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        assert sh.is_open()
+        let ok = sh.font(ui.FACE_REGULAR, "DejaVu Sans", 0u8)
+        sh.close()
+        assert ok
+    }
+}

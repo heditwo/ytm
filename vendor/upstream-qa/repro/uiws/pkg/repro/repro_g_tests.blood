@@ -1,0 +1,55 @@
+namespace repro.g_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+struct App { image: ui.ImageId }
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
+        let st = v.style(ui.Style { radius: 24.0, corners: .Rounded, clip_children: true })
+        v.image_styled("img", ui.Size { w: 80.0, h: 80.0 }, s.image, st)
+    })
+}
+
+fn is_red(px: buf<u8>, w: u64, x: u64, y: u64) -> bool {
+    let b = (y * w + x) * 4u64
+    px[b + 2u64] > 180u8 && px[b + 1u64] < 100u8 && px[b] < 100u8
+}
+
+fn is_dark(px: buf<u8>, w: u64, x: u64, y: u64) -> bool {
+    let b = (y * w + x) * 4u64
+    px[b + 2u64] < 60u8 && px[b + 1u64] < 60u8 && px[b] < 60u8
+}
+
+test "rounded image corners are clipped on Linux headless wgpu" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(80.0, 80.0, "imgclip", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        assert sh.is_open()
+        let rgba: Vec<u8> = []
+        for _i in 0..(64u64 * 64u64) {
+            rgba.push(230u8)
+            rgba.push(40u8)
+            rgba.push(40u8)
+            rgba.push(255u8)
+        }
+        let img = ui.Window.upload_image(mut sh, rgba.view_of(), 64u64, 64u64)
+        assert !img.is_none()
+        let sc = ui.Scene.new<Msg>(80.0, 80.0)
+        sc.invalidate()
+        let st = App { image: img }
+        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        let px: buf<u8> = std.buf.filled<u8>(160u64 * 160u64 * 4u64, 0u8)
+        let n = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 160u64 * 160u64 * 4u64)
+            sh.read_pixels(mut dst)
+        }
+        assert n == 160u64 * 160u64 * 4u64
+        sh.close()
+        assert is_red(px, 160u64, 80u64, 80u64)
+        assert is_dark(px, 160u64, 2u64, 2u64)
+        assert is_dark(px, 160u64, 157u64, 157u64)
+    }
+}

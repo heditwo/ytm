@@ -1,0 +1,11 @@
+namespace bench.parse
+
+test "parses the 236 KiB search response fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/search.json")?
+        assert text.len() == 241680u64
+        let r = ytm.innertube.parse_search_response("daft punk", text)?
+        assert r.songs.len() == 5u64
+        assert r.albums.len() == 3u64
+    }
+}

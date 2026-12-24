@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+repro.g_tests.rounded image corners are clipped on Linux headless wgpu (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in repro:repro.g_tests.rounded image corners are clipped on Linux headless wgpu#f393af78e441 (pkg/repro/repro_g_tests.blood:52)
+
+  rerun: blood test 'repro.g_tests.rounded image corners are clipped on Linux headless wgpu' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

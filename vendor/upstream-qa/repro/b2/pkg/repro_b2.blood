@@ -1,0 +1,19 @@
+namespace repro_b2
+
+pub extern service Wgpu {
+    fn probe() -> i32 = "repro_b2_probe"
+}
+
+pub service Probe {
+    fn probe() -> i32
+}
+
+pub layer Probe.Live: Probe needs { Wgpu } {
+    fn probe() -> i32 { Wgpu.probe() }
+}
+
+pub fn main() -> u8 {
+    provide { Probe.Live } {
+        if Probe.probe() == 1 { 0u8 } else { 1u8 }
+    }
+}

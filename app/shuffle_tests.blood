@@ -1,0 +1,106 @@
+namespace ytm
+
+priv fn tune(id: str) -> ytm.model.Track { ytm.model.Track { id: id.clone(), title: "Song $id", artists: "Artist" } }
+
+priv fn tunes(prefix: str, n: u64) -> Vec<ytm.model.Track> {
+    let out: Vec<ytm.model.Track> = []
+    for i in 0u64..n { out.push(tune("$prefix$i")) }
+    out
+}
+
+priv fn ids(tracks: Vec<ytm.model.Track>) -> str {
+    let out = ""
+    for t in tracks { out.push("${t.id} ") }
+    out
+}
+
+priv fn playing(n: u64, index: u64) -> AppState {
+    let s = AppState { now_ms: 12_345u64 }
+    play_queue_from(mut s, tunes("q", n), index)
+    s
+}
+
+priv fn now_id(s: AppState) -> str {
+    match s.playback.index() { .Some(i) => s.playback.queue[i].id.clone(), .None => "" }
+}
+
+test "shuffle mixes the songs after the current one and off puts them back" {
+    let s = playing(30u64, 4u64)
+    let cmds = ui.Cmds.new<Msg>()
+    let before = ids(s.playback.queue)
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert s.playback.current is .Some(4u64)
+    assert now_id(s) == "q4"
+    for i in 0u64..5u64 { assert s.playback.queue[i].id == "q$i" }
+    assert ids(s.playback.queue) != before
+    assert s.playback.queue.len() == 30u64
+    // Each song plays once: next goes down the shuffled queue.
+    let second = s.playback.queue[5].id.clone()
+    on(mut s, Msg.NextTrack, mut cmds)
+    assert now_id(s) == second
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert ids(s.playback.queue) == before
+    assert now_id(s) == second
+    assert s.playback.shuffle_original is .None
+}
+
+test "a list that starts with shuffle on plays the chosen song first and restores" {
+    let s = AppState { now_ms: 99u64 }
+    s.playback.shuffle = true
+    play_queue_from(mut s, tunes("a", 20u64), 7u64)
+    assert now_id(s) == "a7"
+    assert ids(s.playback.queue) != ids(tunes("a", 20u64))
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert ids(s.playback.queue) == ids(tunes("a", 20u64))
+    assert s.playback.current is .Some(7u64)
+}
+
+test "queue changes during shuffle keep their place in the original order" {
+    let s = playing(6u64, 1u64)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    on(mut s, Msg.PlayNext { track: tune("next") }, mut cmds)
+    assert s.playback.queue[2].id == "next"
+    on(mut s, Msg.AddToQueue { track: tune("last") }, mut cmds)
+    assert s.playback.queue[7].id == "last"
+    let gone = 0u64
+    for i in 0..s.playback.queue.len() { if s.playback.queue[i].id == "q4" { gone = i } }
+    on(mut s, Msg.RemoveFromQueue { index: gone }, mut cmds)
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert ids(s.playback.queue) == "q0 q1 next q2 q3 q5 last "
+    assert now_id(s) == "q1"
+}
+
+test "a radio is shuffled when it arrives and restored in its own order" {
+    let s = AppState { live: true, now_ms: 5u64 }
+    s.playback.shuffle = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayTrack { track: tune("x") }, mut cmds)
+    on(mut s, Msg.AutoplayLoaded { seq: s.autoplay_seq, video_id: "x", tracks: tunes("r", 25u64) }, mut cmds)
+    assert now_id(s) == "x"
+    assert ids(s.playback.queue) != "x ${ids(tunes("r", 25u64))}"
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert ids(s.playback.queue) == "x ${ids(tunes("r", 25u64))}"
+}
+
+test "the same song twice keeps the playing one near its place" {
+    let s = AppState { now_ms: 3u64 }
+    play_queue_from(mut s, [tune("a"), tune("b"), tune("a"), tune("c")], 2u64)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    assert ids(s.playback.queue) == "a b a c "
+    assert s.playback.current is .Some(2u64)
+}
+
+test "a crossfade lands on its song after the queue is shuffled" {
+    let s = playing(12u64, 0u64)
+    s.crossfading = true
+    s.crossfade_next_index = 1u64
+    s.crossfade_next_id = "q1"
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ToggleShuffle, mut cmds)
+    on(mut s, Msg.CrossfadeSwitched, mut cmds)
+    assert now_id(s) == "q1"
+}

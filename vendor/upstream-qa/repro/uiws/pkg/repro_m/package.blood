@@ -1,0 +1,7 @@
+Package {
+    name: "repro_m"
+    caps: []
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+    ]
+}

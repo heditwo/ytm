@@ -1,0 +1,28 @@
+namespace repro_h
+
+@derive(Copy, Eq)
+enum Msg { Click }
+
+@derive(Copy)
+struct St { clicked: bool = false }
+
+fn draw(s: St, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(if s.clicked {
+        ui.Color.srgb(0u8, 200u8, 0u8, 1.0)
+    } else {
+        ui.Color.srgb(200u8, 0u8, 0u8, 1.0)
+    }) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
+        v.button("b", "Click", Msg.Click)
+    })
+}
+
+fn on(mut s: St, move m: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move m { Msg.Click => s.clicked = true }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("repro_h", 200.0, 120.0, St {}, draw, on)
+    }
+}

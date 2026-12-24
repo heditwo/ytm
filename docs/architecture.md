@@ -1,184 +1,151 @@
 # Architecture
 
-## Crates
+## Packages
 
 ```mermaid
-flowchart TB
-    subgraph ytm["crates/ytm"]
-        main["main.rs"]
-        ui["ui/"]
-        app["app/"]
-        cli["cli.rs"]
-    end
-    subgraph core["crates/ytm-core"]
-        client["Client"]
-        catalog["Catalog"]
-        streams["Streams"]
-        innertube["innertube"]
-        challenge["challenge"]
-        preprocess["preprocess"]
-        engine["engine"]
-        auth["auth"]
-        library["Library"]
-        artwork["Artwork"]
-        player["Player"]
-        media["MediaControls"]
-    end
-    main --> app & ui & cli
-    ui --> app
-    app --> client & player & media
-    cli --> client
-    client --> catalog & streams & auth & library & artwork
-    catalog & auth --> rustypipe["rustypipe"]
-    streams --> innertube & challenge & ytdlp["yt-dlp"]
-    innertube --> rustypipe
-    challenge --> preprocess & engine
+flowchart LR
+    app["app: state, navigation, workers"] --> views & theme & innertube & offline & system & player & mpris
+    views["views/*: settings, library, artist, explore, lyrics, downloads, menus"] --> theme
+    theme["theme: palette, fonts, icons"] --> ui
+    app --> ui["vendor/ui: pkg/ui with our patches"]
+    innertube["innertube: catalog, library, edits, streams"] --> auth & js
+    js["js: QuickJS and the challenge solver"]
+    offline["offline: range proxy, audio cache, downloads, library.db"] --> innertube
+    system["system: commands, updates, install, Discord"] --> auth
+    auth["auth: cookies, account, sign-in, settings, paths"]
+    player["player: libmpv, crossfade"]
+    mpris["mpris: D-Bus and Windows media controls"]
 ```
 
-`ytm-core` has no UI dependency. `Client` owns the tokio runtime and rustypipe client; methods block. `ui/` holds pure views over `&State`; `app/` holds state and actions. Sign-in/out go through `Client` because both clear cached URLs.
+All packages use `model` (plain data and the version). C code is only in shims next to the package that needs it, and in `js/quickjs`.
 
 ## Threads
 
+The UI thread holds all state. It never waits for the network or the disk.
+
 ```mermaid
 sequenceDiagram
-    participant UI as UI (Rune)
-    participant Pool as task pool
-    participant Core as ytm-core
-    participant Mpv as mpv
-    UI->>Pool: spawn(work)
-    Pool->>Core: streams().resolve(id)
-    Core-->>Pool: Stream
-    Pool->>Mpv: player.load(stream)
-    Pool->>UI: AppHandle::update
-    Mpv-->>UI: Live<f32> progress (~15/s)
-    Mpv->>UI: AppHandle::update on duration, pause, end
+    participant UI as UI thread
+    participant L as Worker lanes
+    participant P as Range proxy
+    participant M as mpv
+    UI->>L: Job (search, resolve, cover, download)
+    L-->>UI: Msg
+    UI->>M: load http://127.0.0.1/…
+    M->>P: ranges
+    P-->>M: audio, also written to the cache
+    M-->>UI: position, end
 ```
 
-- UI thread never waits on network or disk; `app::spawn` returns results via `AppHandle::update`.
-- Search uses Rune's `Latest`: debounced, newest answer wins.
-- Progress uses `Live` values; the bar updates without `view`.
-- A play sequence number discards stale requests after a newer click.
+There are lanes for streams, pages, covers and downloads. A result has a sequence number, so an old one is dropped after a newer click.
 
 ## Streams
 
 YouTube Music has no public API. ytm sends InnerTube player requests:
 
-|Session|Client|Formats|Notes|
-|---|---|---|---|
-|Signed in|`web_music` (`WEB_REMIX`) + session|774 Opus, ~256 kbps with Premium|No PO token|
-|Signed out|`VISIONOS`|251 Opus, ~130 kbps|No PO token. Some visitor IDs refuse ranges past 1 MiB; ytm retries with a fresh ID (max four). TV clients fail.|
+| Session | Client | Formats | Notes |
+| --- | --- | --- | --- |
+| Signed in | `WEB_REMIX` with cookies | Opus, about 256 kbps with Premium | URLs always have challenges |
+| Signed out | `VISIONOS` | Opus, about 130 kbps | Some connections get a bot check; ytm retries on a new one |
 
-URLs carry challenges `n` (wrong values throttle) and `sig` (missing values fail). Player script: ~3 MB, changes weekly.
-
-ytm uses yt-dlp/ejs solvers (Unlicense, vendored in `crates/ytm-core/vendor/ejs/`):
-
-1. Once per player version, an external JS runtime (next to `ytm`, then `PATH`) extracts both functions; cache `players/`, newest three.
-2. Embedded QuickJS (rquickjs) thread answers in under 1 ms.
+Challenges: `n` (a wrong value slows the download) and `sig` (a missing value fails). The answers come from two functions in YouTube's player script, about 3 MB, which changes about once a week.
 
 ```mermaid
 sequenceDiagram
-    participant S as Streams
-    participant I as iframe_api
+    participant S as innertube
     participant C as players/ cache
-    participant R as JS runtime
-    participant E as QuickJS
+    participant J as QuickJS (in ytm)
     participant A as Player API
-    participant M as mpv
-    S->>I: player version (every 30 min)
+    S->>S: player version (every 30 min)
     alt new version
-        S->>C: find .js/.sts
-        alt cached
-            C-->>S: player, signatureTimestamp
-        else
-            S->>S: fetch base.js
-            S->>R: preprocess (yt-dlp/ejs)
-            R-->>S: challenge functions
-            S->>C: write .js/.sts
-        end
-        S->>E: load (~0.6 s)
+        S->>J: prepare(player script), 4 s or more
+        J-->>C: its two functions
     end
-    S->>A: request (web_music signed in, VISIONOS signed out)
+    S->>J: load, 0.3 s
+    S->>A: player request
     A-->>S: formats
-    S->>E: solve n, sig
-    E-->>S: <1 ms
-    S->>A: URL with answers
-    S->>M: play URL
+    S->>J: solve n, sig
+    J-->>S: 2 ms
 ```
 
-|Step|Time|
-|---|---|
-|Preprocess new player (Node/Deno/`qjs` 0.18)|0.69/0.76/4.5 s|
-|Load player in QuickJS|~0.6 s|
-|Answer `n`, `sig`|<1 ms|
-|Resolve track, ytm cache|0.12–0.18 s|
-|Resolve track, yt-dlp + Deno/QuickJS|~5/~15 s|
+- The solver is yt-dlp's [ejs](https://github.com/yt-dlp/ejs) (`js/ejs`), compiled into the program with QuickJS-ng.
+- Player code runs in the ytm process, but gets no file, network or process functions. A deadline and a memory limit stop bad code.
+- While ytm prepares a new version, tracks use the previous one. With none, a signed-in user gets a signed-out stream.
+- If the player API fails, ytm runs `yt-dlp` from its own folder or `PATH`. yt-dlp wants a JavaScript runtime of its own: `deno`, `node` or `bun` from `PATH`, or `qjs.exe` in the Windows zip.
 
-On failure, `Streams` falls back to yt-dlp, with `--js-runtimes quickjs:<path>` when `qjs.exe` is next to `ytm.exe`. URLs cache in memory and `streams/urls.json`. The next track resolves during playback, hovered rows after 150 ms (max two). `Streams::warm_up` runs at startup off the UI thread.
+A stream goes through a local proxy, which asks for ranges twice when the first answer is slow, gets a new URL after a 403, and continues after an early end.
 
-### Caches
-
-```mermaid
-flowchart LR
-    r["resolve(id)"] --> a{"audio cached?"}
-    a -- yes --> f["file (~60 µs)"]
-    a -- no --> m{"URL cached?"}
-    m -- yes --> u["URL"]
-    m -- no --> d{"urls.json valid?"}
-    d -- yes --> u
-    d -- no --> n["player API (~0.15 s) or yt-dlp"]
-    n --> u
-    p["playing"] --> k["keep(id): 10 MiB ranges"]
-    k --> af["audio file"]
-```
-
-- **URLs:** `streams/urls.json`: track ID → URL, user agent, gain, expiry. Sign-in/out clear it.
-- **Audio:** played tracks only, never prefetched. Write `.part`, rename when complete; failure leaves nothing. Above 2 GiB, least recently played evict first. Cached tracks play from disk, no network.
-
-rquickjs 0.9 is pinned to rustypipe's version; two QuickJS builds in one binary clash on C symbols.
+Order for a track: download, audio cache, URL cache, player API, yt-dlp. The next track and rows under the pointer resolve in advance.
 
 ## Sign-in
 
-Google turned off TV device-code flow for third-party clients and blocks embedded web views, so ytm signs in through a real browser.
+Google blocks sign-in in embedded views, so ytm opens a real browser with a private profile, reads its cookies after sign-in, and deletes the profile. Only youtube.com cookies are kept.
+
+- `Set-Cookie` headers from YouTube update `cookies.txt`, which keeps the session alive.
+- A browser session can hold several Google accounts. `account.json` says which one is active.
+- Sign-out removes the cookies and everything that came with the session. Settings, library and downloads stay.
+
+## Data
+
+Paths are in `auth/store.blood`. Files are mode 600 and folders 700 on Linux.
+
+The formats are those of v0.1.x, which was written in Rust. Keep them readable for it:
+
+| File | Rule |
+| --- | --- |
+| `settings.json` | Members that this version does not know are kept. |
+| `library.db` | Same schema, WAL mode. |
+| `downloads/tracks/ID.json` | One record per audio file. v0.1.x deletes audio without one. |
+| `downloads/collections.json`, `queue.json` | Collections and waiting downloads. |
+| `cache/audio/ID.json` | Gain. `played_at` is ours; without it the file's time counts. |
+| `cache/players/ID.js`, `ID.sts` | Prepared player code and its timestamp. |
+| `rustypipe_cache.json` | Second copy of the v0.1.x session. Read for the active account; removed on sign-out and sign-in. |
+
+## Updates
 
 ```mermaid
 sequenceDiagram
     participant Y as ytm
-    participant W as Chromium (private profile)
-    participant G as Google
-    Y->>W: --user-data-dir=<private> --remote-debugging-port=0 --app=<sign-in URL>
-    W->>G: user signs in (2FA)
-    G-->>W: redirect to music.youtube.com, LOGIN_INFO cookie
-    loop every 0.5 s
-        Y->>W: Storage.getCookies
+    participant G as GitHub releases
+    Y->>G: releases/latest
+    G-->>Y: v0.3.0, archive, SHA256SUMS
+    Y->>Y: download, check SHA-256
+    alt Linux
+        Y->>Y: replace the ytm file (rename)
+    else Windows
+        Y->>Y: rename files to NAME.old, add the new ones
     end
-    Y->>W: Browser.close
-    Y->>Y: keep youtube.com cookies (mode 600)
+    Y->>Y: Restart: start the new version, end this one
+    Y->>Y: new version deletes *.old
 ```
 
-`auth/browser.rs` finds Chromium, Chrome, Brave, Edge or Vivaldi on `PATH` on Linux; on Windows also in Program Files and Local AppData (Edge ships with Windows). A private profile keeps user cookies untouched; Chrome and Edge on Windows would rotate a shared session. `ytm login cookies.txt` works without a browser.
+Older versions install newer releases with their own code, so these are fixed:
 
-Only youtube.com cookies are kept, in rustypipe's cache and `cookies.txt`, owner-readable.
+- Tags `v1.2.3`, assets `ytm-linux-x86_64.tar.gz`, `ytm-windows-x86_64.zip` and `SHA256SUMS`.
+- Linux: only the file `ytm` is taken from the archive, so everything else must be in it or in system libraries. `tools/build-linux.sh` checks this.
+- Windows: the zip has no folders. Each file goes next to `ytm.exe`.
 
-## Media keys
-
-Media keys must work while another app has focus, so ytm uses OS media controls.
-
-|Platform|Service|Code|
-|---|---|---|
-|Linux|MPRIS on D-Bus, `org.mpris.MediaPlayer2.ytm`|`media_controls/linux.rs` (souvlaki)|
-|Windows|System Media Transport Controls|`media_controls/windows.rs`|
-
-SMTC needs the window handle, which Rune does not expose, so ytm drives `MediaPlayer` directly and disables automatic command handling. Commands go from a system thread to the UI thread via `AppHandle::update`. The app publishes track and playback state; widgets interpolate position.
-
-Focused-window media keys are handled on Linux only (`MediaControls::OWNS_FOCUSED_KEYS`); on Windows they also reach SMTC.
+Releases are built for baseline x86-64. Blood's default needs AVX2.
 
 ## Platforms
 
-||Linux|Windows|
-|---|---|---|
-|Files|XDG: `~/.local/share/ytm`, `~/.cache/ytm`|`%LOCALAPPDATA%\ytm`|
-|Private files|Mode 600|Per-user folder restricts them|
-|libmpv|System `libmpv.so`|`libmpv-2.dll` next to `ytm.exe`; `MPV_LIB_DIR` at build|
-|Helpers|`yt-dlp` + Deno/Node/Bun/`qjs` on `PATH` (runtime only for new players)|`yt-dlp.exe`, `qjs.exe` next to `ytm.exe`, no console. A helper next to the executable wins everywhere.|
-|Console|Normal|GUI; `ytm login` attaches to terminal|
-|C runtime|System|Linked into `ytm.exe`|
+| | Linux | Windows |
+| --- | --- | --- |
+| Window | Wayland or X11, Vulkan (wgpu) | Win32, Direct3D 12, DirectWrite |
+| Titlebar | The desktop's; X11 on GNOME, which gives Wayland windows none | Drawn by ytm |
+| libmpv | System library | `libmpv-2.dll`, loaded at run time |
+| Media keys | MPRIS, `org.mpris.MediaPlayer2.ytm` | System Media Transport Controls |
+| TLS | Blood's own, system roots | Same; updates use WinHTTP |
+| Install | `~/.local/bin`, desktop entry | `%LOCALAPPDATA%\Programs\ytm`, Start menu, uninstall entry |
+
+Paths use `/` in code on both systems. `ytm.auth.native_path` converts text that other programs read.
+
+## pkg/ui
+
+`vendor/ui` is Blood 0.0.19's UI package with the patches in `vendor/patches`: text and image fixes, pointer events, scrolling, the Windows titlebar and faster frames. Issue drafts for the Blood team are in [vendor/upstream-qa/REPORT.md](../vendor/upstream-qa/REPORT.md).
+
+Blood 0.0.19 limits to know about:
+
+- A package that does not compile stops `blood check` and `blood test` for the whole workspace.
+- HTTP requests cannot be cancelled. The client has HTTP/1.1 and IPv4 only, and its TLS code has had no audit.
+- `tools/cc/clang` wraps the compiler, because Blood passes a flag that breaks pkg/ui on Linux.

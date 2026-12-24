@@ -1,0 +1,504 @@
+namespace ytm.offline
+
+@derive(Eq)
+pub struct Play {
+    pub track: ytm.model.Track
+    pub played_at: i64
+}
+
+pub linear struct Library {
+    priv db: bsqlite.Database
+}
+
+const SCHEMA: str = """
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    CREATE TABLE IF NOT EXISTS tracks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        artists TEXT NOT NULL,
+        artist_links TEXT,
+        album TEXT,
+        album_id TEXT,
+        duration INTEGER,
+        cover TEXT
+    );
+    CREATE TABLE IF NOT EXISTS plays (
+        track_id TEXT NOT NULL REFERENCES tracks(id),
+        played_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS plays_by_track ON plays(track_id, played_at);
+    CREATE TABLE IF NOT EXISTS liked (
+        position INTEGER PRIMARY KEY,
+        track_id TEXT NOT NULL REFERENCES tracks(id)
+    );
+    CREATE TABLE IF NOT EXISTS reported_plays (
+        track_id TEXT NOT NULL,
+        reported_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS reported_plays_by_track ON reported_plays(track_id, reported_at);
+"""
+
+const SAVE_TRACK_SQL: str = """
+INSERT INTO tracks (id, title, artists, artist_links, album, album_id, duration, cover)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ON CONFLICT(id) DO UPDATE SET
+    title = excluded.title, artists = excluded.artists, artist_links = excluded.artist_links,
+    album = excluded.album, album_id = excluded.album_id,
+    duration = excluded.duration, cover = excluded.cover
+"""
+
+const INSERT_PLAY_SQL: str = "INSERT INTO plays (track_id, played_at) VALUES (?1, ?2)"
+
+const RECENT_SQL: str = """
+SELECT t.id, t.title, t.artists, t.artist_links, t.album, t.album_id, t.duration, t.cover
+FROM tracks t
+JOIN (SELECT track_id, MAX(played_at) AS last FROM plays GROUP BY track_id) p
+  ON p.track_id = t.id
+ORDER BY p.last DESC
+LIMIT ?1
+"""
+
+const LIKED_SQL: str = """
+SELECT t.id, t.title, t.artists, t.artist_links, t.album, t.album_id, t.duration, t.cover
+FROM liked l
+JOIN tracks t ON t.id = l.track_id
+ORDER BY l.position
+"""
+
+const UNREPORTED_SQL: str = """
+SELECT t.id, t.title, t.artists, t.artist_links, t.album, t.album_id, t.duration, t.cover, p.played_at
+FROM plays p
+JOIN tracks t ON t.id = p.track_id
+LEFT JOIN (
+    SELECT track_id, MAX(reported_at) AS last FROM reported_plays GROUP BY track_id
+) r ON r.track_id = p.track_id
+WHERE r.last IS NULL OR p.played_at > r.last
+ORDER BY p.played_at DESC, t.id
+LIMIT ?1
+"""
+
+/// Default database path: `$XDG_DATA_HOME/ytm/library.db` or `~/.local/share/ytm/library.db`.
+pub fn library_path() -> str needs { std.sys.Env } {
+    std.path.join(ytm.auth.data_dir(), "library.db")
+}
+
+pub fn Library.open_default() -> Library needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    Library.open(library_path())?
+}
+
+pub fn Library.open_in(root: str) -> Library needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    Library.open(std.path.join(root, "library.db"))?
+}
+
+pub fn Library.open(path: str) -> Library needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let attempts: u64 = 0
+    while attempts < 500u64 {
+        let opened: Option<Library> = try {
+            let db = bsqlite.Database.open_rw_trusted(path)?
+            db.set_busy_timeout(std.time.seconds(5))
+            let _ = try {
+                let _ = db.exec(SCHEMA)?
+                migrate_tracks(mut db)?
+                true
+            } catch {
+                e => {
+                    bsqlite.Database.close(move db)
+                    fail e
+                }
+            }
+            .Some(Library { db: move db })
+        } catch {
+            bsqlite.Error.Busy => .None,
+            e => fail e,
+        }
+        match move opened {
+            .Some(lib) => return move lib,
+            .None => {},
+        }
+        attempts += 1
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail bsqlite.Error.Busy
+}
+
+pub fn Library.close(move lib: Library) needs { std.sys.Fs } {
+    let Library { db } = move lib
+    bsqlite.Database.close(move db)
+}
+
+priv fn tracks_sql(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'tracks'")?
+    if rows.len() == 0 { return "" }
+    row_text(rows, 0, 0)
+}
+
+priv fn migrate_tracks(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = tracks_sql(mut db)?
+    if !sql.contains("artist_links") {
+        let _ = db.exec("ALTER TABLE tracks ADD COLUMN artist_links TEXT")?
+    }
+    if !sql.contains("album_id") {
+        let _ = db.exec("ALTER TABLE tracks ADD COLUMN album_id TEXT")?
+    }
+}
+
+pub fn Library.record_play(mut lib: Library, track: ytm.model.Track, at: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.transaction_immediate(mut lib.db, { db =>
+        save_track(mut db, track)?
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track.id), .Int(at)]
+        let _ = db.exec_params(INSERT_PLAY_SQL, params.view_of())?
+    })?
+}
+
+
+/// Unix seconds from the host clock, clamped to i64.
+pub fn now_seconds() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+pub fn Library.record_play_now(mut lib: Library, track: ytm.model.Track) -> i64 needs { std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
+    let at = now_seconds()
+    lib.record_play(track, at)?
+    at
+}
+
+pub fn Library.mark_reported_now(mut lib: Library, track_id: str) -> i64 needs { std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
+    let at = now_seconds()
+    lib.mark_reported(track_id, at)?
+    at
+}
+
+pub fn Library.recently_played(mut lib: Library, limit: u64) -> Vec<ytm.model.Track> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64())]
+    let rows = lib.db.query_params(RECENT_SQL, params.view_of())?
+    tracks_from_rows(rows)
+}
+
+pub fn Library.set_liked(mut lib: Library, tracks: [ytm.model.Track]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.transaction_immediate(mut lib.db, { db =>
+        let _ = db.exec("DELETE FROM liked")?
+        for i in 0..tracks.len() {
+            save_track(mut db, tracks[i])?
+            let params: Vec<bsqlite.OwnedVal> = [.Int(i.to_i64()), bsqlite.OwnedVal.text(tracks[i].id)]
+            let _ = db.exec_params("INSERT INTO liked (position, track_id) VALUES (?1, ?2)", params.view_of())?
+        }
+    })?
+}
+
+pub fn Library.set_liked_track(mut lib: Library, track: ytm.model.Track, liked: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.transaction_immediate(mut lib.db, { db =>
+        if liked {
+            save_track(mut db, track)?
+            if !liked_contains(mut db, track.id)? {
+                let pos = next_liked_position(mut db)?
+                let params: Vec<bsqlite.OwnedVal> = [.Int(pos), bsqlite.OwnedVal.text(track.id)]
+                let _ = db.exec_params("INSERT INTO liked (position, track_id) VALUES (?1, ?2)", params.view_of())?
+            }
+        } else {
+            let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track.id)]
+            let _ = db.exec_params("DELETE FROM liked WHERE track_id = ?1", params.view_of())?
+        }
+    })?
+}
+
+pub fn Library.is_liked(mut lib: Library, track_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    liked_contains(mut lib.db, track_id)?
+}
+
+pub fn Library.liked_tracks(mut lib: Library) -> Vec<ytm.model.Track> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = lib.db.query(LIKED_SQL)?
+    tracks_from_rows(rows)
+}
+
+pub fn Library.mark_reported(mut lib: Library, track_id: str, at: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track_id), .Int(at)]
+    let _ = lib.db.exec_params("INSERT INTO reported_plays (track_id, reported_at) VALUES (?1, ?2)", params.view_of())?
+}
+
+pub fn Library.reported_since(mut lib: Library, since: i64) -> Map<str, i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(since)]
+    let rows = lib.db.query_params(
+        "SELECT track_id, MAX(reported_at) FROM reported_plays WHERE reported_at >= ?1 GROUP BY track_id",
+        params.view_of(),
+    )?
+    let out = Map.new<str, i64>()
+    for i in 0..rows.len() {
+        let id = row_text(rows, i, 0)
+        let at = row_int(rows, i, 1) ?? 0
+        out.insert(move id, at)
+    }
+    out
+}
+
+/// Plays newer than the latest report for their track, newest first.
+pub fn Library.unreported_plays(mut lib: Library, limit: u64) -> Vec<Play> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64())]
+    let rows = lib.db.query_params(UNREPORTED_SQL, params.view_of())?
+    let out: Vec<Play> = []
+    for i in 0..rows.len() {
+        out.push(Play { track: track_from_row(rows, i), played_at: row_int(rows, i, 8) ?? 0 })
+    }
+    out
+}
+
+priv fn liked_contains(mut db: bsqlite.Database, track_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(track_id)]
+    let rows = db.query_params("SELECT 1 FROM liked WHERE track_id = ?1 LIMIT 1", params.view_of())?
+    !rows.is_empty()
+}
+
+priv fn next_liked_position(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT COALESCE(MAX(position), -1) FROM liked")?
+    (row_int(rows, 0, 0) ?? -1) + 1
+}
+
+priv fn save_track(mut db: bsqlite.Database, track: ytm.model.Track) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let links = encode_links(track.artist_links)
+    let duration = match track.duration {
+        .Some(v) => bsqlite.OwnedVal.Int(v.to_i64()),
+        .None => bsqlite.OwnedVal.Null,
+    }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(track.id),
+        bsqlite.OwnedVal.text(track.title),
+        bsqlite.OwnedVal.text(track.artists),
+        bsqlite.OwnedVal.text(links),
+        opt_text(track.album),
+        opt_text(track.album_id),
+        duration,
+        opt_text(track.cover),
+    ]
+    let _ = db.exec_params(SAVE_TRACK_SQL, params.view_of())?
+}
+
+priv fn opt_text(value: Option<str>) -> bsqlite.OwnedVal {
+    match value {
+        .Some(s) => bsqlite.OwnedVal.text(s),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn tracks_from_rows(rows: bsqlite.RowSet) -> Vec<ytm.model.Track> {
+    let out: Vec<ytm.model.Track> = []
+    for i in 0..rows.len() { out.push(track_from_row(rows, i)) }
+    out
+}
+
+priv fn track_from_row(rows: bsqlite.RowSet, row: u64) -> ytm.model.Track {
+    let links_raw = row_opt_text(rows, row, 3) ?? ""
+    let duration: Option<u32> = match row_int(rows, row, 6) {
+        .Some(v) if v >= 0 => .Some(v.to_u32()),
+        _ => .None,
+    }
+    ytm.model.Track {
+        id: row_text(rows, row, 0),
+        title: row_text(rows, row, 1),
+        artists: row_text(rows, row, 2),
+        artist_links: parse_links(links_raw),
+        album: row_opt_text(rows, row, 4),
+        album_id: row_opt_text(rows, row, 5),
+        duration,
+        cover: row_opt_text(rows, row, 7),
+    }
+}
+
+priv fn row_text(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.rows[row].vals[col] {
+        .Text(bytes) => std.text.from_utf8_slice(bytes.view_of()) ?? "",
+        _ => "",
+    }
+}
+
+priv fn row_opt_text(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rows.rows[row].vals[col] {
+        .Null => .None,
+        .Text(bytes) => .Some(std.text.from_utf8_slice(bytes.view_of()) ?? ""),
+        _ => .None,
+    }
+}
+
+priv fn row_int(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    match rows.rows[row].vals[col] {
+        .Int(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn encode_links(links: [ytm.model.ArtistLink]) -> str {
+    let out = "["
+    for i in 0..links.len() {
+        if i > 0 { out.push(",") }
+        out.push_scalar(91)
+        match links[i].id {
+            .Some(id) => push_json_string(mut out, id),
+            .None => out.push("null"),
+        }
+        out.push_scalar(44)
+        push_json_string(mut out, links[i].name)
+        out.push_scalar(93)
+    }
+    out.push_scalar(93)
+    out
+}
+
+priv fn push_json_string(mut out: str, s: str) {
+    out.push_scalar(34)
+    for c in s.chars() {
+        if c == 34 {
+            out.push_scalar(92)
+            out.push_scalar(34)
+        } else if c == 92 {
+            out.push_scalar(92)
+            out.push_scalar(92)
+        } else if c == 8 {
+            out.push_scalar(92)
+            out.push_scalar(98)
+        } else if c == 12 {
+            out.push_scalar(92)
+            out.push_scalar(102)
+        } else if c == 10 {
+            out.push_scalar(92)
+            out.push_scalar(110)
+        } else if c == 13 {
+            out.push_scalar(92)
+            out.push_scalar(114)
+        } else if c == 9 {
+            out.push_scalar(92)
+            out.push_scalar(116)
+        } else if c < 32 {
+            out.push_scalar(92)
+            out.push_scalar(117)
+            out.push_scalar(48)
+            out.push_scalar(48)
+            out.push_scalar(hex_digit((c >> 4) & 15))
+            out.push_scalar(hex_digit(c & 15))
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push_scalar(34)
+}
+
+priv fn hex_digit(v: u32) -> u32 {
+    if v < 10 { 48u32 + v } else { 87u32 + v }
+}
+
+priv struct LinkParser {
+    src: str
+    at: u64
+}
+
+priv fn LinkParser.skip_ws(mut p: LinkParser) {
+    while p.at < p.src.len() {
+        let b = p.src.byte(p.at)
+        if b == 32 || b == 9 || b == 10 || b == 13 { p.at += 1 } else { break }
+    }
+}
+
+priv fn LinkParser.take(mut p: LinkParser, b: u8) -> bool {
+    if p.at < p.src.len() && p.src.byte(p.at) == b {
+        p.at += 1
+        true
+    } else {
+        false
+    }
+}
+
+priv fn LinkParser.parse_string(mut p: LinkParser) -> Option<str> {
+    if !p.take(34) { return .None }
+    let out = ""
+    let start = p.at
+    while p.at < p.src.len() {
+        let b = p.src.byte(p.at)
+        if b == 34 {
+            if p.at > start { out.push(p.src[start..p.at]) }
+            p.at += 1
+            return .Some(out)
+        }
+        if b == 92 {
+            if p.at > start { out.push(p.src[start..p.at]) }
+            p.at += 1
+            if p.at >= p.src.len() { return .None }
+            let esc = p.src.byte(p.at)
+            p.at += 1
+            if esc == 34 { out.push_scalar(34) }
+            else if esc == 92 { out.push_scalar(92) }
+            else if esc == 47 { out.push_scalar(47) }
+            else if esc == 98 { out.push_scalar(8) }
+            else if esc == 102 { out.push_scalar(12) }
+            else if esc == 110 { out.push_scalar(10) }
+            else if esc == 114 { out.push_scalar(13) }
+            else if esc == 116 { out.push_scalar(9) }
+            else if esc == 117 {
+                let cp = match p.parse_hex4() { .Some(v) => v, .None => return .None }
+                if cp >= 0xD800 && cp <= 0xDBFF {
+                    if !p.take(92) || !p.take(117) { return .None }
+                    let low = match p.parse_hex4() { .Some(v) => v, .None => return .None }
+                    if low < 0xDC00 || low > 0xDFFF { return .None }
+                    let combined = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+                    out.push_scalar(combined)
+                } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                    return .None
+                } else {
+                    out.push_scalar(cp)
+                }
+            } else {
+                return .None
+            }
+            start = p.at
+        } else {
+            p.at += 1
+        }
+    }
+    .None
+}
+
+priv fn LinkParser.parse_hex4(mut p: LinkParser) -> Option<u32> {
+    if p.at + 4 > p.src.len() { return .None }
+    let value: u32 = 0
+    let end = p.at + 4
+    while p.at < end {
+        let b = p.src.byte(p.at)
+        let d = if b >= 48 && b <= 57 { (b - 48).to_u32() }
+            else if b >= 97 && b <= 102 { (b - 87).to_u32() }
+            else if b >= 65 && b <= 70 { (b - 55).to_u32() }
+            else { return .None }
+        value = (value << 4) | d
+        p.at += 1
+    }
+    .Some(value)
+}
+
+priv fn parse_links(raw: str) -> Vec<ytm.model.ArtistLink> {
+    let links: Vec<ytm.model.ArtistLink> = []
+    if raw.len() == 0 { return links }
+    let p = LinkParser { src: raw.clone(), at: 0 }
+    p.skip_ws()
+    if !p.take(91) { return links }
+    p.skip_ws()
+    if p.take(93) { return links }
+    loop {
+        p.skip_ws()
+        if !p.take(91) { return [] }
+        p.skip_ws()
+        let id: Option<str> = .None
+        if p.at + 4 <= p.src.len() && p.src[p.at..p.at + 4] == "null" {
+            p.at += 4
+        } else {
+            let parsed = match p.parse_string() { .Some(v) => v, .None => return [] }
+            id = .Some(parsed)
+        }
+        p.skip_ws()
+        if !p.take(44) { return [] }
+        p.skip_ws()
+        let name = match p.parse_string() { .Some(v) => v, .None => return [] }
+        p.skip_ws()
+        if !p.take(93) { return [] }
+        links.push(ytm.model.ArtistLink { id, name })
+        p.skip_ws()
+        if p.take(44) { continue }
+        if p.take(93) { return links }
+        return []
+    }
+}

@@ -1,0 +1,84 @@
+namespace ytm
+
+/// Errors as the network code reports them.
+priv fn details() -> Vec<str> {
+    [
+        std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Dns { host: music.youtube.com, detail: x }" })
+        std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Tls { kind: UnknownCa, detail: x }" })
+        std.text.show(ytm.innertube.Error.Status { status: 429u16 })
+        std.text.show(ytm.innertube.Error.Status { status: 403u16 })
+        std.text.show(ytm.innertube.Error.Status { status: 503u16 })
+        std.text.show(ytm.innertube.Error.Status { status: 404u16 })
+        "something else { odd: 1 }"
+    ]
+}
+
+test "every failure reads as a sentence" {
+    let seen: Vec<str> = []
+    for detail in details() {
+        let text = failure_text("your home page", detail)
+        for code in ["{", "}", "Error", "detail", "status", "::"] { assert !text.contains(code) }
+        seen.push(text)
+    }
+    assert seen[0].contains("internet connection") && seen[1].contains("secure connection") && seen[2].contains("a minute")
+    assert seen[3].contains("sign in again") && seen[4].contains("has a problem") && seen[5] == "Couldn’t load your home page" && seen[6] == seen[5]
+}
+
+test "a wrong clock is named as the reason" {
+    let detail = std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Tls { kind: TlsErrorKind.Expired, detail: Error.Cert { fault: CertError.NotYetValid, depth: 0 } }" })
+    assert failure_text("your home page", detail).contains("date and time")
+}
+
+test "no worker sends a raw error to the screen" {
+    provide { std.sys.SystemFs } {
+        for path in ["app/effects.blood", "app/state.blood", "app/library_edits.blood", "app/play_reports.blood"] {
+            for line in std.sys.Fs.read_text(path)?.split("\n") {
+                assert !(line.contains("show(err)") && (line.contains("message:") || line.contains("status =") || line.contains("toast =")) && !line.contains("failed("))
+            }
+        }
+    }
+}
+
+test "a page that could not load says why and Retry asks again" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = AppState { live: true, home_seq: 1u64 }
+    on(mut s, Msg.HomeFailed { seq: 1u64, message: "Couldn’t load your home page" }, mut cmds)
+    assert load_error(s, .Home) is .Some("Couldn’t load your home page") && s.status.is_empty()
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+    sc.invalidate()
+    let _ = ui.Scene.step_with(mut sc, s, mut sh, ui.OutlineText {}, |st, mut v| draw(st, mut v))
+    let page = ui.key("root").child("base").child("body").child("load-failed")
+    assert sc.rect_of(page.child("retry")) is .Some(_)
+
+    on(mut s, Msg.Retry { part: .Home }, mut cmds)
+    assert load_error(s, .Home) is .None && !s.home_loaded
+    assert s.jobs.len() == 1u64 && s.jobs[0] is .Home { seq: 2u64, .. }
+    on(mut s, Msg.HomeLoaded { seq: 2u64, shelves: fixtures.home_shelves() }, mut cmds)
+    on(mut s, Msg.HomeFailed { seq: 2u64, message: "later" }, mut cmds)
+    assert load_error(s, .Home) is .None && s.status == "later"
+}
+
+test "Retry works for every part" {
+    let cmds = ui.Cmds.new<Msg>()
+    for part in [Part.Home, .Saved, .Library, .Liked, .Recent, .Explore, .Genre, .Artist, .Collection, .Search] {
+        let s = AppState { live: true, signed_in: true, query: "q", artist_id: "UC1", genre_id: "g" }
+        s.session = .Some(ytm.auth.Session { cookie_header: "SID=1", auth_user: .Some("0") })
+        s.collection = .Some(ytm.model.Collection { id: "PL1", kind: .Playlist, title: "", subtitle: "" })
+        load_failed(mut s, part, "no")
+        s.library_data_loaded = true
+        s.explore_loaded = true
+        on(mut s, Msg.Retry { part: part }, mut cmds)
+        assert !s.jobs.is_empty() && load_error(s, part) is .None
+    }
+}
+
+test "play tries again after a song that could not start" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = AppState { live: true, now_ms: 1_000u64 }
+    play_queue_from(mut s, [ytm.model.Track { id: "a", title: "A", artists: "B" }], 0u64)
+    on(mut s, Msg.StreamFailed { gen: s.play_gen, id: "a", message: "Couldn’t load this song", path: "yt-dlp" }, mut cmds)
+    s.jobs = []
+    on(mut s, Msg.TogglePause, mut cmds)
+    assert !s.playback.paused && !s.stream_failed && s.jobs[0] is .ResolveStream { .. }
+}

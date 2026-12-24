@@ -1,0 +1,121 @@
+namespace ytm.auth
+
+priv fn account_page(sync: str, index: str) -> str {
+    "<script>ytcfg.set({\"USER_SESSION_ID\":\"1\",\"SESSION_INDEX\":\"$index\",\"datasyncId\":\"$sync\"})</script>"
+}
+
+priv fn found(html: str) -> Option<Account> {
+    match parse_account(html) { .Found { account } => .Some(account), _ => .None }
+}
+
+test "the active account comes from the signed-in page" {
+    assert found(account_page("111||", "2")) is .Some(a) && a.auth_user == "2" && a.page_id is .None
+    assert found(account_page("222||111", "0")) is .Some(b) && b.auth_user == "0" && b.page_id is .Some("222")
+    // music.youtube.com can write the number bare and name the id in capitals.
+    assert found("{\"USER_SESSION_ID\":\"1\",\"SESSION_INDEX\":3,\"DATASYNC_ID\":\"9||\"}") is .Some(c) && c.auth_user == "3"
+}
+
+test "pages without an account say why" {
+    assert parse_account("{\"LOGGED_IN\":false}") is .SignedOut
+    assert parse_account("<form action=\"https://consent.youtube.com/save\">") is .Unknown { detail } && detail == "a consent page"
+    assert parse_account("<html>\"SESSION_INDEX\":\"0\"</html>") is .Unknown { .. }
+    assert parse_account(account_page("111||", "x")) is .Unknown { .. }
+    assert parse_account(account_page("111", "1")) is .Unknown { detail } && detail == "datasyncId has another form"
+}
+
+test "a cookie update keeps the account" {
+    let s = with_account_of(Session { cookie_header: "SID=1" }, Account { auth_user: "2", page_id: .Some("9") })
+    let merged = merge_set_cookies(s, ["A=1; Path=/; Domain=.youtube.com"], "https://music.youtube.com/", 10i64)
+    assert merged.auth_user is .Some("2")
+    assert merged.page_id is .Some("9")
+}
+
+priv fn session_of(sapisid: str) -> Session {
+    Session {
+        cookie_header: "SAPISID=$sapisid", sapisid: .Some(sapisid.clone())
+        cookies: [Cookie { domain: ".youtube.com", path: "/", secure: true, expires: 0i64, name: "LOGIN_INFO", value: "info" }]
+    }
+}
+
+priv fn page_route(host: str, status: u16, body: str) -> http.StubRoute {
+    http.StubRoute.text(http.Method.Get, http.StubMatch.Url { url: if host == "www.youtube.com" { ACCOUNT_PAGES[0] } else { ACCOUNT_PAGES[1] } }, status, body)
+}
+
+test "identify asks YouTube once and then uses the saved account of the same cookies" {
+    let cfg = http.ClientStubConfig.empty().with_route(page_route("www.youtube.com", 200u16, account_page("111||", "3")))
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, http.Client.Stub(move cfg) } {
+        let t = std.r#test.TempDir.with_prefix("ytm-account")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Env.Test.set("XDG_DATA_HOME", std.r#test.TempDir.path(t))
+        assert identify(session_of("a")).auth_user is .Some("3")
+        assert identify(session_of("a")).auth_user is .Some("3")
+        assert http.ClientStubCtrl.requests().len() == 1u64
+        let _ = identify(session_of("b"))
+        assert http.ClientStubCtrl.requests().len() == 2u64
+    }
+}
+
+test "music.youtube.com names the account when www.youtube.com is blocked, fails or asks for consent" {
+    let blocked = http.ClientStubConfig.empty()
+    let refused = http.ClientStubConfig.empty().with_route(page_route("www.youtube.com", 429u16, "slow down"))
+    let consent = http.ClientStubConfig.empty().with_route(page_route("www.youtube.com", 200u16, "<form action=\"https://consent.youtube.com/save\">"))
+    for first in [blocked, refused, consent] {
+        let cfg = first.clone().with_route(page_route("music.youtube.com", 200u16, account_page("222||111", "1")))
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, http.Client.Stub(move cfg) } {
+            let t = std.r#test.TempDir.with_prefix("ytm-account2")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            std.sys.Env.Test.set("XDG_DATA_HOME", std.r#test.TempDir.path(t))
+            assert find_account(session_of("a")) is .Some(a) && a.auth_user == "1" && a.page_id is .Some("222")
+        }
+    }
+}
+
+test "a folder that cannot be written does not lose the account, and the log says so" {
+    let cfg = http.ClientStubConfig.empty().with_route(page_route("www.youtube.com", 200u16, account_page("111||", "2")))
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, http.Client.Stub(move cfg) } {
+        let t = std.r#test.TempDir.with_prefix("ytm-account3")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        std.sys.Fs.write("$root/ytm", std.bytes.of_str("a file, not a folder"))?
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        std.sys.Env.Test.set(LOG_VAR, "$root/log")
+        assert find_account(session_of("a")) is .Some(a) && a.auth_user == "2"
+        assert std.sys.Fs.read_text("$root/log")?.contains("not saved")
+    }
+}
+
+test "dead cookies and no network give no account and different reasons in the log" {
+    let dead = http.ClientStubConfig.empty()
+        .with_route(page_route("www.youtube.com", 200u16, "{\"LOGGED_IN\":false}"))
+        .with_route(page_route("music.youtube.com", 200u16, "{\"LOGGED_IN\":false}"))
+    for case in [(dead, "signed out"), (http.ClientStubConfig.empty(), "failed: ")] {
+        let cfg = case.0.clone()
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, http.Client.Stub(move cfg) } {
+            let t = std.r#test.TempDir.with_prefix("ytm-account4")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = std.r#test.TempDir.path(t).clone()
+            std.sys.Env.Test.set("XDG_DATA_HOME", root)
+            std.sys.Env.Test.set(LOG_VAR, "$root/log")
+            assert find_account(session_of("topsecret")) is .None
+            let log = std.sys.Fs.read_text("$root/log")?
+            assert log.split(case.1).len() == 3u64
+            assert !log.contains("topsecret")
+        }
+    }
+}
+
+test "the account that a Rust version found counts only for the same cookies" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test } {
+        let t = std.r#test.TempDir.with_prefix("ytm-account5")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        std.sys.Fs.make_dir_all("$root/ytm")?
+        std.sys.Fs.write("$root/ytm/rustypipe_cache.json", std.bytes.of_str("{\"clients\":{},\"auth_cookie\":{\"cookie\":\"SID=1; SAPISID=a; LOGIN_INFO=info\",\"user_syncid\":\"5\",\"channel_syncid\":\"77\",\"session_index\":\"2\"}}"))?
+        let same = with_known_account(session_of("a"))
+        assert same.auth_user is .Some("2") && same.page_id is .Some("77")
+        assert with_known_account(session_of("b")).auth_user is .None
+        std.sys.Fs.write("$root/ytm/rustypipe_cache.json", std.bytes.of_str("not json"))?
+        assert with_known_account(session_of("a")).auth_user is .None
+    }
+}

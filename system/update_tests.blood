@@ -1,0 +1,350 @@
+/// Update tests: fixtures and an offline HTTP stub, never the network or an installed binary.
+namespace ytm.system
+
+priv fn fixture_release(tag: str, asset_name: str) -> str {
+    let json = "{\"tag_name\":\""
+    json.push(tag)
+    json.push("\",\"html_url\":\"https://github.com/heditwo/ytm/releases/tag/")
+    json.push(tag)
+    json.push("\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"")
+    json.push(asset_name)
+    json.push("\",\"browser_download_url\":\"http://example.test/assets/")
+    json.push(asset_name)
+    json.push("\"},{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"http://example.test/assets/SHA256SUMS\"}]}")
+    json
+}
+
+priv fn no_release() -> Release {
+    Release {
+        version: "",
+        tag: "",
+        notes_url: "",
+        asset_name: "",
+        asset_url: "",
+        checksums_url: Option.None,
+    }
+}
+
+priv fn sha_hex(bytes: Vec<u8>) -> str {
+    let digest = std.crypto.sha256(bytes.view_of())
+    std.enc.hex_str(digest)
+}
+
+test "version and release parsing mirrors the Rust updater" {
+    let newer = parse_release_json(fixture_release("v99.1.2", "ytm-linux-x86_64.tar.gz"), "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    let r = match newer { Option.Some(v) => v, Option.None => no_release() }
+    assert r.version == "99.1.2" && r.tag == "v99.1.2"
+    assert r.notes_url == "https://github.com/heditwo/ytm/releases/tag/v99.1.2"
+    assert r.asset_name == "ytm-linux-x86_64.tar.gz"
+    assert r.asset_url == "http://example.test/assets/ytm-linux-x86_64.tar.gz"
+    assert r.checksums_url == Option.Some("http://example.test/assets/SHA256SUMS")
+    let same = parse_release_json(fixture_release("v0.1.2", "ytm-linux-x86_64.tar.gz"), "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    assert same.is_none()
+    let older = parse_release_json(fixture_release("v0.1.1", "ytm-linux-x86_64.tar.gz"), "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    assert older.is_none()
+    let draft = parse_release_json(r#"{"tag_name":"v99.0.0","draft":true,"prerelease":false,"assets":[]}"#, "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    assert draft.is_none()
+    let pre = parse_release_json(r#"{"tag_name":"v99.0.0","draft":false,"prerelease":true,"assets":[]}"#, "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    assert pre.is_none()
+    let no_asset = parse_release_json(fixture_release("v99.0.0", "other.tar.gz"), "0.1.2", "ytm-linux-x86_64.tar.gz")?
+    assert no_asset.is_none()
+    let bad = try { let _ = parse_release_json("not json", "0.1.2", "ytm-linux-x86_64.tar.gz")?; false } catch { UpdateError { .. } => true }
+    assert bad
+    assert version_text(parse_version("v1.2.3-beta.1+build") ?? Version { major: 0u64, minor: 0u64, patch: 0u64, prerelease: Option.None }) == "1.2.3-beta.1"
+    let a = parse_version("v1.2.3") ?? Version { major: 0u64, minor: 0u64, patch: 0u64, prerelease: Option.None }
+    let b = parse_version("1.2.3-rc1") ?? Version { major: 0u64, minor: 0u64, patch: 0u64, prerelease: Option.None }
+    assert compare_versions(a, b) > 0i32
+    assert compare_versions(b, a) < 0i32
+}
+
+test "only vX.Y.Z tags with this system's archive are an update" {
+    for tag in ["V99.0.0", "99.0.0", "blood-v99.0.0", "vv99.0.0", "v", "v99.0", ""] {
+        assert parse_tag_version(tag) is Option.None
+        assert parse_release_json(fixture_release(tag, LINUX_ASSET_NAME), "0.1.0", LINUX_ASSET_NAME)? is Option.None
+    }
+    assert parse_release_json(fixture_release("v0.10.0", LINUX_ASSET_NAME), "0.9.0", LINUX_ASSET_NAME)? is Option.Some(r) && r.version == "0.10.0"
+    assert parse_release_json(fixture_release("v0.10.0", LINUX_ASSET_NAME), "0.9.0", WINDOWS_ASSET_NAME)? is Option.None
+}
+
+test "checksum parser, hex validation, percent and sha256 verification" {
+    let sums = "# comment\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ytm-linux-x86_64.tar.gz\ndeadbeef  *other.bin\n"
+    assert checksum_for(sums, "ytm-linux-x86_64.tar.gz") == Option.Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert checksum_for("ABC  ./file\n", "file") == Option.None
+    assert checksum_for("ABCDEF  file\n", "file") == Option.None
+    assert checksum_for(sums, "missing") == Option.None
+    assert download_percent(50u64, Option.Some(100u64)) == Option.Some(50u8)
+    assert download_percent(200u64, Option.Some(100u64)) == Option.Some(100u8)
+    assert download_percent(1u64, Option.None) == Option.None
+    assert download_percent(1u64, Option.Some(0u64)) == Option.None
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-update-sha-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Fs.make_dir_all(root)?
+        let path = "${root}/data.bin"
+        std.sys.Fs.write(path, std.bytes.of_str("abc"))?
+        verify_sha256(path, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
+        verify_sha256(path, " BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD ")?
+        let bad = try { verify_sha256(path, "0000000000000000000000000000000000000000000000000000000000000000")?; "" } catch { UpdateError { message } => message }
+        assert bad.contains("checksum mismatch")
+        assert sha256_file(path)? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+priv fn stub_for(asset_url: str, asset_name: str, archive: Vec<u8>, sums: str) -> http.ClientStubConfig {
+    let latest = "http://example.test/releases/latest"
+    let sums_url = "http://example.test/assets/SHA256SUMS"
+    let json = "{\"tag_name\":\"v99.0.0\",\"html_url\":\"https://github.com/heditwo/ytm/releases/tag/v99.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\""
+    json.push(asset_name)
+    json.push("\",\"browser_download_url\":\"")
+    json.push(asset_url)
+    json.push("\"},{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"")
+    json.push(sums_url)
+    json.push("\"}]}")
+    let cfg = http.ClientStubConfig.empty()
+    let cfg = cfg.with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: latest }, 200u16, http.ClientHeaders.new(), std.bytes.of_str(json)))
+    let cfg = cfg.with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: asset_url.clone() }, 200u16, http.ClientHeaders.new(), archive.clone()))
+    cfg.with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: sums_url.clone() }, 200u16, http.ClientHeaders.new(), std.bytes.of_str(sums)))
+}
+
+test "check and download verified archive from an offline stub into a temp dir" {
+    let asset_url = "http://example.test/assets/ytm-linux-x86_64.tar.gz"
+    let archive = std.bytes.of_str("new-e2e-binary")
+    let sums = "${sha_hex(archive)}  ytm-linux-x86_64.tar.gz\n"
+    let cfg = stub_for(asset_url, "ytm-linux-x86_64.tar.gz", archive, sums)
+    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.sys.Env.Test.set("YTM_UPDATE_URL", "http://example.test/releases/latest")
+        let root = "/tmp/opencode/ytm-update-e2e-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let release = match check_latest()? { Option.Some(r) => r, Option.None => no_release() }
+        assert release.version == "99.0.0" && release.tag == "v99.0.0"
+        let dir = "${root}/updates"
+        let downloaded = download_verified(release, dir)?
+        assert downloaded == "${dir}/ytm-linux-x86_64.tar.gz"
+        assert std.sys.Fs.read_text(downloaded)? == "new-e2e-binary"
+        assert sha256_file(downloaded)? == sha_hex(archive)
+        assert std.sys.Fs.stat(downloaded)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
+        let entries = std.sys.Fs.list(dir)?
+        assert entries.len() == 1u64 && entries[0u64].name == "ytm-linux-x86_64.tar.gz"
+        let downloading = state_downloading(42u64, Option.Some(100u64))
+        assert downloading is UpdateState.Downloading { pct: 42u8 }
+        let ready = state_ready(release.clone())
+        assert ready is UpdateState.Ready { .. }
+        let available = state_for_release(release.clone(), InstallMode.InPlace)
+        assert available is UpdateState.Available { .. }
+        let notify = state_for_release(release.clone(), InstallMode.NotifyOnly)
+        assert notify is UpdateState.NotifyOnly { .. }
+    }
+}
+
+test "download refuses checksum mismatch and leaves no archive behind" {
+    let asset_url = "http://example.test/assets/ytm-linux-x86_64.tar.gz"
+    let archive = std.bytes.of_str("asset bytes that do not match")
+    let sums = "0000000000000000000000000000000000000000000000000000000000000000  ytm-linux-x86_64.tar.gz\n"
+    let cfg = stub_for(asset_url, "ytm-linux-x86_64.tar.gz", archive, sums)
+    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(cfg), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.sys.Env.Test.set("YTM_UPDATE_URL", "http://example.test/releases/latest")
+        let root = "/tmp/opencode/ytm-update-mismatch-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let release = match check_latest()? { Option.Some(r) => r, Option.None => no_release() }
+        let dir = "${root}/updates"
+        let message = try { let _ = download_verified(release, dir)?; "" } catch { UpdateError { message } => message }
+        assert message.contains("checksum mismatch")
+        let entries = std.sys.Fs.list(dir)?
+        assert entries.len() == 0u64
+    }
+}
+
+test "archives over the client's default size are downloaded through redirects" {
+    let first = "http://example.test/assets/big"
+    let moved = "http://cdn.example.test/big"
+    let archive: Vec<u8> = std.Vec.filled<u8>(http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES + 1u64, 7u8)
+    let to = http.ClientHeaders.new()
+    to.set("location", moved)?
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: first.clone() }, 302u16, move to, []))
+        .with_route(http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: moved.clone() }, 200u16, http.ClientHeaders.new(), archive.clone()))
+    provide { Native.Live, http.Client.Stub(cfg) } {
+        assert fetch_archive(first)?.len() == archive.len()
+    }
+}
+
+test "missing SHA256SUMS asset is refused before any download" {
+    let release = Release {
+        version: "99.0.0",
+        tag: "v99.0.0",
+        notes_url: "https://example.test/release",
+        asset_name: "ytm-linux-x86_64.tar.gz",
+        asset_url: "http://example.test/unused",
+        checksums_url: Option.None,
+    }
+    provide { std.sys.Env.Test, Native.Live, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let dir = "/tmp/opencode/ytm-update-no-sums-${std.sys.Process.pid()}"
+        let message = try { let _ = download_verified(release, dir)?; "" } catch { UpdateError { message } => message }
+        assert message.contains("no SHA256SUMS asset")
+    }
+}
+test "install_linux_archive replaces the binary atomically mode 0755 in a temp dir" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Env.Test, std.sys.Stdio.Null } {
+        let root = "/tmp/opencode/ytm-update-install-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let src = "${root}/src/ytm-linux-x86_64"
+        std.sys.Fs.make_dir_all(src)?
+        std.sys.Fs.write("${src}/README.md", std.bytes.of_str("readme"))?
+        std.sys.Fs.write("${src}/ytm", std.bytes.of_str("new-binary"))?
+        let archive = "${root}/ytm-linux-x86_64.tar.gz"
+        let cmd = std.sys.command("tar")
+        std.sys.arg(mut cmd, "-czf")
+        std.sys.arg(mut cmd, archive)
+        std.sys.arg(mut cmd, "-C")
+        std.sys.arg(mut cmd, "${root}/src")
+        std.sys.arg(mut cmd, "ytm-linux-x86_64")
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status is std.sys.Exit.Code { code: 0u8 }
+        let target_dir = "${root}/bin"
+        std.sys.Fs.make_dir_all(target_dir)?
+        let target = "${target_dir}/ytm"
+        std.sys.Fs.write(target, std.bytes.of_str("old-binary"))?
+        install_linux_archive(archive, target)?
+        assert std.sys.Fs.read_text(target)? == "new-binary"
+        assert std.sys.Fs.stat(target)?.mode & 0o777 == 0o755
+        let entries = std.sys.Fs.list(target_dir)?
+        assert entries.len() == 1u64 && entries[0u64].name == "ytm"
+    }
+}
+
+test "install_linux_archive rejects an archive without ytm and keeps the old binary" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Env.Test, std.sys.Stdio.Null } {
+        let root = "/tmp/opencode/ytm-update-bad-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let src = "${root}/src/ytm-linux-x86_64"
+        std.sys.Fs.make_dir_all(src)?
+        std.sys.Fs.write("${src}/README.md", std.bytes.of_str("readme"))?
+        let archive = "${root}/ytm-linux-x86_64.tar.gz"
+        let cmd = std.sys.command("tar")
+        std.sys.arg(mut cmd, "-czf")
+        std.sys.arg(mut cmd, archive)
+        std.sys.arg(mut cmd, "-C")
+        std.sys.arg(mut cmd, "${root}/src")
+        std.sys.arg(mut cmd, "ytm-linux-x86_64")
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status is std.sys.Exit.Code { code: 0u8 }
+        let target = "${root}/ytm"
+        std.sys.Fs.write(target, std.bytes.of_str("old-binary"))?
+        let message = try {
+            install_linux_archive(archive, target)?
+            ""
+        } catch {
+            UpdateError { message } => message,
+        }
+        assert message.contains("no ytm binary")
+        assert std.sys.Fs.read_text(target)? == "old-binary"
+    }
+}
+
+priv fn run_ok(program: str, args: Vec<str>) needs { std.sys.Process } fails { UpdateError, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is std.sys.Exit.Code { code: 0u8 }) { fail UpdateError { message: "${program}: ${out.stderr}" } }
+}
+
+/// Like GitHub: the asset URL answers 302 to another host, which has the file.
+priv fn start_https_release(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { UpdateError, std.sys.IoError } {
+    std.sys.Fs.write("$root/san", std.bytes.of_str("subjectAltName=IP:127.0.0.1,IP:127.0.0.2\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"))?
+    run_ok("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=ytm test CA", "-addext", "keyUsage=critical,keyCertSign", "-keyout", "$root/ca.key", "-out", "$root/ca.pem"])?
+    run_ok("openssl", ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=ytm test server", "-keyout", "$root/key.pem", "-out", "$root/server.csr"])?
+    run_ok("openssl", ["x509", "-req", "-in", "$root/server.csr", "-CA", "$root/ca.pem", "-CAkey", "$root/ca.key", "-CAcreateserial", "-days", "2", "-extfile", "$root/san", "-out", "$root/cert.pem"])?
+    let script = """
+import http.server, json, os, ssl, sys, threading
+root = sys.argv[1]
+name = "ytm-linux-x86_64.tar.gz"
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(root + "/log", "a") as f:
+            f.write(self.server.server_address[0] + " " + self.path + chr(10))
+        base, cdn = ("https://127.0.0.%d:%d" % (i, p) for i, p in ((1, main.server_port), (2, cdn_srv.server_port)))
+        if self.path == "/releases":
+            new = {"tag_name": "v9.9.9", "assets": [{"name": n, "browser_download_url": base + "/download/" + n} for n in (name, "SHA256SUMS")]}
+            body = json.dumps(new).encode()
+        elif self.path.startswith("/download/"):
+            self.send_response(302)
+            self.send_header("Location", cdn + "/files/" + self.path.split("/")[-1])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        else:
+            body = open(root + "/files/" + self.path.split("/")[-1], "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(root + "/cert.pem", root + "/key.pem")
+def serve(host):
+    s = http.server.ThreadingHTTPServer((host, 0), H)
+    s.socket = ctx.wrap_socket(s.socket, server_side=True)
+    return s
+main, cdn_srv = serve("127.0.0.1"), serve("127.0.0.2")
+threading.Thread(target=cdn_srv.serve_forever, daemon=True).start()
+with open(root + "/port.tmp", "w") as f:
+    f.write(str(main.server_port))
+os.rename(root + "/port.tmp", root + "/port")
+main.serve_forever()
+"""
+    std.sys.Fs.write("$root/server.py", std.bytes.of_str(script))?
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, "$root/server.py")
+    std.sys.arg(mut cmd, root)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+test "a real HTTPS update over 8 MB follows the redirect to another host and replaces the binary" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Env.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Test,
+        http.LiteralLookup,
+        Native.Live,
+    } {
+        let root = "/tmp/opencode/ytm-update-https-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        for d in ["$root/src/pkg", "$root/files", "$root/bin"] { std.sys.Fs.make_dir_all(d)? }
+        run_ok("dd", ["if=/dev/urandom", "of=$root/src/pkg/ytm", "bs=1M", "count=12", "status=none"])?
+        run_ok("tar", ["-czf", "$root/files/$LINUX_ASSET_NAME", "-C", "$root/src", "pkg"])?
+        assert std.sys.Fs.stat("$root/files/$LINUX_ASSET_NAME")?.len > http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES
+        let sum = sha256_file("$root/files/$LINUX_ASSET_NAME")?
+        std.sys.Fs.write("$root/files/SHA256SUMS", std.bytes.of_str("$sum  $LINUX_ASSET_NAME\n"))?
+        let server = start_https_release(root)?
+        defer { std.sys.IoChild.abort(move server) }
+        let deadline = std.sys.Clock.now() + 10_000_000_000u64
+        while !std.sys.Fs.exists("$root/port")? && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(20)) }
+        let port = std.sys.Fs.read_text("$root/port")?
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
+        std.sys.Env.Test.set("YTM_UPDATE_URL", "https://127.0.0.1:$port/releases")
+        std.sys.TlsRoots.Test.set_pem(std.sys.Fs.read("$root/ca.pem")?.view_of())
+        std.sys.Fs.write("$root/bin/ytm", std.bytes.of_str("old"))?
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
+            let release = match check_for_version("0.1.0", LINUX_ASSET_NAME)? { Option.Some(r) => r, Option.None => no_release() }
+            assert release.tag == "v9.9.9"
+            download_and_install(release, "$root/bin/ytm")?
+        }
+        assert sha256_file("$root/bin/ytm")? == sha256_file("$root/src/pkg/ytm")?
+        let log = std.sys.Fs.read_text("$root/log")?
+        assert log.contains("127.0.0.1 /download/$LINUX_ASSET_NAME")
+        assert log.contains("127.0.0.2 /files/$LINUX_ASSET_NAME")
+    }
+}

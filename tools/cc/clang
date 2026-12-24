@@ -1,0 +1,18 @@
+#!/bin/sh
+# Named clang because Blood picks link flags by compiler name.
+# Blood 0.0.19 passes -fno-gnu-inline-asm, which breaks pkg/ui's Linux .deplibs asm;
+# pkg/ui only looks for libwgpu_native under /usr/local.
+W="${WGPU_NATIVE_DIR:-$HOME/.local/opt/wgpu-native}"
+CLANG="${CLANG:-clang}"
+for a in "$@"; do
+  shift
+  [ "$a" = "-fno-gnu-inline-asm" ] && continue
+  set -- "$@" "$a"
+done
+case " $* " in
+  *" -c "*) exec "$CLANG" "$@" ;;
+esac
+# An update replaces only the ytm file, so wgpu goes into it: this folder has the static library alone.
+S="$(cd "$(dirname "$0")/../.." && pwd)/.blood/wgpu-static"
+mkdir -p "$S" && ln -sfn "$W/lib/libwgpu_native.a" "$S/libwgpu_native.a"
+exec "$CLANG" -L"$S" "$@"

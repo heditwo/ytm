@@ -1,0 +1,10 @@
+Package {
+    name: "ytm.player"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["ytm_mpv_*"]
+        linux: Link { c_sources: ["mpv_shim.c"], libs: ["mpv"] }
+        windows: Link { c_sources: ["mpv_shim.c"], include_dirs: ["win"] }
+    } }
+    deps: [Dep { name: "ytm.model" }]
+}

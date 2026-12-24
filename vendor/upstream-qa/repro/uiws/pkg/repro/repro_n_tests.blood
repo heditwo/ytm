@@ -1,0 +1,41 @@
+namespace repro.n_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+@derive(Copy)
+struct App {}
+
+fn draw(_s: App, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 100.0 } }, |mut v| {
+        v.scroll("sc", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 60.0 } }, |mut v| {
+            v.row("wide", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 40.0 } }, |mut v| {
+                v.rect("a", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 40.0 } })
+                v.rect("b", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 40.0 } })
+                v.rect("c", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 40.0 } })
+            })
+        })
+    })
+}
+
+fn on(mut _s: App, move _m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { cmds }
+
+fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect.zero() }
+    w.slab.shown.presented[ix]
+}
+
+test "horizontal wheel scrolls an overflowing row inside scroll" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let id = ui.key("root").child("sc").child("wide").child("b")
+    let before = rect_of(w, id)
+    w.input_with(mut app, .Wheel { x: 20.0, y: 20.0, dy: 0.0, dx: 80.0 }, draw, on)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let after = rect_of(w, id)
+    assert after.x < before.x
+}

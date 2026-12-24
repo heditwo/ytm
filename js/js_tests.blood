@@ -1,0 +1,50 @@
+namespace ytm.js
+
+test "a loaded player answers n and sig and keeps its state" {
+    provide { JsC } {
+        let engine = open_player("let calls = 0; _result.n = c => 'n:' + c + (++calls); _result.sig = c => 'sig:' + c;", 5_000u32)?
+        defer close_engine(engine)
+        assert solve_one(engine, .N, "x", 1_000u32)? == "n:x1"
+        assert solve_one(engine, .Sig, "é\"\\", 1_000u32)? == "sig:é\"\\"
+        assert solve_one(engine, .N, "x", 1_000u32)? == "n:x2"
+    }
+}
+
+test "code without both functions, thrown errors and other results than text are errors" {
+    provide { JsC } {
+        let refused = try { let _ = open_player("_result.n = c => c;", 1_000u32)?; "" } catch { JsError { message } => message }
+        assert refused.contains("no challenge functions")
+        let engine = open_player("_result.n = c => { throw new Error('boom ' + c) }; _result.sig = c => null;", 1_000u32)?
+        defer close_engine(engine)
+        let thrown = try { let _ = solve_one(engine, .N, "x", 1_000u32)?; "" } catch { JsError { message } => message }
+        assert thrown.contains("boom x")
+        let nothing = try { let _ = solve_one(engine, .Sig, "x", 1_000u32)?; false } catch { _ => true }
+        assert nothing
+    }
+}
+
+test "player code gets no file, network, process or module API" {
+    provide { JsC } {
+        let probe = "_result.n = c => ['std', 'os', 'require', 'process', 'Deno', 'fetch', 'WebSocket', 'XMLHttpRequest', 'Worker'].filter(k => typeof globalThis[k] !== 'undefined').join() || 'none'; _result.sig = c => c;"
+        let engine = open_player(probe, 1_000u32)?
+        defer close_engine(engine)
+        assert solve_one(engine, .N, "x", 1_000u32)? == "none"
+    }
+}
+
+test "endless code stops at its deadline and the engine still answers" {
+    provide { JsC } {
+        let engine = open_player("_result.n = c => { while (true) {} }; _result.sig = c => c;", 1_000u32)?
+        defer close_engine(engine)
+        let stopped = try { let _ = solve_one(engine, .N, "x", 100u32)?; false } catch { _ => true }
+        assert stopped
+        assert solve_one(engine, .Sig, "ok", 1_000u32)? == "ok"
+    }
+}
+
+test "the solver scripts are in the binary and report a script that is no player" {
+    provide { JsC } {
+        let message = try { let _ = prepare_player("var a = 1;", 20_000u32)?; "" } catch { JsError { message } => message }
+        assert !message.is_empty() && !message.contains("Missing library")
+    }
+}

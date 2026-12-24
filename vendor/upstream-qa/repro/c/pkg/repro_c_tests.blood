@@ -1,0 +1,5 @@
+namespace repro_c
+
+test "simple arithmetic" {
+    assert 1u64 + 1u64 == 2u64
+}

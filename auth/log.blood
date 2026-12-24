@@ -1,0 +1,85 @@
+/// What the app did, in `ytm.log` in the data directory, for a person to send with a bug report.
+/// Nothing is written until `start_log` ran and its path is in the environment, so tests stay silent.
+namespace ytm.auth
+
+pub const LOG_VAR: str = "YTM_LOG"
+const LOG_NAME: str = "ytm.log"
+const LOG_MAX_BYTES: u64 = 2097152u64
+const LOG_LINE_MAX: u64 = 600u64
+
+pub fn log_path() -> str needs { std.sys.Env } { std.path.join(data_dir(), LOG_NAME) }
+
+priv fn ends_value(b: u8) -> bool {
+    b <= 32u8 || b == 34u8 || b == 39u8 || b == 59u8 || b == 44u8 || b == 125u8 || b == 41u8
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+}
+
+/// Drops what could give access to the account: URL queries, `NAME=value` values and login hashes.
+pub fn redact(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 32u64)
+    let i = 0u64
+    while i < text.len() && out.len() < LOG_LINE_MAX {
+        let b = text.byte(i)
+        let secret = (b == 63u8 && i > 0u64 && !ends_value(text.byte(i - 1u64)) && i + 1u64 < text.len() && is_name_byte(text.byte(i + 1u64)))
+            || (b == 61u8 && i > 0u64 && is_name_byte(text.byte(i - 1u64)))
+        if secret {
+            out.push_byte(b)
+            i += 1u64
+            let from = i
+            while i < text.len() && !ends_value(text.byte(i)) { i += 1u64 }
+            if i > from { out.push_str("[hidden]") }
+            continue
+        }
+        if b == 83u8 && text[i..text.len()].starts_with("SAPISIDHASH ") {
+            out.push_str("SAPISIDHASH [hidden]")
+            i += 12u64
+            while i < text.len() && !ends_value(text.byte(i)) { i += 1u64 }
+            continue
+        }
+        out.push_byte(if b == 10u8 || b == 13u8 { 32u8 } else { b })
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn append_line(path: str, line: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        let wrote = try { std.sys.Fs.write_all(fd, std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close(move fd)?
+        wrote
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn stamp() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() / 1_000_000i64 * 1_000_000i64 })
+}
+
+/// Starts this run's part of the log and returns its path; an oversized log becomes `ytm.log.1`.
+pub fn start_log(version: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let path = log_path()
+    let ready = try {
+        ensure_private_dir(data_dir())?
+        let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0u64 }
+        if size > LOG_MAX_BYTES {
+            remove_if_exists("$path.1")?
+            std.sys.Fs.rename(path, "$path.1")?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let os = match std.os.target() { .Windows => "Windows", .Linux => "Linux", _ => "other" }
+    let head = "--- ytm $version started ${stamp()}, $os, process ${std.sys.Process.pid()} ---\n"
+    if ready && append_line(path, head) { .Some(path) } else { .None }
+}
+
+pub fn log(event: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = std.sys.Env.var_non_empty(LOG_VAR) ?? return
+    let _ = append_line(path, "${stamp()} ${redact(event)}\n")
+}

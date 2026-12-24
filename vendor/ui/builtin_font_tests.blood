@@ -1,0 +1,30 @@
+namespace ui.builtin_font_tests
+
+priv fn width(text: ui.engine.HostText, s: str, font: ui.Font) -> f32 needs { ui.WindowHost } {
+    let bytes: Vec<u8> = []
+    for i in 0..s.len() { bytes.push(s.byte(i)) }
+    text.line(font, bytes, 0u32, s.len().to_u32()).w
+}
+
+test "built-in faces load without the system's fonts and keep a 1.25 em line" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(80.0, 80.0, "fonts", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        if !sh.is_open() { return }
+        defer sh.close()
+        for weight in [0u8, 1u8, 2u8, 3u8] { assert sh.font(ui.FACE_USER + weight, "builtin:Inter", weight) }
+        assert sh.font(ui.FACE_USER + 4u8, "builtin:IBM Plex Mono", 0u8)
+        assert !sh.font(ui.FACE_USER + 5u8, "builtin:Nope", 0u8)
+        assert !sh.font(ui.FACE_USER + 5u8, "builtin:", 0u8)
+        let .Some(m) = sh.font_metrics(16.0, ui.FACE_USER) else {
+            assert false
+            return
+        }
+        assert (m.line_h() - 20.0).abs() < 0.2
+        // Layout measures the same faces that draw: only the mono one is mono.
+        let text = ui.Window.host_text(sh)
+        let mono = ui.Font.sized(16.0, ui.FACE_USER + 4u8)
+        let sans = ui.Font.sized(16.0, ui.FACE_USER)
+        assert (width(text, "iiii", mono) - width(text, "WWWW", mono)).abs() < 0.1
+        assert width(text, "iiii", sans) * 2.0 < width(text, "WWWW", sans)
+    }
+}

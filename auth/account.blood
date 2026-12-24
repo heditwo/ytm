@@ -1,0 +1,207 @@
+/// Which of the signed-in Google accounts a request is for. A browser session can hold several, so
+/// YouTube needs X-Goog-AuthUser (and X-Goog-PageId for a secondary channel) next to the cookies.
+namespace ytm.auth
+
+/// Pages that name the active account. The second one is on the host that every other request needs.
+priv const ACCOUNT_PAGES: [str; 2] = ["https://www.youtube.com/results?search_query=", "https://music.youtube.com/"]
+priv const ACCOUNT_UA: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+@derive(Eq, std.Json)
+pub struct Account {
+    pub auth_user: str
+    pub page_id: Option<str> = .None
+    /// Ties the saved account to one cookie jar.
+    pub jar: str = ""
+}
+
+priv fn quoted_after(text: str, marker: str) -> Option<str> {
+    let p = std.text.split_once(text, marker) catch { NotFound {} => return .None }
+    let q = std.text.split_once(p.after, "\"") catch { NotFound {} => return .None }
+    .Some(q.before.clone())
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+/// The value of `"key":`, quoted or a bare number.
+priv fn field(html: str, key: str) -> Option<str> {
+    if quoted_after(html, "\"$key\":\"") is .Some(text) { return .Some(text) }
+    let p = std.text.split_once(html, "\"$key\":") catch { NotFound {} => return .None }
+    let digits = ""
+    for i in 0u64..p.after.len() {
+        let b = p.after.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        digits.push_byte(b)
+    }
+    if digits.is_empty() { .None } else { .Some(digits) }
+}
+
+pub enum AccountPage {
+    Found { account: Account }
+    /// YouTube answered as if there were no session.
+    SignedOut
+    /// Not a page this app understands.
+    Unknown { detail: str }
+}
+
+/// Reads the active account from a youtube.com or music.youtube.com page.
+pub fn parse_account(html: str) -> AccountPage {
+    if field(html, "USER_SESSION_ID") is .None {
+        if html.contains("\"LOGGED_IN\":false") { return .SignedOut }
+        return .Unknown { detail: if html.contains("consent.youtube.com") { "a consent page" } else { "no session in the page" } }
+    }
+    let .Some(index) = field(html, "SESSION_INDEX") else { return .Unknown { detail: "no SESSION_INDEX" } }
+    if !all_digits(index) { return .Unknown { detail: "SESSION_INDEX is not a number" } }
+    let sync = field(html, "datasyncId") ?? field(html, "DATASYNC_ID") ?? return .Unknown { detail: "no datasyncId" }
+    // "channel||user" for a secondary channel, "user||" for the primary one.
+    let ids = sync.split("||")
+    if ids.len() != 2u64 { return .Unknown { detail: "datasyncId has another form" } }
+    let page_id: Option<str> = if ids[1].is_empty() { .None } else { .Some(ids[0].clone()) }
+    .Found { account: Account { auth_user: index, page_id: page_id } }
+}
+
+pub fn account_path() -> str needs { std.sys.Env } {
+    std.path.join(data_dir(), "account.json")
+}
+
+priv fn login_info(session: Session) -> str {
+    let value = ""
+    for c in session.cookies { if c.name == "LOGIN_INFO" { value = c.value.clone() } }
+    value
+}
+
+priv fn jar_id(session: Session) -> str {
+    let sapisid = session.sapisid ?? ""
+    std.enc.hex_str(std.crypto.sha1(std.bytes.of_str("$sapisid ${login_info(session)}")))
+}
+
+priv fn saved_account(jar: str) -> Option<Account> needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(account_path()) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let account = std.json.decode<Account>(text) catch { std.json.Bad { .. } => return .None }
+    if account.jar == jar && all_digits(account.auth_user) { .Some(account) } else { .None }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    match std.json.Value.get_view(v, key) { .Some(at) => std.json.Value.as_str(at.to_owned()), .None => .None }
+}
+
+/// The account that a Rust version of ytm found for the same cookies.
+priv fn rust_account(session: Session) -> Option<Account> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(sapisid) = session.sapisid else { return .None }
+    let text = std.sys.Fs.read_text(rustypipe_cache_path()) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let root = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    let auth = std.json.Value.get_view(root, "auth_cookie")?.to_owned()
+    let cookie = text_at(auth, "cookie")?
+    if sapisid.is_empty() || !cookie.contains("SAPISID=$sapisid") || !cookie.contains("LOGIN_INFO=${login_info(session)}") { return .None }
+    let index = text_at(auth, "session_index")?
+    if !all_digits(index) { return .None }
+    .Some(Account { auth_user: index, page_id: text_at(auth, "channel_syncid") })
+}
+
+/// The session with the account that is already on this computer for its cookies.
+pub fn with_known_account(session: Session) -> Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if session.auth_user is .Some(_) { return session.clone() }
+    if saved_account(jar_id(session)) is .Some(account) {
+        log("account: known from an earlier run (${describe_account(account)})")
+        return with_account_of(session, account)
+    }
+    if rust_account(session) is .Some(account) {
+        log("account: known from an earlier version (${describe_account(account)})")
+        return with_account_of(session, account)
+    }
+    log("account: not known yet")
+    session.clone()
+}
+
+pub fn describe_account(account: Account) -> str {
+    "number ${account.auth_user}${if account.page_id is .Some(_) { ", secondary channel" } else { "" }}"
+}
+
+/// A failure as one line for the log, without the URL's query or any response text.
+priv fn client_error_text(err: http.ClientError) -> str {
+    match err {
+        .Request { kind, .. } => std.text.show(kind)
+        .Response { status, kind, .. } => "HTTP $status, ${std.text.show(kind)}"
+    }
+}
+
+priv fn fetch_page(session: Session, url: str) -> AccountPage needs { http.Client } {
+    let last = ""
+    // A kept connection can be dead, so the second try dials again.
+    for fresh in [false, true] {
+        let page = try {
+            let req = http.ClientRequest.get(url)
+            req = req.with_header("user-agent", ACCOUNT_UA)?
+            req = req.with_header("accept-language", "en-US,en;q=0.9")?
+            req = req.with_header("cookie", session.cookie_header)?
+            if fresh { req = req.with_header("connection", "close")? }
+            let res = http.Client.execute(req.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 20000, idle_ms: 8000 }))?
+            if res.is_ok() {
+                parse_account(res.text()?)
+            } else {
+                AccountPage.Unknown { detail: "HTTP ${res.status}" }
+            }
+        } catch {
+            http.ClientError.Request { method, url: at, kind } => {
+                last = client_error_text(http.ClientError.Request { method, url: at, kind })
+                continue
+            }
+            _ => AccountPage.Unknown { detail: "unreadable reply" },
+        }
+        return move page
+    }
+    .Unknown { detail: last }
+}
+
+pub fn with_account_of(session: Session, account: Account) -> Session {
+    let out = session.clone()
+    out.auth_user = .Some(account.auth_user.clone())
+    out.page_id = account.page_id.clone()
+    out
+}
+
+/// Asks YouTube which account the session is for, one page after the other, and saves the answer.
+/// None when no page says; the log has the reason for each.
+pub fn find_account(session: Session) -> Option<Account> needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    for url in ACCOUNT_PAGES {
+        let began = std.sys.Clock.now()
+        let page = fetch_page(session, url)
+        let ms = (std.sys.Clock.now() - began) / 1_000_000u64
+        match page {
+            .Found { account } => {
+                log("account: $url says ${describe_account(account)} ($ms ms)")
+                let kept = account.clone()
+                kept.jar = jar_id(session)
+                let _ = try {
+                    write_private(account_path(), std.json.encode(kept))?
+                    true
+                } catch {
+                    std.sys.IoError { kind, .. } => { log("account: not saved: ${kind.message()}"); false },
+                }
+                return .Some(kept)
+            }
+            .SignedOut => log("account: $url says these cookies are signed out ($ms ms)"),
+            .Unknown { detail } => log("account: $url failed: $detail ($ms ms)"),
+        }
+    }
+    .None
+}
+
+/// For tools and tests that need the account before their first request.
+pub fn identify(session: Session) -> Session needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let known = with_known_account(session)
+    if known.auth_user is .Some(_) { return known }
+    match find_account(session) { .Some(account) => with_account_of(session, account), .None => known }
+}

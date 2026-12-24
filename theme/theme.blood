@@ -1,0 +1,197 @@
+namespace ytm.theme
+
+pub struct Palette {
+    pub bg: ui.Color
+    pub card: ui.Color
+    /// Opaque composites over card: pkg/ui blends alpha differently from Rune.
+    pub card_border: ui.Color
+    pub text: ui.Color
+    pub text_secondary: ui.Color
+    pub separator: ui.Color
+    pub control_track: ui.Color
+    pub control_off: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub active: ui.Color
+    pub switch_off: ui.Color
+    pub accent: ui.Color
+    pub knob: ui.Color
+}
+
+pub fn palette() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x121314u32, 1.0)
+        card: ui.Color.from_rgb(0x1C1D20u32, 1.0)
+        card_border: ui.Color.from_rgb(0x27292Bu32, 1.0)
+        text: ui.Color.from_rgb(0xEFF0F2u32, 1.0)
+        text_secondary: ui.Color.from_rgb(0xA2A5AAu32, 1.0)
+        separator: ui.Color.from_rgb(0x28292Cu32, 1.0)
+        control_track: ui.Color.from_rgb(0x27282Bu32, 1.0)
+        control_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
+        hover: ui.Color.from_rgb(0x2A2B2Eu32, 1.0)
+        press: ui.Color.from_rgb(0x323336u32, 1.0)
+        active: ui.Color.from_rgb(0x303033u32, 1.0)
+        switch_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
+        accent: ui.Color.from_rgb(0x4392F7u32, 1.0)
+        knob: ui.Color.from_rgb(0xFBFBFBu32, 1.0)
+    }
+}
+
+pub const FACE_REG: u8 = ui.FACE_REGULAR
+pub const FACE_MED: u8 = ui.FACE_MEDIUM
+pub const FACE_SEMI: u8 = ui.FACE_SEMIBOLD
+pub const FACE_BOLD: u8 = ui.FACE_BOLD
+
+/// Inter and IBM Plex Mono, compiled into pkg/ui, so every system shows the same text as the Rust app.
+pub const FONT_SANS: str = "builtin:Inter"
+pub const FONT_MONO: str = "builtin:IBM Plex Mono"
+
+pub fn set_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(FACE_REG, FONT_SANS, 0u8)
+    let _ = sh.font(FACE_MED, FONT_SANS, 1u8)
+    let _ = sh.font(FACE_SEMI, FONT_SANS, 2u8)
+    let _ = sh.font(FACE_BOLD, FONT_SANS, 3u8)
+    let _ = sh.font(ui.FACE_MONO, FONT_MONO, 0u8)
+}
+
+priv fn face_for(weight: u16) -> u8 {
+    if weight >= 700u16 {
+        FACE_BOLD
+    } else if weight > 500u16 {
+        FACE_SEMI
+    } else if weight == 500u16 {
+        FACE_MED
+    } else {
+        FACE_REG
+    }
+}
+
+pub fn font(size: f32, weight: u16) -> ui.Font {
+    ui.Font.sized(size, face_for(weight))
+}
+
+pub fn font_aligned(size: f32, weight: u16, align: ui.TextAlign) -> ui.Font {
+    ui.Font.aligned(size, face_for(weight), align)
+}
+
+pub fn mono(size: f32) -> ui.Font {
+    ui.Font.aligned(size, ui.FACE_MONO, .Left)
+}
+
+pub fn mono_aligned(size: f32, align: ui.TextAlign) -> ui.Font {
+    ui.Font.aligned(size, ui.FACE_MONO, align)
+}
+
+/// "3:44", or "1:00:30" from an hour on.
+pub fn duration_text(secs: u32) -> str {
+    let h = secs / 3600u32
+    let m = secs / 60u32 % 60u32
+    let s = secs % 60u32
+    let ss = if s < 10u32 { "0$s" } else { "$s" }
+    if h == 0u32 { return "$m:$ss" }
+    if m < 10u32 { "$h:0$m:$ss" } else { "$h:$m:$ss" }
+}
+
+test "durations show hours like the Rust app" {
+    assert duration_text(0u32) == "0:00"
+    assert duration_text(215u32) == "3:35"
+    assert duration_text(3630u32) == "1:00:30"
+    assert duration_text(3725u32) == "1:02:05"
+    assert duration_text(45296u32) == "12:34:56"
+}
+
+pub fn fnv1a(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x00000100000001b3u64)
+        i += 1u64
+    }
+    h
+}
+
+pub fn oklch(l: f32, c: f32, h: f32) -> ui.Color {
+    let rad: f32 = h * 0.017453292519943295
+    let a: f32 = c * std.f32.cos(rad)
+    let b: f32 = c * std.f32.sin(rad)
+    let l_ = l + 0.3963377774 * a + 0.2158037573 * b
+    let m_ = l - 0.1055613458 * a - 0.0638541728 * b
+    let s_ = l - 0.0894841775 * a - 1.2914855480 * b
+    let l3 = l_ * l_ * l_
+    let m3 = m_ * m_ * m_
+    let s3 = s_ * s_ * s_
+    let r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3
+    let g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3
+    let bl = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3
+    ui.Color.srgb(ui.linear_to_srgb_u8(r), ui.linear_to_srgb_u8(g), ui.linear_to_srgb_u8(bl), 1.0)
+}
+
+pub fn placeholder_color(seed: str) -> ui.Color {
+    let h = fnv1a(seed)
+    let hue: f32 = (h % 360u64).to_f32()
+    let light: f32 = 0.32 + ((h >> 16u64) % 12u64).to_f32() * 0.006
+    oklch(light, 0.075, hue)
+}
+
+pub fn is_safe_text(text: str) -> bool {
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 32u8 || b >= 127u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Single-line display text: drops C0/C1 controls and bidi overrides, caps at 512 chars.
+pub fn safe_text(text: str) -> str {
+    if is_safe_text(text) { return text.clone() }
+    let clean2 = ui.field_single_line(text)
+    let out: str = ""
+    std.text.reserve(mut out, clean2.len)
+    let at: u64 = 0u64
+    let count: u64 = 0u64
+    while at < clean2.len && count < 512u64 {
+        let c = std.text.decode_char(clean2, at)
+        at += c.len
+        let bidi = (c.c >= 0x202au32 && c.c <= 0x202eu32) || (c.c >= 0x2066u32 && c.c <= 0x2069u32)
+            || c.c == 0x200eu32 || c.c == 0x200fu32
+        if !bidi {
+            out.push_char(c.c)
+            count += 1u64
+        }
+    }
+    out
+}
+
+pub fn label_fit<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId, max_w: f32) {
+    if is_safe_text(text) {
+        v.label_fit(text, style, max_w)
+    } else {
+        let clean = safe_text(text)
+        v.label_fit(clean, style, max_w)
+    }
+}
+
+pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
+    let clean = safe_text(text)
+    if max_w <= 0.0 || clean.is_empty() { return clean }
+    if v.measure_text(clean, font) <= max_w { return clean }
+    let ell_w = v.measure_text("…", font)
+    let budget: f32 = if max_w > ell_w { max_w - ell_w } else { 0.0 }
+    let lo: u64 = 0u64
+    let hi: u64 = clean.len()
+    while lo < hi {
+        let mid = (lo + hi + 1u64) / 2u64
+        let b = clean.floor_char_boundary(mid)
+        if b <= lo { break }
+        if v.measure_text(clean[0..b], font) <= budget {
+            lo = b
+        } else {
+            hi = b - 1u64
+        }
+    }
+    while lo > 0u64 && clean.byte(lo - 1u64) == ' ' { lo -= 1u64 }
+    if lo == 0u64 { return "…" }
+    "${clean[0..lo]}…"
+}

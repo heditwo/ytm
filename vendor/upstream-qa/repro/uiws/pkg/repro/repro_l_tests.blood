@@ -1,0 +1,36 @@
+namespace repro.l_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+struct App {}
+
+fn draw(_s: App, mut v: ui.View<Msg>) {
+    let base = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1d20u32, 1.0)) })
+    let white05 = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.05)) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: base }, |mut v| {
+        v.rect("overlay", ui.Box { w: .Fill, h: .Fill, style: white05 })
+    })
+}
+
+test "5% white over #1c1d20 blends in encoded sRGB like CSS" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(40.0, 20.0, "alpha", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        assert sh.is_open()
+        let sc = ui.Scene.new<Msg>(40.0, 20.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, App {}, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        let px: buf<u8> = std.buf.filled<u8>(80u64 * 40u64 * 4u64, 0u8)
+        let n = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 80u64 * 40u64 * 4u64)
+            sh.read_pixels(mut dst)
+        }
+        assert n == 80u64 * 40u64 * 4u64
+        sh.close()
+        let b = (20u64 * 80u64 + 40u64) * 4u64
+        let got: u64 = (px[b + 2u64].to_u64() << 16) | (px[b + 1u64].to_u64() << 8) | px[b].to_u64()
+        // Expected sRGB-space blend of 5% white over (28, 29, 32) is (39, 40, 43) = 0x27282b.
+        assert got == 0x27282bu64
+    }
+}

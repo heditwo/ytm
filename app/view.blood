@@ -1,0 +1,995 @@
+namespace ytm
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    let rev = s.ui_rev
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        v.col("base", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+            let hrev = rev ^ ytm.theme.fnv1a(s.status)
+            v.memo("memo-header", hrev, |mut v| header(s, mut v))
+            v.row("body", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+                v.memo("memo-sidebar", rev, |mut v| sidebar(s, mut v))
+                v.memo("memo-content", rev, |mut v| content(s, mut v))
+                if s.right_tab is .UpNext {
+                    v.memo("memo-right", rev, |mut v| right_panel(s, mut v))
+                } else {
+                    right_panel(s, mut v)
+                }
+            })
+            player_bar(s, mut v)
+        })
+        overlays(s, mut v)
+        shortcuts(s, mut v)
+    })
+}
+
+/// The loaded image for a cover drawn at `size`: its own resolution, else the other one.
+fn cover_image(images: Map<str, ui.ImageId>, url: str, size: f32, round: bool) -> Option<ui.ImageId> {
+    let first = if round { "r:" } else if size > 64.0 { "l:" } else { "s:" }
+    let second = if first == "l:" { "s:" } else { "l:" }
+    if images.lookup("$first$url") is .Some(id) && !id.is_none() { return .Some(id) }
+    if images.lookup("$second$url") is .Some(id) && !id.is_none() { return .Some(id) }
+    .None
+}
+
+pub fn cover<Msg>(
+    mut v: ui.View<Msg>,
+    images: Map<str, ui.ImageId>,
+    key: str,
+    url: Option<str>,
+    seed: str,
+    size: f32,
+    round: bool,
+) {
+    let pal = ytm.theme.palette()
+    let fill = if seed.is_empty() { pal.control_off } else { ytm.theme.placeholder_color(seed) }
+    let radius: f32 = if round {
+        size * 0.5
+    } else {
+        let r = size * 0.06
+        if r < 4.0 { 4.0 } else if r > 12.0 { 12.0 } else { r }
+    }
+    let corners: ui.CornerShape = if round { .Circle } else { .Rounded }
+    let drawn = false
+    if url is .Some(u) {
+        if !u.is_empty() {
+            if cover_image(images, u, size, round) is .Some(id) {
+                v.image_styled(key, ui.Size { w: size, h: size }, id, v.style(ui.Style { radius, corners, clip_children: true }))
+                drawn = true
+            }
+        }
+    }
+    if !drawn {
+        let st = v.style(ui.Style { bg: .Some(fill), radius, corners, clip_children: true })
+        v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+    }
+}
+
+pub fn click_row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+pub fn click_row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_row_ix(ix, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+pub fn click_col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_col(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+pub fn icon_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: ytm.icons.Icon,
+    size: f32,
+    icon_size: f32,
+    bg: ui.Color,
+    ink: ui.Color,
+    hover_bg: Option<ui.Color>,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: hover_bg
+        radius: size * 0.5
+        corners: .Circle
+    })
+    click_col(
+        mut v,
+        key,
+        ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, align: .Center, justify: .Center },
+        move msg,
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", icon, icon_size, ink)
+        },
+    )
+}
+
+pub const HEADER_H: f32 = 52.0
+const CAPTION_W: f32 = 138.0
+
+priv fn header(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let sep_st = v.style(ui.Style { bg: .Some(pal.separator) })
+    let bar_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.stack("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, style: bar_st }, |mut v| {
+        v.col("header-bar", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.row(
+            "header-row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 51.0 }
+                pad: ui.Insets { left: 30.0, top: 0.0, right: if s.draws_titlebar { CAPTION_W + 12.0 } else { 16.0 }, bottom: 0.0 }
+                gap: 12.0
+                align: .Center
+            },
+            |mut v| {
+                header_brand(mut v, s.window_focused)
+                header_back(s, mut v)
+                v.row(
+                    "header-center",
+                    ui.Box { w: .Fill, h: .Fill, min_w: 0.0, align: .Center, justify: .Center },
+                    |mut v| header_search(s, mut v),
+                )
+                v.row(
+                    "header-trailing",
+                    ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center },
+                    |mut v| header_trailing(s, mut v),
+                )
+            },
+        )
+        v.rect("header-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st })
+        })
+        if s.draws_titlebar { caption_buttons(s, mut v) }
+    })
+}
+
+/// The window's own hit test puts minimize, maximize and close here, 46 points each.
+priv fn caption_buttons(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let ink = if s.window_focused { pal.text } else { pal.text_secondary }
+    let wash = ui.Color.from_rgb(0x29292Bu32, 1.0)
+    let left = v.vp().w - CAPTION_W
+    let scale = s.window_scale
+    v.row("captions", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, justify: .End }, |mut v| {
+        caption_button(mut v, "minimize", wash, |mut v| {
+            let g = CaptionGrid.new(left, scale)
+            g.bar(mut v, 0.0, 5.0, 10.0, g.line, ink)
+        })
+        caption_button(mut v, "maximize", wash, |mut v| {
+            let g = CaptionGrid.new(left + CAPTION_W / 3.0, scale)
+            if s.maximized {
+                g.frame(mut v, 0.0, 2.0, 8.0, ink)
+                g.bar(mut v, 2.0, 0.0, 8.0, g.line, ink)
+                g.bar(mut v, 10.0 - g.line, 0.0, g.line, 8.0, ink)
+                g.bar(mut v, 2.0, 0.0, g.line, 2.0, ink)
+                g.bar(mut v, 8.0, 8.0 - g.line, 2.0, g.line, ink)
+            } else {
+                g.frame(mut v, 0.0, 0.0, 10.0, ink)
+            }
+        })
+        caption_button(mut v, "close", ui.Color.from_rgb(0xE81123u32, 1.0), |mut v| {
+            let g = CaptionGrid.new(left + CAPTION_W * 2.0 / 3.0, scale)
+            let i: f32 = 0.0
+            let last = std.f32.round(10.0 / g.px) - 1.0
+            while i <= last {
+                g.stroke_row(mut v, i, i, ink)
+                g.stroke_row(mut v, last - i, i, ink)
+                i += 1.0
+            }
+        })
+    })
+}
+
+/// A caption symbol's 10 point box and its 1 point lines, on whole device pixels to stay sharp.
+@derive(Copy)
+priv struct CaptionGrid {
+    x: f32
+    y: f32
+    px: f32
+    line: f32
+}
+
+priv fn CaptionGrid.new(button_x: f32, scale: f32) -> CaptionGrid {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    CaptionGrid {
+        x: std.f32.round((button_x + 18.0) * s) / s - button_x
+        y: std.f32.round(21.0 * s) / s
+        px: 1.0 / s
+        line: std.f32.round(s) / s
+    }
+}
+
+priv fn CaptionGrid.snap(g: CaptionGrid, p: f32) -> f32 { std.f32.round(p / g.px) * g.px }
+
+priv fn CaptionGrid.bar(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(g.x + g.snap(x), g.y + g.snap(y), g.snap(w), g.snap(h))
+        fill: ink
+        radius: 0.0
+    })
+}
+
+/// One pixel row of a diagonal line centred on column `x`, both in device pixels.
+priv fn CaptionGrid.stroke_row(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, ink: ui.Color) {
+    let w = g.line * 1.4
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(g.x + (x + 0.5) * g.px - w * 0.5, g.y + y * g.px, w, g.px)
+        fill: ink
+        radius: 0.0
+    })
+}
+
+priv fn CaptionGrid.frame(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, size: f32, ink: ui.Color) {
+    g.bar(mut v, x, y, size, g.line, ink)
+    g.bar(mut v, x, y + size - g.line, size, g.line, ink)
+    g.bar(mut v, x, y, g.line, size, ink)
+    g.bar(mut v, x + size - g.line, y, g.line, size, ink)
+}
+
+priv fn caption_button(mut v: ui.View<Msg>, key: str, hover: ui.Color, draw: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hover) })
+    click_col(
+        mut v,
+        key,
+        ui.Box { w: .Fixed { pt: CAPTION_W / 3.0 }, h: .Fill, style: st },
+        Msg.CaptionButton,
+        |mut v| draw(mut v),
+    )
+}
+
+/// Rects of the header's controls after a frame, for the window's titlebar hit test.
+pub fn header_control(sc: ui.Scene<Msg>, key: str) -> ui.Rect {
+    let row = ui.key("root").child("base").child("header").child("header-bar").child("header-row")
+    let id = if key == "search-box" { row.child("header-center").child(key) } else { row.child(key) }
+    sc.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+priv fn header_brand(mut v: ui.View<Msg>, focused: bool) {
+    let pal = ytm.theme.palette()
+    let ink = if focused { pal.text } else { ui.Color.from_rgb(0x8C8D8Fu32, 1.0) }
+    v.row("brand", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        let logo_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0xD0186Eu32, 1.0))
+            radius: 7.0
+            corners: .Rounded
+            opacity: if focused { 1.0 } else { 0.72 }
+        })
+        v.stack("brand-logo", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: logo_st }, |mut v| {
+            ytm.theme.brand_tile(mut v, "brand-tile", 24.0, 7.0)
+            v.col("brand-play", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                ytm.icons.draw(mut v, "brand-glyph", .Play, 22.0, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+            })
+        })
+        let brand_st = v.style(ui.Style { font: ytm.theme.font(15.5, 650u16), color: .Some(ink) })
+        v.label_styled("YouTube Music", brand_st)
+    })
+}
+
+priv fn header_back(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let ink = if can_go_back(s) { pal.text } else { pal.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(pal.card)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        radius: 16.0
+        corners: .Circle
+        hover_bg: .Some(pal.hover)
+    })
+    click_col(
+        mut v,
+        "back",
+        ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: st, align: .Center, justify: .Center },
+        Msg.Back,
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", .Back, 18.0, ink)
+        },
+    )
+}
+
+priv fn header_search(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(pal.card)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        radius: 18.0
+    })
+    v.row(
+        "search-box",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 36.0 }
+            min_w: 0.0
+            max_w: 500.0
+            pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }
+            gap: 8.0
+            align: .Center
+            style: st
+        },
+        |mut v| {
+            ytm.icons.draw(mut v, "search-glyph", .Search, 16.0, pal.text_secondary)
+            let field_st = v.style(ui.Style {
+                font: ytm.theme.font(13.0, 400u16)
+                color: .Some(if s.query.is_empty() { pal.text_secondary } else { pal.text })
+                bg: .Some(ui.Color.clear())
+                pad: ui.Insets.zero()
+            })
+            v.field(
+                "search-input",
+                "Search",
+                s.query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 20.0 }, style: field_st },
+                |move text| Msg.QueryChanged { text: text },
+            )
+            if !s.query.is_empty() {
+                let clear_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(pal.hover)
+                    radius: 12.0
+                    corners: .Circle
+                })
+                click_col(
+                    mut v,
+                    "clear-search",
+                    ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: clear_st, align: .Center, justify: .Center },
+                    Msg.ClearSearch,
+                    |mut v| ytm.icons.draw(mut v, "glyph", .Close, 14.0, pal.text_secondary),
+                )
+            }
+        },
+    )
+}
+
+priv fn header_trailing(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    if !s.status.is_empty() && s.status != "Signed out" && s.status != "Signed in" {
+        let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+        v.label_styled(s.status, st)
+    }
+    if s.offline {
+        v.row(
+            "offline-badge",
+            ui.Box {
+                w: .Hug
+                h: .Fixed { pt: 22.0 }
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                gap: 5.0
+                align: .Center
+                style: v.style(ui.Style {
+                    bg: .Some(pal.control_off)
+                    border_w: 1.0
+                    border: .Some(pal.card_border)
+                    radius: 11.0
+                })
+            },
+            |mut v| {
+                let dot_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(229u8, 72u8, 77u8, 1.0)), corners: .Circle })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+                let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text) })
+                v.label_styled("Offline", st)
+            },
+        )
+    }
+    update_banner_view(s, mut v)
+    if !(s.sleep_mode is .Off) {
+        let rem = format_clock(s.sleep_remaining)
+        click_row(
+            mut v,
+            "sleep-status",
+            ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center },
+            Msg.Nav { page: .Settings },
+            |mut v| {
+                let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                v.label_styled("Pauses in ${rem}", st)
+            },
+        )
+    }
+    let active = !has_query(s) && s.page is .Settings
+    let ink = if active { pal.text } else { pal.text_secondary }
+    let settings_bg = if active { pal.control_off } else { pal.card }
+    let settings_border = if active { pal.control_off } else { pal.card_border }
+    let st = v.style(ui.Style {
+        bg: .Some(settings_bg)
+        border_w: 1.0
+        border: .Some(settings_border)
+        radius: 16.0
+        corners: .Circle
+        hover_bg: .Some(pal.hover)
+    })
+    click_col(
+        mut v,
+        "open-settings",
+        ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: st, align: .Center, justify: .Center },
+        Msg.Nav { page: .Settings },
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", .Settings, 17.0, ink)
+        },
+    )
+
+    let label = if s.signed_in { "Sign out" } else { "Sign in" }
+    let primary = !s.signed_in
+    let acc_st = v.style(ui.Style {
+        bg: .Some(if primary { pal.text } else { ui.Color.clear() })
+        border_w: 1.0
+        border: .Some(if primary { ui.Color.clear() } else { pal.card_border })
+        radius: 16.0
+        hover_bg: .Some(if primary { pal.text } else { pal.hover })
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let account_msg: Msg = if s.signed_in { .SignOut } else { .SignIn }
+    click_row(
+        mut v,
+        "account",
+        ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, style: acc_st },
+        move account_msg,
+        |mut v| {
+            let txt_st = v.style(ui.Style {
+                font: ytm.theme.font(12.0, 500u16)
+                color: .Some(if primary { pal.bg } else { pal.text })
+            })
+            v.label_styled(label, txt_st)
+        },
+    )
+}
+
+priv fn sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    v.col(
+        "sidebar-wrap",
+        ui.Box {
+            w: .Fixed { pt: 236.0 }
+            h: .Fill
+            min_h: 0.0
+            pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 12.0 }
+        },
+        |mut v| {
+            let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0 })
+            v.col(
+                "sidebar",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    min_h: 0.0
+                    pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 }
+                    style: card_st
+                },
+                |mut v| {
+                    v.col(
+                        "sidebar-nav",
+                        ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                            gap: 2.0
+                        },
+                        |mut v| {
+                            let pages = [Page.Home, Page.Explore, Page.Recent, Page.Liked, Page.Library, Page.Downloads]
+                            let labels = ["Home", "Explore", "Recently played", "Liked songs", "Library", "Downloads"]
+                            let glyphs = [
+                                ytm.icons.Icon.Home,
+                                ytm.icons.Icon.Explore,
+                                ytm.icons.Icon.Recent,
+                                ytm.icons.Icon.Heart,
+                                ytm.icons.Icon.Library,
+                                ytm.icons.Icon.Download,
+                            ]
+                            for i in 0..6u64 {
+                                let active = !has_query(s) && s.page == pages[i]
+                                nav_item(mut v, i, labels[i], glyphs[i], active, Msg.Nav { page: pages[i] })
+                            }
+                        },
+                    )
+                    divider_row(mut v, "sidebar-divider")
+                    v.col(
+                        "playlists-title-wrap",
+                        ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 6.0 }
+                        },
+                        |mut v| {
+                            let st = v.style(ui.Style { font: ytm.theme.font(11.5, 600u16), color: .Some(pal.text_secondary) })
+                            v.label_styled("Playlists", st)
+                        },
+                    )
+                    if !s.signed_in {
+                        v.col(
+                            "saved-empty",
+                            ui.Box {
+                                w: .Fill
+                                h: .Fill
+                                min_h: 0.0
+                                pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 4.0 }
+                            },
+                            |mut v| {
+                                let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                                v.label_styled("Sign in to see playlists", st)
+                            },
+                        )
+                    } else if s.saved.is_empty() {
+                        v.col(
+                            "saved-empty",
+                            ui.Box {
+                                w: .Fill
+                                h: .Fill
+                                min_h: 0.0
+                                pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 4.0 }
+                            },
+                            |mut v| {
+                                let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                                let failed = load_error(s, .Saved) is .Some(_)
+                                if failed {
+                                    click_row(mut v, "saved-retry", ui.Box { w: .Hug, h: .Hug }, Msg.Retry { part: .Saved }, |mut v| v.label_styled("Couldn’t load. Retry", st))
+                                } else {
+                                    v.label_styled(if s.live && !s.saved_loaded { "Loading…" } else { "No playlists yet" }, st)
+                                }
+                            },
+                        )
+                    } else {
+                        v.scroll(
+                            "saved-scroll",
+                            ui.Box {
+                                w: .Fill
+                                h: .Fill
+                                min_h: 0.0
+                                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                            },
+                            |mut v| {
+                                for i in 0..s.saved.len() {
+                                    let c = s.saved[i]
+                                    let active = s.page is .Collection && match s.collection { .Some(cur) => cur.id == c.id, .None => false }
+                                    let row_st = v.style(ui.Style {
+                                        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+                                        hover_bg: .Some(pal.hover)
+                                        radius: 8.0
+                                    })
+                                    click_row_ix(
+                                        mut v,
+                                        i,
+                                        ui.Box {
+                                            w: .Fill
+                                            h: .Fixed { pt: 44.0 }
+                                            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+                                            gap: 10.0
+                                            align: .Center
+                                            style: row_st
+                                        },
+                                        Msg.OpenCollectionId { id: c.id.clone() },
+                                        |mut v| {
+                                            cover(mut v, s.images, "cover", c.cover, c.id, 34.0, false)
+                                            let txt_st = v.style(ui.Style {
+                                                font: ytm.theme.font(13.0, 400u16)
+                                                color: .Some(if active { pal.text } else { pal.text_secondary })
+                                            })
+                                            let label = ytm.theme.fit_text(mut v, c.title, ytm.theme.font(13.0, 400u16), 144.0)
+                                            v.label_styled(label, txt_st)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    divider_row(mut v, "sidebar-footer-divider")
+                    v.col(
+                        "sidebar-footer",
+                        ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                        },
+                        |mut v| {
+                            let active = !has_query(s) && s.page is .Settings
+                            nav_item_at(mut v, "nav-settings", "Settings", .Settings, active, Msg.Nav { page: .Settings })
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
+
+priv fn divider_row(mut v: ui.View<Msg>, key: str) {
+    let pal = ytm.theme.palette()
+    let line_st = v.style(ui.Style { bg: .Some(pal.separator) })
+    v.col(
+        key,
+        ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } },
+        |mut v| {
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+        },
+    )
+}
+
+priv fn nav_item(mut v: ui.View<Msg>, ix: u64, label: str, icon: ytm.icons.Icon, active: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let ink = if active { pal.text } else { pal.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 8.0
+    })
+    click_row_ix(
+        mut v,
+        ix,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 40.0 }
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+            gap: 12.0
+            align: .Center
+            style: st
+        },
+        move msg,
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", icon, 18.0, ink)
+            let txt_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(ink) })
+            v.label_styled(label, txt_st)
+        },
+    )
+}
+
+priv fn nav_item_at(mut v: ui.View<Msg>, key: str, label: str, icon: ytm.icons.Icon, active: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let ink = if active { pal.text } else { pal.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 8.0
+    })
+    click_row(
+        mut v,
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 40.0 }
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+            gap: 12.0
+            align: .Center
+            style: st
+        },
+        move msg,
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", icon, 18.0, ink)
+            let txt_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(ink) })
+            v.label_styled(label, txt_st)
+        },
+    )
+}
+
+priv fn player_bar(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { bg: .Some(pal.card) })
+    let (center_x, center_w) = player_center(v.vp().w)
+    let bar_w = if center_w > 124.0 { center_w - 124.0 } else { 0.0 }
+    v.stack("player", ui.Box { w: .Fill, h: .Fixed { pt: 84.0 }, style: st }, |mut v| {
+        v.row(
+            "player-sides",
+            ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(16.0, 0.0), align: .Center },
+            |mut v| {
+                // The track gives way where the buttons reach over its side.
+                let now_w = if center_x - 24.0 < 300.0 { center_x - 24.0 } else { 300.0 }
+                v.memo("memo-now", s.ui_rev ^ (now_w.to_u64() << 48u64), |mut v| player_now(s, mut v, now_w))
+                v.spacer("player-gap", ui.Sizing.Fixed { pt: center_w + 348.0 - now_w }, ui.Sizing.Fixed { pt: 1.0 })
+                v.memo("memo-volume", s.ui_rev, |mut v| player_volume(s, mut v))
+            },
+        )
+        v.row(
+            "player-middle",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets { left: center_x, top: 0.0, right: 0.0, bottom: 0.0 }
+                align: .Center
+            },
+            |mut v| {
+                let w = if center_w > CONTROLS_W { center_w } else { CONTROLS_W }
+                v.col("player-center", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    v.memo("memo-controls", s.ui_rev, |mut v| player_controls(s, mut v))
+                    player_progress(s, mut v, bar_w)
+                })
+            },
+        )
+    })
+}
+
+/// The buttons' own width: four of 36, one of 44 and the gaps.
+const CONTROLS_W: f32 = 236.0
+
+/// Left edge and width of the space between the two 300 point sides. When the buttons need more
+/// than that, they stay centred on it and reach over both sides, as in the Rust app.
+fn player_center(window_w: f32) -> (f32, f32) {
+    let w = if window_w > 680.0 { window_w - 680.0 } else { 0.0 }
+    if w >= CONTROLS_W { return (340.0, w) }
+    (340.0 - (CONTROLS_W - w) * 0.5, w)
+}
+
+test "player buttons stay centred between the sides at every width" {
+    let (x, w) = player_center(1120.0)
+    assert x == 340.0 && w == 440.0
+    let (x2, w2) = player_center(800.0)
+    assert x2 + CONTROLS_W * 0.5 == 400.0 && w2 == 120.0
+    let (x3, w3) = player_center(640.0)
+    assert x3 + CONTROLS_W * 0.5 == 340.0 && w3 == 0.0
+}
+
+priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
+    let pal = ytm.theme.palette()
+    let idx = s.playback.index()
+    let has_track = idx is .Some(_)
+    v.row("player-now", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        if idx is .Some(i) {
+            let t = s.playback.queue[i]
+            cover(mut v, s.images, "now-cover", t.cover, t.id, 52.0, false)
+            v.col("now-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                let title_font = ytm.theme.font(13.0, 400u16)
+                let title = ytm.theme.fit_text(mut v, t.title, title_font, w - 108.0)
+                let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
+                v.label_styled(title, title_st)
+                let sub_font = ytm.theme.font(12.0, 500u16)
+                let sub = ytm.theme.fit_text(mut v, t.artists, sub_font, w - 108.0)
+                let sub_st = v.style(ui.Style { font: sub_font, color: .Some(pal.text_secondary) })
+                v.label_styled(sub, sub_st)
+            })
+            let liked = current_liked(s)
+            icon_button(
+                mut v,
+                "like",
+                .Heart,
+                32.0,
+                18.0,
+                ui.Color.clear(),
+                if liked { pal.accent } else { pal.text_secondary },
+                .Some(pal.hover),
+                Msg.ToggleLike,
+            )
+        } else {
+            cover(mut v, s.images, "now-cover", .None, "", 52.0, false)
+            v.col("now-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                let title_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text) })
+                v.label_styled("Not playing", title_st)
+                v.col("now-artists", ui.Box { w: .Fill, h: .Fixed { pt: 15.0 } }, |mut v| ())
+            })
+        }
+        let _ = has_track
+    })
+}
+
+priv fn player_controls(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let playing = !s.playback.paused && s.playback.index() is .Some(_)
+    v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        icon_button(
+            mut v,
+            "shuffle",
+            .Shuffle,
+            36.0,
+            18.0,
+            ui.Color.clear(),
+            if s.playback.shuffle { pal.accent } else { pal.text },
+            .Some(pal.hover),
+            Msg.ToggleShuffle,
+        )
+        icon_button(mut v, "previous", .Prev, 36.0, 18.0, ui.Color.clear(), pal.text, .Some(pal.hover), Msg.PrevTrack)
+        icon_button(
+            mut v,
+            "play",
+            if playing { .Pause } else { .Play },
+            44.0,
+            22.0,
+            pal.text,
+            pal.bg,
+            .None,
+            Msg.TogglePause,
+        )
+        icon_button(mut v, "next", .Next, 36.0, 18.0, ui.Color.clear(), pal.text, .Some(pal.hover), Msg.NextTrack)
+        let repeat_icon: ytm.icons.Icon = if s.playback.repeat is .One { .RepeatOne } else { .Repeat }
+        let repeat_ink = if s.playback.repeat is .Off { pal.text } else { pal.accent }
+        icon_button(
+            mut v,
+            "repeat",
+            repeat_icon,
+            36.0,
+            18.0,
+            ui.Color.clear(),
+            repeat_ink,
+            .Some(pal.hover),
+            Msg.CycleRepeat,
+        )
+    })
+}
+
+priv fn player_progress(s: AppState, mut v: ui.View<Msg>, bar_w: f32) {
+    let pal = ytm.theme.palette()
+    let elapsed = if s.playback.index() is .None { "" } else { ytm.theme.duration_text(s.playback.elapsed.to_u32()) }
+    let total = if s.playback.duration > 0.0 { ytm.theme.duration_text(s.playback.duration.to_u32()) } else { "" }
+    let pal_ref = pal
+    v.row(
+        "progress",
+        ui.Box {
+            w: .Fixed { pt: bar_w + 124.0 }
+            h: .Fixed { pt: 22.0 }
+            pad: ui.Insets { left: 62.0, top: 0.0, right: 62.0, bottom: 0.0 }
+            align: .Center
+        },
+        |mut v| {
+            let frac = s.playback.fraction()
+            let dur = s.playback.duration
+            let lifted = s.seek_hover_active
+            let track_h: f32 = if lifted { 6.0 } else { 4.0 }
+            let track_y = (22.0 - track_h) / 2.0
+            let hover_frac = if s.seek_hover_width > 0.0 { s.seek_hover_x / s.seek_hover_width } else { 0.0 }
+            let tip_font = ytm.theme.mono_aligned(12.0, .Right)
+            let _ = v.paint_text(
+                elapsed,
+                ui.PaintText {
+                    at: ui.Rect.new(0.0, 3.0, 52.0, 16.0)
+                    color: pal_ref.text_secondary
+                    font: tip_font
+                },
+            )
+            let _ = v.paint_text(
+                total,
+                ui.PaintText {
+                    at: ui.Rect.new(62.0 + bar_w + 10.0, 3.0, 52.0, 16.0)
+                    color: pal_ref.text_secondary
+                    font: ytm.theme.mono(12.0)
+                },
+            )
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(62.0, track_y, bar_w, track_h)
+                fill: pal_ref.control_track
+                radius: track_h / 2.0
+            })
+            if lifted && dur > 0.0 && hover_frac > 0.0 {
+                let hw = bar_w * (if hover_frac > 1.0 { 1.0 } else if hover_frac < 0.0 { 0.0 } else { hover_frac })
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(62.0, track_y, hw, track_h)
+                    fill: pal_ref.text.with_alpha(0.28)
+                    radius: track_h / 2.0
+                })
+            }
+            if frac > 0.0 {
+                let fw = bar_w * (if frac > 1.0 { 1.0 } else { frac })
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(62.0, track_y, fw, track_h)
+                    fill: pal_ref.accent
+                    radius: track_h / 2.0
+                })
+            }
+            if lifted && dur > 0.0 {
+                let knob_x = 62.0 + frac * bar_w - 6.0
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(knob_x, 5.0, 12.0, 12.0)
+                    fill: pal_ref.text
+                    radius: 6.0
+                })
+                let hover_time_secs = (hover_frac * dur).to_u32()
+                let hover_label = ytm.theme.duration_text(hover_time_secs)
+                let tip_left = 62.0 + hover_frac * bar_w - 24.0
+                let tx = if tip_left < 0.0 { 0.0 } else if tip_left > bar_w + 124.0 - 48.0 { bar_w + 124.0 - 48.0 } else { tip_left }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(tx, -21.0, 48.0, 20.0)
+                    fill: pal_ref.text
+                    radius: 5.0
+                })
+                let _ = v.paint_text(
+                    hover_label,
+                    ui.PaintText {
+                        at: ui.Rect.new(tx, -21.0, 48.0, 20.0)
+                        color: pal_ref.bg
+                        font: ytm.theme.mono_aligned(12.0, .Center)
+                    },
+                )
+            }
+            let action_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            let step = if s.playback.elapsed + 5.0 > dur { dur } else { s.playback.elapsed + 5.0 }
+            v.button_box("action", "Seek", .Fill, .Fill, action_st, Msg.Seek { seconds: step })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let ratio = ui.DragEvent.ratio_x(ev)
+                let secs = ratio * dur
+                .Some(Msg.Seek { seconds: secs })
+            })
+            v.on_hover(|move ev: ui.HoverEvent| -> Option<Msg> {
+                if ev.kind is .Leave {
+                    Option.Some(Msg.SeekHoverLeave)
+                } else {
+                    Option.Some(Msg.SeekHover { x: ev.x, width: ev.rect.w })
+                }
+            })
+        },
+    )
+}
+
+priv fn player_volume(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let muted = s.playback.muted
+    v.row(
+        "volume",
+        ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 8.0, align: .Center, justify: .End },
+        |mut v| {
+            icon_button(
+                mut v,
+                "mute",
+                if muted { .VolumeMuted } else { .VolumeHigh },
+                32.0,
+                18.0,
+                ui.Color.clear(),
+                pal.text,
+                .Some(pal.hover),
+                Msg.ToggleMute,
+            )
+            volume_slider(s, mut v)
+        },
+    )
+}
+
+priv fn volume_slider(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let width: f32 = 160.0
+    let ratio = s.playback.volume_fraction()
+    let travel = width - 12.0
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + 6.0 } else { 0.0 }
+    let volume = s.playback.volume
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack(
+        "volume-slider",
+        ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 22.0 }, style: root_st },
+        |mut v| {
+            let action_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            let next = if volume + 5.0 > 100.0 { 100.0 } else { volume + 5.0 }
+            v.button_box("action", "Volume", .Fill, .Fill, action_st, Msg.SetVolume { volume: next })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let r = ui.DragEvent.ratio_x(ev)
+                .Some(Msg.SetVolume { volume: r * 100.0 })
+            })
+            v.stack("visual", ui.Box.fill(), |mut v| {
+                v.decorative()
+                v.row("track-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                    let track_st = v.style(ui.Style {
+                        bg: .Some(pal.control_track)
+                        corners: .Capsule
+                        clip_children: true
+                    })
+                    v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st }, |mut v| {
+                        let fill_st = v.style(ui.Style {
+                            bg: .Some(pal.accent)
+                            corners: .Capsule
+                            opacity: if ratio > 0.0 { 1.0 } else { 0.0 }
+                        })
+                        v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+                    })
+                })
+                v.row(
+                    "thumb-row",
+                    ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        align: .Center
+                        style: v.style(ui.Style {
+                            pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+                        })
+                    },
+                    |mut v| {
+                        let thumb_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Circle })
+                        v.rect("thumb", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: thumb_st })
+                    },
+                )
+            })
+        },
+    )
+}

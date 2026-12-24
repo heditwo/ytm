@@ -1,0 +1,23 @@
+namespace repro.i_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+fn draw(_s: u64, mut v: ui.View<Msg>) {
+    let normal = v.style(ui.Style.plain())
+    v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 40.0 } }, |mut v| {
+        v.text_fit("long", "abcdefghij", normal, 30.0)
+    })
+}
+
+test "text_fit truncates with an ellipsis to max width" {
+    let v = ui.View.empty<u64>(320.0, 40.0)
+    let st = v.style(ui.Style.plain())
+    v.text_fit("long", "abcdefghij", st, 30.0)
+    v.finish_build()
+    let .Some(ix) = v.decl.find(ui.key("long")) else { assert false; return }
+    let at = v.decl.text_at[ix].to_u64()
+    let len = v.decl.text_len[ix].to_u64()
+    let bytes = v.decl.bytes.view_of()[at..at + len]
+    assert std.bytes.eq(bytes, std.bytes.of_str("ab…").view_of())
+}

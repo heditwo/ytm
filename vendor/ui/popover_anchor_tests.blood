@@ -1,0 +1,122 @@
+namespace ui.popover_anchor_tests
+
+@derive(Copy, Eq)
+priv enum Msg { BgClick, Close }
+
+priv struct App {
+    open: bool = true
+    cfg: ui.kit.PopoverConfig = ui.kit.PopoverConfig {}
+    bg_clicks: u64 = 0u64
+    closes: u64 = 0u64
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box.fill(), |mut v| {
+        v.col("main", ui.Box.fill(), |mut v| {
+            v.button_box("bg", "Background", .Fixed { pt: 140.0 }, .Fixed { pt: 36.0 }, ui.StyleId.none(), .BgClick)
+            v.rect("target", ui.Box { w: .Fixed(80.0), h: .Fixed(24.0) })
+        })
+        ui.kit.popover(mut v, "pop", s.open, .Dark, s.cfg, .Close, |mut v| {
+            v.rect("content", ui.Box { w: .Fixed(120.0), h: .Fixed(60.0) })
+        })
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .BgClick => { s.bg_clicks += 1u64 }
+        .Close => { s.open = false; s.closes += 1u64 }
+    }
+    cmds
+}
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) < 0.01
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    w.slab.shown.presented[ix]
+}
+
+test "popover anchors to a node rect on each side and align" {
+    let w = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let anchor = ui.Rect.new(100.0, 60.0, 80.0, 24.0)
+    let a = App { cfg: ui.kit.PopoverConfig { side: .Bottom, align: .Start, width: 140.0, anchor: .Some(anchor) } }
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let panel = rect_of(w, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(panel.x, 100.0) && near(panel.y, 92.0)
+    assert near(panel.w, 140.0)
+
+    let w2 = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w2.prefer(.Instant)
+    let a2 = App { cfg: ui.kit.PopoverConfig { side: .Bottom, align: .End, width: 140.0, anchor: .Some(anchor) } }
+    let _ = w2.step_with(a2, mut sh, ui.OutlineText {}, draw)
+    let p2 = rect_of(w2, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(p2.right(), 180.0) && near(p2.y, 92.0)
+
+    let w2c = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w2c.prefer(.Instant)
+    let a2c = App { cfg: ui.kit.PopoverConfig { side: .Bottom, align: .Center, width: 140.0, anchor: .Some(anchor) } }
+    let _ = w2c.step_with(a2c, mut sh, ui.OutlineText {}, draw)
+    let p2c = rect_of(w2c, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(p2c.x, 70.0) && near(p2c.y, 92.0)
+
+    let w3 = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w3.prefer(.Instant)
+    let anchor_top = ui.Rect.new(100.0, 240.0, 80.0, 24.0)
+    let a3 = App { cfg: ui.kit.PopoverConfig { side: .Top, align: .Start, width: 140.0, anchor: .Some(anchor_top) } }
+    let _ = w3.step_with(a3, mut sh, ui.OutlineText {}, draw)
+    let p3 = rect_of(w3, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(p3.x, 100.0) && near(p3.bottom(), 232.0)
+
+    let w4 = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w4.prefer(.Instant)
+    let a4 = App { cfg: ui.kit.PopoverConfig { side: .Right, align: .Start, width: 140.0, anchor: .Some(anchor) } }
+    let _ = w4.step_with(a4, mut sh, ui.OutlineText {}, draw)
+    let p4 = rect_of(w4, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(p4.x, 188.0) && near(p4.y, 60.0)
+
+    let w5 = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w5.prefer(.Instant)
+    let anchor_left = ui.Rect.new(300.0, 60.0, 80.0, 24.0)
+    let a5 = App { cfg: ui.kit.PopoverConfig { side: .Left, align: .Start, width: 140.0, anchor: .Some(anchor_left) } }
+    let _ = w5.step_with(a5, mut sh, ui.OutlineText {}, draw)
+    let p5 = rect_of(w5, ui.key("root").child("pop").child("frame").child("middle").child("panel"))
+    assert near(p5.right(), 292.0) && near(p5.y, 60.0)
+}
+
+test "transparent popover backdrop dismisses outside clicks without a scrim" {
+    let w = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let anchor = ui.Rect.new(100.0, 60.0, 80.0, 24.0)
+    let app = App { cfg: ui.kit.PopoverConfig {
+        side: .Bottom, align: .Start, width: 140.0, anchor: .Some(anchor), scrim: false
+    } }
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let pop_id = ui.key("root").child("pop")
+    let .Some(pop_ix) = w.slab.shown.find(pop_id) else { assert false; return }
+    assert w.slab.shown.style[pop_ix].overlay && w.slab.shown.style[pop_ix].blocks_input
+    assert w.slab.shown.style[pop_ix].bg is .None
+    let bg_id = ui.key("root").child("main").child("bg")
+    assert w.pick(.Control, 20.0, 20.0) != w.control(bg_id)
+    w.input_with(mut app, .Move { x: 20.0, y: 20.0 }, draw, on)
+    w.input_with(mut app, .Down { x: 20.0, y: 20.0 }, draw, on)
+    w.input_with(mut app, .Up { x: 20.0, y: 20.0 }, draw, on)
+    assert app.closes == 1u64 && app.bg_clicks == 0u64 && !app.open
+
+    // Scrim true still dims.
+    let w2 = ui.Scene.open<Msg>(128u64, 640.0, 480.0)
+    w2.prefer(.Instant)
+    let a2 = App { cfg: ui.kit.PopoverConfig { anchor: .Some(anchor), scrim: true } }
+    let _ = w2.step_with(a2, mut sh, ui.OutlineText {}, draw)
+    let .Some(pop_ix2) = w2.slab.shown.find(pop_id) else { assert false; return }
+    assert w2.slab.shown.style[pop_ix2].bg is .Some(_)
+}

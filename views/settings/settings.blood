@@ -1,0 +1,812 @@
+namespace ytm.views.settings
+
+priv const GIB: u64 = 1073741824u64
+priv const MAX_CROSSFADE: f32 = 12.0
+pub const REPO_URL: str = "https://github.com/heditwo/ytm"
+pub const ISSUES_URL: str = "https://github.com/heditwo/ytm/issues"
+pub const RELEASES_URL: str = "https://github.com/heditwo/ytm/releases"
+
+pub enum UpdateState {
+    Idle
+    Checking
+    Available { version: str }
+    Downloading { pct: u8 }
+    Ready { version: str }
+    NotifyOnly { version: str }
+    Error { message: str }
+}
+
+pub struct State {
+    pub audio_quality: ytm.model.AudioQuality = .Auto
+    pub crossfade_seconds: f32 = 0.0
+    pub normalize_volume: bool = true
+    pub auto_update: bool = true
+    pub update: UpdateState = .Idle
+    pub release_notes_url: str = "https://github.com/heditwo/ytm/releases"
+    pub sleep_mode_index: u64 = 0u64
+    pub sleep_status: str = ""
+    pub discord_presence: bool = true
+    pub report_history: bool = true
+    pub cache_limit_bytes: u64 = 2147483648u64
+    pub cache_bytes: u64 = 0u64
+    pub cache_loaded: bool = false
+    pub clearing: bool = false
+    pub notice: str = ""
+    pub signed_in: bool = true
+    pub signing_in: bool = false
+}
+
+pub enum Msg {
+    PickAudioQuality { index: u64 }
+    SetCrossfade { seconds: f32, done: bool }
+    ToggleNormalize
+    ToggleAutoUpdate
+    CheckUpdate
+    InstallUpdate
+    RestartUpdate
+    OpenReleaseNotes
+    PickSleepMode { index: u64 }
+    ToggleDiscord
+    ToggleReportHistory
+    PickCacheLimit { index: u64 }
+    ClearCache
+    OpenDataFolder
+    SignIn
+    SignOut
+    OpenRepo
+    OpenIssues
+    OpenLog
+    CacheUsage { bytes: u64 }
+    CacheCleared
+    CacheClearFailed
+    UpdateChanged { state: UpdateState }
+    AccountChanged { signed_in: bool, signing_in: bool }
+    SleepChanged { mode_index: u64, status: str }
+    NoticeChanged { notice: str }
+    ReleaseNotesChanged { url: str }
+}
+
+pub enum Intent {
+    SetAudioQuality { quality: ytm.model.AudioQuality }
+    SetCrossfade { seconds: f32, done: bool }
+    SetNormalizeVolume { on: bool }
+    SetAutoUpdate { on: bool }
+    CheckUpdate
+    InstallUpdate
+    RestartUpdate
+    OpenUrl { url: str }
+    SetSleepMode { index: u64 }
+    ToggleDiscord
+    SetReportHistory { on: bool }
+    SetCacheLimit { bytes: u64 }
+    ClearCache
+    OpenDataFolder
+    SignIn
+    SignOut
+    OpenLog
+}
+
+pub const SLEEP_LABELS: [str; 6] = ["Off", "15 min", "30 min", "45 min", "60 min", "End of track"]
+pub const CAP_LABELS: [str; 4] = ["1 GiB", "2 GiB", "5 GiB", "10 GiB"]
+pub const CAP_BYTES: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
+pub const QUALITY_LABELS: [str; 4] = ["Auto", "High", "Normal", "Data saver"]
+
+pub fn quality_index(q: ytm.model.AudioQuality) -> u64 {
+    match q {
+        ytm.model.AudioQuality.Auto => 0u64
+        ytm.model.AudioQuality.High => 1u64
+        ytm.model.AudioQuality.Normal => 2u64
+        ytm.model.AudioQuality.DataSaver => 3u64
+    }
+}
+
+pub fn quality_from_index(index: u64) -> ytm.model.AudioQuality {
+    match index {
+        1u64 => ytm.model.AudioQuality.High
+        2u64 => ytm.model.AudioQuality.Normal
+        3u64 => ytm.model.AudioQuality.DataSaver
+        _ => ytm.model.AudioQuality.Auto
+    }
+}
+
+pub fn clamp_crossfade(seconds: f32) -> f32 {
+    if !std.f32.is_finite(seconds) { return 0.0 }
+    if seconds < 0.0 { 0.0 } else if seconds > MAX_CROSSFADE { MAX_CROSSFADE } else { seconds }
+}
+
+pub fn snapped_crossfade(seconds: f32) -> f32 {
+    clamp_crossfade(std.f32.round(clamp_crossfade(seconds)))
+}
+
+pub fn format_crossfade(seconds: f32) -> str {
+    let v = clamp_crossfade(seconds)
+    if v < 0.5 { return "Off" }
+    let n = std.f32.round(v).to_u64()
+    "$n s"
+}
+
+pub fn human_bytes(bytes: u64) -> str {
+    let MIB: u64 = 1048576u64
+    if bytes >= GIB {
+        let gib = bytes.to_f64() / GIB.to_f64()
+        let rounded = std.f64.round(gib)
+        let diff = gib - rounded
+        let adiff = if diff < 0.0 { -diff } else { diff }
+        if adiff < 0.05 {
+            let n = rounded.to_u64()
+            "$n GiB"
+        } else {
+            let tenths = std.f64.round(gib * 10.0).to_u64()
+            let whole = tenths / 10u64
+            let frac = tenths % 10u64
+            "$whole.$frac GiB"
+        }
+    } else if bytes >= MIB {
+        let mb = (bytes + MIB / 2u64) / MIB
+        "$mb MB"
+    } else if bytes >= 1024u64 {
+        let kb = bytes / 1024u64
+        "$kb KB"
+    } else {
+        "$bytes B"
+    }
+}
+
+pub fn cache_cap_index(bytes: u64) -> u64 {
+    let i: u64 = 0u64
+    let best = 0u64
+    let best_diff = u64.MAX
+    while i < 4u64 {
+        let cap = CAP_BYTES[i]
+        let d = if bytes >= cap { bytes - cap } else { cap - bytes }
+        if d < best_diff {
+            best_diff = d
+            best = i
+        }
+        i += 1u64
+    }
+    best
+}
+
+pub fn update_busy(s: State) -> bool {
+    match s.update {
+        UpdateState.Checking => true
+        UpdateState.Downloading { .. } => true
+        UpdateState.Ready { .. } => true
+        _ => false
+    }
+}
+
+pub fn update_status(s: State) -> str {
+    match s.update {
+        UpdateState.Idle => "Up to date"
+        UpdateState.Checking => "Checking…"
+        UpdateState.Available { version } => "Version ${version} available"
+        UpdateState.Downloading { pct } => "Downloading… ${pct}%"
+        UpdateState.Ready { version } => "Version ${version} ready"
+        UpdateState.NotifyOnly { version } => "Version ${version} available on GitHub"
+        UpdateState.Error { message } => message.clone()
+    }
+}
+
+pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
+    match move m {
+        Msg.PickAudioQuality { index } => {
+            let q = quality_from_index(index)
+            s.audio_quality = q
+            .Some(Intent.SetAudioQuality { quality: q })
+        }
+        Msg.SetCrossfade { seconds, done } => {
+            let v = snapped_crossfade(seconds)
+            if v == s.crossfade_seconds { return .None }
+            s.crossfade_seconds = v
+            .Some(Intent.SetCrossfade { seconds: v, done })
+        }
+        Msg.ToggleNormalize => {
+            s.normalize_volume = !s.normalize_volume
+            .Some(Intent.SetNormalizeVolume { on: s.normalize_volume })
+        }
+        Msg.ToggleAutoUpdate => {
+            s.auto_update = !s.auto_update
+            .Some(Intent.SetAutoUpdate { on: s.auto_update })
+        }
+        Msg.CheckUpdate => {
+            if update_busy(s) { return .None }
+            s.update = UpdateState.Checking
+            .Some(Intent.CheckUpdate)
+        }
+        Msg.InstallUpdate => {
+            match s.update {
+                UpdateState.Available { .. } => {
+                    s.update = UpdateState.Downloading { pct: 0u8 }
+                    .Some(Intent.InstallUpdate)
+                }
+                _ => .None
+            }
+        }
+        Msg.RestartUpdate => {
+            match s.update {
+                UpdateState.Ready { .. } => .Some(Intent.RestartUpdate)
+                _ => .None
+            }
+        }
+        Msg.OpenReleaseNotes => {
+            .Some(Intent.OpenUrl { url: s.release_notes_url.clone() })
+        }
+        Msg.PickSleepMode { index } => {
+            let ix = if index > 5u64 { 5u64 } else { index }
+            s.sleep_mode_index = ix
+            if ix == 0u64 { s.sleep_status = "" }
+            .Some(Intent.SetSleepMode { index: ix })
+        }
+        Msg.ToggleDiscord => {
+            s.discord_presence = !s.discord_presence
+            .Some(Intent.ToggleDiscord)
+        }
+        Msg.ToggleReportHistory => {
+            s.report_history = !s.report_history
+            .Some(Intent.SetReportHistory { on: s.report_history })
+        }
+        Msg.PickCacheLimit { index } => {
+            let ix = if index > 3u64 { 3u64 } else { index }
+            let bytes = CAP_BYTES[ix]
+            s.cache_limit_bytes = bytes
+            .Some(Intent.SetCacheLimit { bytes })
+        }
+        Msg.ClearCache => {
+            if s.clearing { return .None }
+            s.clearing = true
+            s.notice = ""
+            .Some(Intent.ClearCache)
+        }
+        Msg.OpenDataFolder => .Some(Intent.OpenDataFolder),
+        Msg.SignIn => {
+            if s.signing_in { return .None }
+            s.signing_in = true
+            .Some(Intent.SignIn)
+        }
+        Msg.SignOut => {
+            if !s.signed_in { return .None }
+            s.signed_in = false
+            s.signing_in = false
+            .Some(Intent.SignOut)
+        }
+        Msg.OpenRepo => .Some(Intent.OpenUrl { url: REPO_URL }),
+        Msg.OpenIssues => .Some(Intent.OpenUrl { url: ISSUES_URL }),
+        Msg.OpenLog => .Some(Intent.OpenLog),
+        Msg.CacheUsage { bytes } => {
+            s.cache_bytes = bytes
+            s.cache_loaded = true
+            .None
+        }
+        Msg.CacheCleared => {
+            s.clearing = false
+            s.cache_bytes = 0u64
+            s.cache_loaded = true
+            s.notice = "Cache cleared."
+            .None
+        }
+        Msg.CacheClearFailed => {
+            s.clearing = false
+            .None
+        }
+        Msg.UpdateChanged { state } => {
+            s.update = state
+            .None
+        }
+        Msg.AccountChanged { signed_in, signing_in } => {
+            s.signed_in = signed_in
+            s.signing_in = signing_in
+            .None
+        }
+        Msg.SleepChanged { mode_index, status } => {
+            s.sleep_mode_index = mode_index
+            s.sleep_status = status
+            .None
+        }
+        Msg.NoticeChanged { notice } => {
+            s.notice = notice
+            .None
+        }
+        Msg.ReleaseNotesChanged { url } => {
+            s.release_notes_url = url
+            .None
+        }
+    }
+}
+
+pub fn fixture_settings() -> State {
+    State {
+        audio_quality: ytm.model.AudioQuality.High
+        crossfade_seconds: 4.0
+        normalize_volume: true
+        auto_update: true
+        update: UpdateState.Idle
+        release_notes_url: RELEASES_URL
+        sleep_mode_index: 2u64
+        sleep_status: "Sleep in 18:42"
+        discord_presence: true
+        report_history: true
+        cache_limit_bytes: 2147483648u64
+        cache_bytes: 851443712u64
+        cache_loaded: true
+        clearing: false
+        notice: ""
+        signed_in: true
+        signing_in: false
+    }
+}
+
+priv fn body_font() -> ui.Font { ytm.theme.font(13.0, 400u16) }
+priv fn label_font() -> ui.Font { ytm.theme.font(12.0, 500u16) }
+priv fn section_font() -> ui.Font { ytm.theme.font(15.0, 650u16) }
+priv fn heading_font() -> ui.Font { ytm.theme.font(22.0, 700u16) }
+priv fn button_font() -> ui.Font { ytm.theme.font(13.0, 500u16) }
+
+priv fn seg_fill() -> ui.Color { ui.Color.from_rgb(0x1B1C1Eu32, 1.0) }
+priv fn seg_border() -> ui.Color { ui.Color.from_rgb(0x333437u32, 1.0) }
+priv fn seg_selected_border() -> ui.Color { ui.Color.from_rgb(0x505152u32, 1.0) }
+priv fn seg_inactive_ink() -> ui.Color { ui.Color.from_rgb(0xA9ABADu32, 1.0) }
+priv fn slider_track() -> ui.Color { ui.Color.from_rgb(0x242426u32, 1.0) }
+priv fn switch_on() -> ui.Color { ui.Color.from_rgb(0x509AF8u32, 1.0) }
+priv fn danger_color() -> ui.Color { ytm.theme.oklch(0.74, 0.16, 58.0) }
+priv fn card_border_color() -> ui.Color { ui.Color.from_rgb(0x27292Bu32, 1.0) }
+priv fn separator_color() -> ui.Color { ui.Color.from_rgb(0x28292Cu32, 1.0) }
+priv fn outline_border_color() -> ui.Color { ui.Color.from_rgb(0x2E2F32u32, 1.0) }
+priv fn hover_fill() -> ui.Color { ui.Color.from_rgb(0x2A2B2Eu32, 1.0) }
+priv fn press_fill() -> ui.Color { ui.Color.from_rgb(0x323336u32, 1.0) }
+priv fn active_fill() -> ui.Color { ui.Color.from_rgb(0x303033u32, 1.0) }
+priv fn switch_off() -> ui.Color { ui.Color.from_rgb(0x2F3033u32, 1.0) }
+
+@derive(Copy)
+enum ButtonKind { Contrast, Outline, Ghost }
+
+priv fn sep(mut v: ui.View<Msg>, key: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } }, |mut v| {
+        let line = v.style(ui.Style { bg: .Some(separator_color()) })
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+    })
+}
+
+priv fn seg_item(mut v: ui.View<Msg>, key: str, label: str, sel: bool, width: ui.Sizing, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let st = if sel {
+        v.style(ui.Style { bg: .Some(pal.bg), radius: 8.0, border_w: 1.0, border: .Some(seg_selected_border()) })
+    } else {
+        v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0, hover_bg: .Some(hover_fill()) })
+    }
+    let txt = if sel {
+        v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    } else {
+        v.style(ui.Style { font: body_font(), color: .Some(seg_inactive_ink()), hover_color: .Some(pal.text) })
+    }
+    let b = ui.Box { w: width, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    v.label_styled(label, txt)
+}
+
+priv fn segmented_quality(mut v: ui.View<Msg>, s: State) {
+    let outer = v.style(ui.Style { bg: .Some(seg_fill()), radius: 9.0, border_w: 1.0, border: .Some(seg_border()) })
+    let sel = quality_index(s.audio_quality)
+    v.row("quality-segments", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(1.0), align: .Center, style: outer }, |mut v| {
+        for i in 0..4u64 {
+            let key = "quality-seg-${i}"
+            seg_item(mut v, key, QUALITY_LABELS[i], i == sel, .Fill, Msg.PickAudioQuality { index: i })
+        }
+    })
+}
+
+priv fn segmented_cache(mut v: ui.View<Msg>, s: State) {
+    let outer = v.style(ui.Style { bg: .Some(seg_fill()), radius: 9.0, border_w: 1.0, border: .Some(seg_border()) })
+    let sel = cache_cap_index(s.cache_limit_bytes)
+    v.row("cache-segments", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(1.0), align: .Center, style: outer }, |mut v| {
+        for i in 0..4u64 {
+            let key = "cache-seg-${i}"
+            seg_item(mut v, key, CAP_LABELS[i], i == sel, .Fill, Msg.PickCacheLimit { index: i })
+        }
+    })
+}
+
+priv fn segmented_sleep(mut v: ui.View<Msg>, s: State) {
+    let outer = v.style(ui.Style { bg: .Some(seg_fill()), radius: 9.0, border_w: 1.0, border: .Some(seg_border()) })
+    let font = body_font()
+    let n = 6u64
+    let avail = 414.0
+    let needs: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let total = 0.0
+    let i = 0u64
+    while i < n {
+        let w = v.measure_text(SLEEP_LABELS[i], font)
+        let need = w + 24.0
+        needs[i] = need
+        total += need
+        i += 1u64
+    }
+    let scale = if total > avail { avail / total } else { 1.0 }
+    let extra = if total < avail { (avail - total) / n.to_f32() } else { 0.0 }
+    v.row("sleep-segments", ui.Box { w: .Fixed { pt: 416.0 }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(1.0), align: .Center, style: outer }, |mut v| {
+        for j in 0..6u64 {
+            let key = "sleep-seg-${j}"
+            let w = needs[j] * scale + extra
+            seg_item(mut v, key, SLEEP_LABELS[j], j == s.sleep_mode_index, .Fixed { pt: w }, Msg.PickSleepMode { index: j })
+        }
+    })
+}
+
+priv fn crossfade_slider(mut v: ui.View<Msg>, s: State) {
+    let pal = ytm.theme.palette()
+    let width = 416.0
+    let knob = 14.0
+    let travel = width - knob
+    let secs = clamp_crossfade(s.crossfade_seconds)
+    let ratio = secs / MAX_CROSSFADE
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + knob * 0.5 } else { 0.0 }
+    let next_secs = snapped_crossfade(secs + 1.0)
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("settings-crossfade-slider", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 20.0 }, style: root_st }, |mut v| {
+        let action_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "Crossfade", .Fill, .Fill, action_st, Msg.SetCrossfade { seconds: next_secs, done: true })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let r = ui.DragEvent.ratio_x(ev)
+            let done = ev.kind is .End
+            .Some(Msg.SetCrossfade { seconds: std.f32.round(r * MAX_CROSSFADE), done })
+        })
+        v.stack("visual", ui.Box.fill(), |mut v| {
+            v.decorative()
+            v.row("track-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                let track_st = v.style(ui.Style { bg: .Some(slider_track()), corners: .Capsule, clip_children: true })
+                v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st }, |mut v| {
+                    let fill_st = v.style(ui.Style { bg: .Some(pal.accent), corners: .Capsule, opacity: if ratio > 0.0 { 1.0 } else { 0.0 } })
+                    v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+                })
+            })
+            v.row("thumb-row", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                style: v.style(ui.Style {
+                    pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+                })
+            }, |mut v| {
+                let thumb_st = v.style(ui.Style {
+                    bg: .Some(pal.knob)
+                    corners: .Circle
+                    shadow_blur: 2.0
+                    shadow_dy: 0.5
+                    shadow_alpha: 0.24
+                })
+                v.rect("thumb", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: thumb_st })
+            })
+        })
+    })
+}
+
+priv fn toggle_switch(mut v: ui.View<Msg>, key: str, checked: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let track_bg = if checked { switch_on() } else { switch_off() }
+    let st = v.style(ui.Style { bg: .Some(track_bg), corners: .Capsule, radius: 8.0 })
+    let thumb_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Capsule, radius: 7.0, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.24 })
+    let thumb_w = if checked { 20.0 } else { 14.0 }
+    let just: ui.Justify = if checked { .End } else { .Start }
+    let b = ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 16.0 }, pad: ui.Insets.all(1.0), align: .Center, justify: just, style: st }
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    v.rect("thumb", ui.Box { w: .Fixed { pt: thumb_w }, h: .Fixed { pt: 14.0 }, style: thumb_st })
+}
+
+priv fn toggle_row(mut v: ui.View<Msg>, key: str, title: str, desc: str, checked: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let desc_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let skey = "${key}-switch"
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.5 }, gap: 14.0, align: .Center }, |mut v| {
+        v.col("text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+            v.text_box("title", title, .Fill, .Hug, title_st)
+            if !desc.is_empty() {
+                v.text_box("desc", desc, .Fill, .Hug, desc_st)
+            }
+        })
+        toggle_switch(mut v, skey, checked, msg)
+    })
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, disabled: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let bg = match kind {
+        ButtonKind.Contrast => ui.Color.from_rgb(0xEFF0F2u32, 1.0)
+        _ => ui.Color.clear()
+    }
+    let ink = match kind {
+        ButtonKind.Contrast => pal.bg
+        _ => pal.text
+    }
+    let border_w: f32 = match kind {
+        ButtonKind.Outline => 1.0
+        _ => 0.0
+    }
+    let border = match kind {
+        ButtonKind.Outline => outline_border_color()
+        _ => ui.Color.clear()
+    }
+    let hover = match kind {
+        ButtonKind.Contrast => ui.Color.from_rgb(0xF8F9FAu32, 1.0)
+        _ => hover_fill()
+    }
+    let press = match kind {
+        ButtonKind.Contrast => ui.Color.from_rgb(0xD6D8DBu32, 1.0)
+        _ => press_fill()
+    }
+    let btn_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w
+        border: .Some(border)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(press)
+        radius: 8.0
+        opacity: if disabled { 0.4 } else { 1.0 }
+    })
+    let txt_st = v.style(ui.Style { font: button_font(), color: .Some(ink) })
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(12.0, 0.0), align: .Center, justify: .Center, style: btn_st }
+    if disabled {
+        let g = v.open_row(key, b)
+        defer v.end(move g)
+        v.label_styled(label, txt_st)
+    } else {
+        let g = v.open_row(key, b)
+        defer v.end(move g)
+        v.on_click(move msg)
+        v.label_styled(label, txt_st)
+    }
+}
+
+priv fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let txt_st = v.style(ui.Style { font: button_font(), color: .Some(pal.accent) })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, hover_bg: .Some(hover_fill()) })
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center, justify: .Center, style: st }
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    v.label_styled(label, txt_st)
+}
+
+priv fn playback_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let value = format_crossfade(s.crossfade_seconds)
+    v.col("section-playback", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("playback-title", "Playback", title_st)
+        v.col("card-playback", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.col("setting-crossfade", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 15.0 }, gap: 6.0 }, |mut v| {
+                v.row("crossfade-head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                    v.label_styled("Crossfade", body_st)
+                    v.label_styled(value, sub_st)
+                })
+                v.text_box("crossfade-desc", "Blend the end of a track into the next one.", .Fill, .Hug, sub_st)
+                crossfade_slider(mut v, s)
+            })
+            sep(mut v, "sep-playback-1")
+            v.col("setting-quality", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 13.0 }, gap: 8.0 }, |mut v| {
+                v.label_styled("Audio quality", body_st)
+                v.text_box("quality-desc", "High prefers Premium's 256 kbps stream. Data saver lowers the bitrate.", .Fill, .Hug, sub_st)
+                segmented_quality(mut v, s)
+            })
+            sep(mut v, "sep-playback-2")
+            toggle_row(mut v, "setting-normalize", "Normalize volume", "Apply YouTube's loudness gain so tracks play at a similar level.", s.normalize_volume, Msg.ToggleNormalize)
+        })
+    })
+}
+
+priv fn sleep_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let accent_st = v.style(ui.Style { font: label_font(), color: .Some(pal.accent) })
+    v.col("section-sleep", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("sleep-title", "Sleep timer", title_st)
+        v.col("card-sleep", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.col("setting-sleep", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 13.0 }, gap: 8.0 }, |mut v| {
+                v.text_box("sleep-desc", "Fades the volume out over 10 seconds, then pauses playback.", .Fill, .Hug, sub_st)
+                segmented_sleep(mut v, s)
+                if !s.sleep_status.is_empty() {
+                    v.label_styled(s.sleep_status, accent_st)
+                }
+            })
+        })
+    })
+}
+
+priv fn integrations_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    v.col("section-integrations", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("integrations-title", "Integrations", title_st)
+        v.col("card-integrations", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            toggle_row(mut v, "setting-discord", "Show on Discord", "Show the playing track on your Discord profile.", s.discord_presence, Msg.ToggleDiscord)
+            sep(mut v, "sep-integrations-1")
+            toggle_row(mut v, "setting-history", "YouTube history", "Save plays to YouTube history", s.report_history, Msg.ToggleReportHistory)
+        })
+    })
+}
+
+priv fn storage_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let accent_st = v.style(ui.Style { font: label_font(), color: .Some(pal.accent) })
+    let usage = if s.cache_loaded {
+        "${human_bytes(s.cache_bytes)} of ${human_bytes(s.cache_limit_bytes)}"
+    } else {
+        "Loading…"
+    }
+    let clear_label = if s.clearing { "Clearing…" } else { "Clear cache" }
+    v.col("section-storage", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("storage-title", "Storage", title_st)
+        v.col("card-storage", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.col("setting-cache", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
+                v.row("cache-head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                    v.label_styled("Audio cache", body_st)
+                    v.label_styled(usage, sub_st)
+                })
+                v.text_box("cache-desc", "Played tracks, oldest removed first", .Fill, .Hug, sub_st)
+                segmented_cache(mut v, s)
+                v.row("cache-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    button(mut v, "clear-cache-button", clear_label, ButtonKind.Outline, s.clearing, Msg.ClearCache)
+                    button(mut v, "open-data-folder-button", "Open data folder", ButtonKind.Ghost, false, Msg.OpenDataFolder)
+                    if !s.notice.is_empty() {
+                        v.text_box("cache-notice", s.notice, .Fill, .Hug, accent_st)
+                    }
+                })
+            })
+        })
+    })
+}
+
+priv fn account_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let signed_in = s.signed_in
+    let signing_in = s.signing_in
+    let title = if signed_in { "Signed in" } else if signing_in { "Signing in…" } else { "Not signed in" }
+    let desc = if signed_in { "" } else if signing_in { "Finish sign-in in the Google window" } else { "Sign in to see liked songs" }
+    v.col("section-account", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("account-title", "Account", title_st)
+        v.col("card-account", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.row("setting-account", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 14.0, align: .Center }, |mut v| {
+                v.col("text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                    v.text_box("title", title, .Fill, .Hug, body_st)
+                    if !desc.is_empty() {
+                        v.text_box("desc", desc, .Fill, .Hug, sub_st)
+                    }
+                })
+                if signed_in {
+                    button(mut v, "settings-sign-out", "Sign out", ButtonKind.Outline, signing_in, Msg.SignOut)
+                } else {
+                    button(mut v, "settings-sign-in", "Sign in", ButtonKind.Contrast, signing_in, Msg.SignIn)
+                }
+            })
+        })
+    })
+}
+
+priv fn about_section(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let ver = "ytm ${ytm.model.VERSION}"
+    v.col("section-about", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("about-title", "About", title_st)
+        v.col("card-about", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.col("setting-about", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 6.0 }, |mut v| {
+                v.row("about-head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                    v.label_styled("YouTube Music", body_st)
+                    let ver_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+                    v.text("app-version", ver, ver_st)
+                })
+                v.text_box("about-desc", "Native YouTube Music client", .Fill, .Hug, sub_st)
+                v.row("about-links", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }, |mut v| {
+                    link(mut v, "link-repo", "GitHub", Msg.OpenRepo)
+                    link(mut v, "link-issues", "Report an issue", Msg.OpenIssues)
+                    button(mut v, "open-log-button", "Open log", ButtonKind.Ghost, false, Msg.OpenLog)
+                    let lic_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+                    v.label_styled("GPL-3.0-only", lic_st)
+                })
+            })
+        })
+    })
+}
+
+priv fn updates_section(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: section_font(), color: .Some(pal.text) })
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(card_border_color()) })
+    let body_st = v.style(ui.Style { font: body_font(), color: .Some(pal.text) })
+    let sub_st = v.style(ui.Style { font: label_font(), color: .Some(pal.text_secondary) })
+    let ver = "v${ytm.model.VERSION}"
+    let status = update_status(s)
+    let busy = update_busy(s)
+    let status_color = match s.update {
+        UpdateState.Available { .. } => pal.accent
+        UpdateState.Downloading { .. } => pal.accent
+        UpdateState.Ready { .. } => pal.accent
+        UpdateState.NotifyOnly { .. } => pal.accent
+        UpdateState.Error { .. } => danger_color()
+        _ => pal.text_secondary
+    }
+    let status_st = v.style(ui.Style { font: label_font(), color: .Some(status_color) })
+    let avail = false
+    let ready = false
+    match s.update {
+        UpdateState.Available { .. } => { avail = true }
+        UpdateState.Ready { .. } => { ready = true }
+        _ => {}
+    }
+    v.col("section-updates", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("updates-title", "Updates", title_st)
+        v.col("card-updates", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| {
+            v.row("setting-update-version", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), justify: .SpaceBetween, align: .Center }, |mut v| {
+                v.label_styled("Version", body_st)
+                v.text("update-current-version", ver, sub_st)
+            })
+            sep(mut v, "sep-updates-1")
+            toggle_row(mut v, "setting-auto-update", "Auto-update", "", s.auto_update, Msg.ToggleAutoUpdate)
+            sep(mut v, "sep-updates-2")
+            v.col("setting-updates", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
+                v.row("update-status-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    v.text_box("update-status", status, .Fill, .Hug, status_st)
+                    if ready {
+                        button(mut v, "update-restart-button", "Restart", ButtonKind.Contrast, false, Msg.RestartUpdate)
+                    } else if avail {
+                        button(mut v, "update-install-button", "Install", ButtonKind.Contrast, false, Msg.InstallUpdate)
+                    }
+                })
+                v.row("update-actions", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                    button(mut v, "update-check-now", "Check for updates", ButtonKind.Outline, busy, Msg.CheckUpdate)
+                    link(mut v, "update-release-notes", "Release notes", Msg.OpenReleaseNotes)
+                })
+            })
+        })
+    })
+}
+
+pub fn view(s: State, mut v: ui.View<Msg>, _w: f32) {
+    let pal = ytm.theme.palette()
+    let heading_st = v.style(ui.Style { font: heading_font(), color: .Some(pal.text) })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.col("settings", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: root_st }, |mut v| {
+        v.scroll("settings-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col("settings-content", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 32.0 }
+                gap: 20.0
+            }, |mut v| {
+                v.text("settings-heading", "Settings", heading_st)
+                playback_section(s, mut v)
+                sleep_section(s, mut v)
+                integrations_section(s, mut v)
+                storage_section(s, mut v)
+                account_section(s, mut v)
+                about_section(mut v)
+                updates_section(s, mut v)
+            })
+        })
+    })
+}

@@ -1,0 +1,271 @@
+namespace ui.scroll_axis_tests
+
+@derive(Eq, Show, Copy)
+priv enum Msg { None, Card0, Card1, Card2, Card3, Card4, Wide }
+
+@derive(Copy)
+priv struct App {
+    last: Msg = .None
+    clicks: u64 = 0u64
+}
+
+priv fn draw(_s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 180.0 } }, |mut v| {
+        v.scroll("page", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 } }, |mut v| {
+            v.spacer("lead", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 20.0 })
+            v.scroll_x(
+                "shelf",
+                ui.Box { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center },
+                |mut v| {
+                    v.button_box("c0", "0", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Card0)
+                    v.button_box("c1", "1", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Card1)
+                    v.button_box("c2", "2", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Card2)
+                    v.button_box("c3", "3", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Card3)
+                    v.button_box("c4", "4", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Card4)
+                },
+            )
+            v.spacer("tail", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 200.0 })
+        })
+        v.scroll_x(
+            "chips",
+            ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center },
+            |mut v| {
+                v.button_box("ch0", "A", .Fixed { pt: 50.0 }, .Fixed { pt: 20.0 }, ui.StyleId.none(), Msg.Card0)
+                v.button_box("ch1", "B", .Fixed { pt: 50.0 }, .Fixed { pt: 20.0 }, ui.StyleId.none(), Msg.Card1)
+            },
+        )
+        v.scroll_both(
+            "canvas",
+            ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 50.0 } },
+            |mut v| {
+                v.col("wide", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 120.0 } }, |mut v| {
+                    v.button_box("w0", "W", .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), Msg.Wide)
+                })
+            },
+        )
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.last = msg
+    s.clicks = s.clicks + 1u64
+    cmds
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    w.slab.shown.presented[ix]
+}
+
+priv fn wheel(mut w: ui.Scene<Msg>, mut app: App, x: f32, y: f32, dx: f32, dy: f32, shift: bool) {
+    w.input_with(mut app, ui.Input.Wheel { x, y, dx, dy, shift }, draw, on)
+}
+
+test "scroll_x pans a natural-width row from horizontal and Shift+wheel, then bubbles at its end" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 280.0, 180.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+
+    let root = ui.key("root")
+    let page = root.child("page")
+    let shelf = page.child("shelf")
+    let c0 = shelf.child("c0")
+    let c4 = shelf.child("c4")
+    let chips = root.child("chips")
+
+    let r0 = rect_of(w, c0)
+    let r4 = rect_of(w, c4)
+    assert r0.w == 60.0 && r4.x == r0.x + 280.0
+    let .Some(six) = w.slab.v.decl.find(shelf) else { assert false; return }
+    assert w.slab.v.decl.kind[six.to_u64()].is_scroll()
+
+    // Trackpad horizontal delta pans the shelf only.
+    wheel(mut w, mut app, 10.0, 30.0, 25.0, 0.0, false)
+    assert w.eph.scroll_x_of(shelf) == 25.0 && w.eph.scroll_of(page) == 0.0
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    assert rect_of(w, c0).x == r0.x - 25.0
+
+    // Shift+wheel turns vertical wheel motion into horizontal panning.
+    wheel(mut w, mut app, 10.0, 30.0, 0.0, 15.0, true)
+    assert w.eph.scroll_x_of(shelf) == 40.0 && w.eph.scroll_of(page) == 0.0
+
+    // A horizontal-only viewport also takes a plain wheel while it can still move.
+    wheel(mut w, mut app, 10.0, 30.0, 0.0, 10.0, false)
+    assert w.eph.scroll_x_of(shelf) == 50.0 && w.eph.scroll_of(page) == 0.0
+
+    // At the shelf's right end the wheel bubbles to the enclosing vertical page.
+    wheel(mut w, mut app, 10.0, 30.0, 500.0, 0.0, false)
+    assert w.eph.scroll_x_of(shelf) == 160.0 && w.eph.scroll_of(page) == 0.0
+    wheel(mut w, mut app, 10.0, 30.0, 0.0, 30.0, false)
+    assert w.eph.scroll_x_of(shelf) == 160.0 && w.eph.scroll_of(page) == 30.0
+
+    // A row that fits has no horizontal range and lets the page scroll vertically.
+    let before_page = w.eph.scroll_of(page)
+    wheel(mut w, mut app, 10.0, 90.0, 0.0, 12.0, false)
+    assert w.eph.scroll_x_of(chips) == 0.0 && w.eph.scroll_of(page) == before_page
+    // Shift+wheel with no horizontal target under the pointer falls back vertically.
+    wheel(mut w, mut app, 220.0, 70.0, 0.0, 10.0, true)
+    assert w.eph.scroll_of(page) == before_page + 10.0
+}
+
+test "scroll_x clips off-viewport cards and routes clicks to the shifted visible cards" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 280.0, 180.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let shelf = root.child("page").child("shelf")
+    let c2 = shelf.child("c2")
+    let c4 = shelf.child("c4")
+
+    let .Some(ax) = w.a11y.curr.find(shelf) else { assert false; return }
+    assert w.a11y.curr.nodes[ax].role == .ScrollView
+
+    // c3 sits at x=210..270, outside the 180 pt shelf clip, so a click at x=230 must miss it.
+    w.input_with(mut app, ui.Input.Down { x: 230.0, y: 30.0 }, draw, on)
+    w.input_with(mut app, ui.Input.Up { x: 230.0, y: 30.0 }, draw, on)
+    assert app.clicks == 0u64
+
+    wheel(mut w, mut app, 10.0, 40.0, 100.0, 0.0, false)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let r2 = rect_of(w, c2)
+    w.input_with(mut app, ui.Input.Down { x: r2.x + r2.w * 0.5, y: r2.y + r2.h * 0.5 }, draw, on)
+    w.input_with(mut app, ui.Input.Up { x: r2.x + r2.w * 0.5, y: r2.y + r2.h * 0.5 }, draw, on)
+    assert app.clicks == 1u64 && app.last == .Card2
+
+    // At the far end c4 is fully visible and clickable.
+    wheel(mut w, mut app, 10.0, 40.0, 500.0, 0.0, false)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let r4 = rect_of(w, c4)
+    assert r4.x == 120.0
+    w.input_with(mut app, ui.Input.Down { x: r4.x + r4.w * 0.5, y: r4.y + r4.h * 0.5 }, draw, on)
+    w.input_with(mut app, ui.Input.Up { x: r4.x + r4.w * 0.5, y: r4.y + r4.h * 0.5 }, draw, on)
+    assert app.clicks == 2u64 && app.last == .Card4
+}
+
+test "scroll_both pans both axes from one viewport and keeps offsets on encode" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 280.0, 180.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let root = ui.key("root")
+    let canvas = root.child("canvas")
+    let wide = canvas.child("wide")
+
+    let cr0 = rect_of(w, canvas)
+    let wr0 = rect_of(w, wide)
+    assert wr0.x == cr0.x && wr0.y == cr0.y
+
+    wheel(mut w, mut app, 10.0, 130.0, 20.0, 15.0, false)
+    assert w.eph.scroll_x_of(canvas) == 20.0 && w.eph.scroll_of(canvas) == 15.0
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let cr = rect_of(w, canvas)
+    let wr = rect_of(w, wide)
+    assert wr.x == cr.x - 20.0 && wr.y == cr.y - 15.0
+
+    wheel(mut w, mut app, 10.0, 130.0, 0.0, 10.0, true)
+    assert w.eph.scroll_x_of(canvas) == 30.0 && w.eph.scroll_of(canvas) == 15.0
+    wheel(mut w, mut app, 10.0, 130.0, 0.0, 25.0, false)
+    assert w.eph.scroll_x_of(canvas) == 30.0 && w.eph.scroll_of(canvas) == 40.0
+    wheel(mut w, mut app, 10.0, 130.0, -5.0, 0.0, false)
+    assert w.eph.scroll_x_of(canvas) == 25.0 && w.eph.scroll_of(canvas) == 40.0
+
+    wheel(mut w, mut app, 10.0, 130.0, 1000.0, 1000.0, false)
+    assert w.eph.scroll_x_of(canvas) == 180.0 && w.eph.scroll_of(canvas) == 70.0
+}
+
+test "horizontal Pan input and direct Ephemera axes clamp, preserve the other axis, and reject NaN" {
+    let e = ui.engine.Ephemera.with_capacity(8u64)
+    let id = ui.Id { bits: 1234u64 }
+    let zero: f32 = 0.0
+    let nan: f32 = zero / zero
+    assert e.scroll_x_of(id) == 0.0 && e.scroll_of(id) == 0.0
+    assert e.scroll_by_x(id, 40.0, 100.0, 0u64)
+    assert e.scroll_x_of(id) == 40.0 && e.scroll_of(id) == 0.0 && e.scroll_x_at(id, 0u64).x == 40.0
+    assert e.scroll_by(id, 25.0, 100.0, 0u64)
+    assert e.scroll_x_of(id) == 40.0 && e.scroll_of(id) == 25.0
+    assert e.scroll_by_x(id, 500.0, 100.0, 1u64)
+    assert e.scroll_x_of(id) == 100.0 && e.scroll_of(id) == 25.0
+    assert !e.scroll_by_x(id, 5.0, 100.0, 2u64)
+    assert !e.scroll_by_x(id, nan, 100.0, 3u64) && !e.pan_x(id, nan, 100.0, 50.0, 4u64, Option.None)
+    assert e.scroll_by_x(id, -1000.0, 100.0, 5u64)
+    assert e.scroll_x_of(id) == 0.0 && e.scroll_of(id) == 25.0
+    assert e.pan_x(id, 30.0, 100.0, 50.0, 6u64, Option.None)
+    assert e.scroll_x_of(id) == 30.0 && e.scroll_of(id) == 25.0
+
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 280.0, 180.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let shelf = ui.key("root").child("page").child("shelf")
+    w.input_with(mut app, ui.Input.Pan { x: 10.0, y: 30.0, dy: 0.0, dx: 20.0 }, draw, on)
+    assert w.eph.scroll_x_of(shelf) == 20.0
+}
+
+test "HostEvent.input decodes horizontal deltas and the Shift modifier" {
+    let ev = ui.engine.HostEvent {
+        kind: ui.engine.EV_SCROLL
+        mods: 2u32
+        a: 160
+        b: -80
+        t_ns: 1u64
+    }
+    let got = ui.engine.HostEvent.input(ev, 10.0, 20.0)
+    match got {
+        .Some(input) => match input {
+            ui.Input.Wheel { x, y, dx, dy, shift, .. } => {
+                assert x == 10.0 && y == 20.0 && dx == -10.0 && dy == 5.0 && shift
+            }
+            _ => assert false
+        }
+        .None => assert false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn axis_scroll_bounce(mut e: ui.engine.Ephemera, id: ui.Id) {
+    let _ = e.scroll_by_x(id, 40.0, 100.0, 0u64)
+    let _ = e.scroll_by_x(id, -40.0, 100.0, 1u64)
+    let _ = e.scroll_by(id, 20.0, 100.0, 2u64)
+    let _ = e.scroll_by(id, -20.0, 100.0, 3u64)
+}
+
+test "horizontal scroll bookkeeping allocates zero heap memory" {
+    let e = ui.engine.Ephemera.with_capacity(8u64)
+    let id = ui.Id { bits: 77u64 }
+    axis_scroll_bounce(mut e, id)
+    assert e.scroll_x_of(id) == 0.0 && e.scroll_of(id) == 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_axis_scroll_frames(mut w: ui.Scene<Msg>, mut app: App, mut sh: ui.FakeShell) {
+    for k in 1..20u64 {
+        let sign: f32 = if (k & 1u64) == 0u64 { 10.0 } else { -10.0 }
+        w.input_with(mut app, ui.Input.Wheel { x: 10.0, y: 30.0, dx: sign, dy: 0.0 }, draw, on)
+        w.input_with(mut app, ui.Input.Wheel { x: 10.0, y: 30.0, dx: 0.0, dy: sign, shift: true }, draw, on)
+        w.input_with(mut app, ui.Input.Wheel { x: 10.0, y: 130.0, dx: sign, dy: sign }, draw, on)
+        w.input_with(mut app, ui.Input.Tick { now_ns: 16_666_667u64 * k }, draw, on)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "warm horizontal and both-axis scroll frames allocate zero heap memory" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 280.0, 180.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    warm_axis_scroll_frames(mut w, mut app, mut sh)
+    let before = std.perf.heap_allocs()
+    let app2 = app
+    warm_axis_scroll_frames(mut w, mut app2, mut sh)
+    assert std.perf.heap_allocs() == before
+}

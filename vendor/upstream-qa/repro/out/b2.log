@@ -1,0 +1,6 @@
+error: native link failed for repro_b2.main -> /home/hedi/Work/worktrees/ytm/blood-work/ui-upstream-qa/blood/vendor/upstream-qa/repro/out/b2.out
+/home/hedi/Work/worktrees/ytm/blood-work/ui-upstream-qa/blood/vendor/upstream-qa/repro/b2/pkg/use_wgpu.c: clang exited 1
+/home/hedi/Work/worktrees/ytm/blood-work/ui-upstream-qa/blood/vendor/upstream-qa/repro/b2/pkg/use_wgpu.c:1:10: fatal error: 'webgpu/webgpu.h' file not found
+    1 | #include <webgpu/webgpu.h>
+      |          ^~~~~~~~~~~~~~~~~
+1 error generated.

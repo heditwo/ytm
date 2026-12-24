@@ -1,0 +1,451 @@
+namespace ytm.innertube
+
+pub const CLIENT_VERSION: str = "1.20261213.16.00"
+pub const BROWSER_UA: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+pub const VISIONOS_UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+pub const ORIGIN: str = "https://music.youtube.com"
+pub const VISIONOS_VERSION: str = "1.02"
+priv const SEARCH_TRACKS_PARAMS: str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+
+@derive(Eq, Show)
+pub enum Error {
+    Transport { detail: str }
+    Status { status: u16 }
+    Parse { detail: str }
+    Io { detail: str }
+    Process { detail: str }
+    Challenge { detail: str }
+    NotPlayable { reason: str }
+    NoStream { id: str, reason: str }
+    Action { detail: str }
+}
+
+/// Session metadata carried by a signed-in Innertube response.
+@derive(Eq)
+pub struct SignedInMeta {
+    pub set_cookies: Vec<str> = [],
+    pub logged_in: Option<bool> = .None,
+}
+
+priv fn meta_absorb(mut meta: SignedInMeta, next: SignedInMeta) {
+    for c in next.set_cookies {
+        meta.set_cookies.push(c.clone())
+    }
+    if meta.logged_in is .None {
+        if next.logged_in is .Some(v) { meta.logged_in = .Some(v) }
+    }
+}
+
+
+priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
+    try {
+        r.with_header(name, value)?
+    } catch {
+        _ => fail Error.Transport { detail: "invalid header" },
+    }
+}
+
+priv fn now_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns > 0 {
+        (ns / 1_000_000_000).to_u64()
+    } else {
+        0
+    }
+}
+
+priv fn context_json(visitor: Option<str>) -> str {
+    let vd = ""
+    if visitor is .Some(v) {
+        if v.len() > 0 {
+            vd = ",\"visitorData\":"
+            vd.push(std.json.encode(v))
+        }
+    }
+    "{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"$CLIENT_VERSION\",\"platform\":\"DESKTOP\",\"originalUrl\":\"https://music.youtube.com/\",\"hl\":\"en\",\"gl\":\"US\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0$vd},\"request\":{\"internalExperimentFlags\":[],\"useSsl\":true},\"user\":{\"lockedSafetyMode\":false}}"
+}
+
+priv struct Reply {
+    text: str,
+    set_cookies: Vec<str>,
+    logged_in: Option<bool>,
+}
+
+/// Why a request got no reply, for the log.
+priv fn transport_detail(err: http.ClientError) -> str {
+    match err {
+        .Request { kind, .. } => std.text.show(kind)
+        .Response { status, .. } => "HTTP $status"
+    }
+}
+
+priv fn is_read_endpoint(endpoint: str) -> bool {
+    endpoint == "browse" || endpoint == "search" || endpoint == "next" || endpoint == "account/account_menu"
+}
+
+priv fn changes_account(endpoint: str) -> bool {
+    for start in ["like/", "playlist/", "subscription/", "feedback", "browse/edit_playlist"] {
+        if endpoint.starts_with(start) { return true }
+    }
+    false
+}
+
+/// Sends a request that changes nothing on the server. A kept connection can be dead (the server
+/// closed it, the computer slept, the network changed), so a failure is repeated on a new one.
+priv fn execute_read(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let timed = req.clone().with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 30000, idle_ms: 8000 })
+    try {
+        http.Client.execute(timed)?
+    } catch {
+        _ => {
+            let again = add_header(move timed, "connection", "close")?
+            try { http.Client.execute(again)? } catch { err => fail Error.Transport { detail: transport_detail(err) } }
+        },
+    }
+}
+
+priv fn request_with_visitor_full(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+    visitor: Option<str>,
+) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let url = "https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false"
+    let req = http.ClientRequest.post(url)
+    req = add_header(move req, "content-type", "application/json")?
+    req = add_header(move req, "user-agent", BROWSER_UA)?
+    req = add_header(move req, "origin", ORIGIN)?
+    req = add_header(move req, "referer", "https://music.youtube.com/")?
+    req = add_header(move req, "x-youtube-client-name", "67")?
+    req = add_header(move req, "x-youtube-client-version", CLIENT_VERSION)?
+    if visitor is .Some(v) {
+        if v.len() > 0 {
+            req = add_header(move req, "x-goog-visitor-id", v)?
+        }
+    }
+    if session is .Some(s) {
+        req = add_header(move req, "cookie", s.cookie_header)?
+        let maybe_auth = ytm.auth.authorization(s, ORIGIN, now_secs())
+        if maybe_auth is .Some(auth) {
+            req = add_header(move req, "authorization", auth)?
+        }
+        req = add_header(move req, "x-origin", ORIGIN)?
+        match s.auth_user {
+            .Some(user) => req = add_header(move req, "x-goog-authuser", user)?,
+            // Like rustypipe: without the header YouTube takes the browser's first account. That is good
+            // enough to read, but a change must never go to somebody's other account.
+            .None => if changes_account(endpoint) { fail Error.Action { detail: "the YouTube account is not known yet" } },
+        }
+        if s.page_id is .Some(page) { req = add_header(move req, "x-goog-pageid", page)? }
+    } else {
+        req = add_header(move req, "cookie", "SOCS=CAISAiAD")?
+    }
+    req = req.with_json_body(body)
+    let res = if is_read_endpoint(endpoint) {
+        execute_read(req)?
+    } else {
+        try { http.Client.execute(req)? } catch { err => fail Error.Transport { detail: transport_detail(err) } }
+    }
+    if !res.is_ok() {
+        fail Error.Status { status: res.status }
+    }
+    let set_cookies: Vec<str> = []
+    if session is .Some(_) {
+        for h in res.headers.get_all("set-cookie") {
+            if h.len() > 0 { set_cookies.push(h.clone()) }
+        }
+    }
+    let text = try {
+        res.text()?
+    } catch {
+        _ => fail Error.Transport { detail: "response body" },
+    }
+    let logged_in: Option<bool> = if session is .Some(_) { sp_logged_in(text) } else { .None }
+    Reply { text: text, set_cookies: set_cookies, logged_in: logged_in }
+}
+
+priv fn request_with_visitor(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+    visitor: Option<str>,
+) -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    request_with_visitor_full(endpoint, body, session, visitor)?.text
+}
+
+priv fn request_full(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    request_with_visitor_full(endpoint, body, session, .None)?
+}
+
+priv fn request(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+) -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    request_full(endpoint, body, session)?.text
+}
+
+/// Read-only session probe: calls `account/account_menu` and reads GFEEDBACK `logged_in`.
+pub fn account_menu(session: ytm.auth.Session) -> Option<bool> needs { http.Client, std.sys.Clock } {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push("}")
+    let reply: Option<Reply> = try {
+        Option.Some(request_full("account/account_menu", body, .Some(session.clone()))?)
+    } catch {
+        err => {
+            let detail = std.text.show(err)
+            if detail.len() == 0 { Option.None } else { Option.None }
+        },
+    }
+    let .Some(r) = reply else { return Option.None }
+    r.logged_in
+}
+
+fn search_body(query: str) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"query\":")
+    body.push(std.json.encode(query))
+    body.push("}")
+    body
+}
+
+fn home_body() -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"browseId\":\"FEmusic_home\"}")
+    body
+}
+
+fn search_tracks_body(query: str) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"query\":")
+    body.push(std.json.encode(query))
+    body.push(",\"params\":\"$SEARCH_TRACKS_PARAMS\"}")
+    body
+}
+
+priv fn search_full(
+    query: str,
+    session: Option<ytm.auth.Session>,
+    mut prof: Prof,
+) -> (ytm.model.SearchResults, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let reply = request_full("search", search_body(query), session)?
+    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
+    prof_mark(mut prof, "network")
+    let parsed = parse_search_response(query, reply.text)?
+    prof_mark(mut prof, "parse")
+    let tracks_result: Option<Vec<ytm.model.Track>> = try {
+        let track_reply = request_full("search", search_tracks_body(query), session)?
+        let track_meta = SignedInMeta { set_cookies: track_reply.set_cookies.clone(), logged_in: track_reply.logged_in }
+        meta_absorb(mut meta, track_meta)
+        prof_mark(mut prof, "network_tracks")
+        let track_results = parse_search_response(query, track_reply.text)?
+        prof_mark(mut prof, "parse_tracks")
+        Option.Some(track_results.songs)
+    } catch {
+        Error.Transport { .. } => Option.None,
+        Error.Status { .. } => Option.None,
+        Error.Parse { .. } => Option.None,
+        Error.Io { .. } => Option.None,
+        Error.Process { .. } => Option.None,
+        Error.Challenge { .. } => Option.None,
+        Error.NotPlayable { .. } => Option.None,
+        Error.NoStream { .. } => Option.None,
+        Error.Action { .. } => Option.None,
+    }
+    if tracks_result is .Some(tracks) {
+        if tracks.len() > 0 {
+            parsed.songs = tracks
+        }
+    }
+    (parsed, meta)
+}
+
+priv fn search_impl(
+    query: str,
+    session: Option<ytm.auth.Session>,
+    mut prof: Prof,
+) -> ytm.model.SearchResults needs { http.Client, std.sys.Clock } fails { Error } {
+    let (results, _) = search_full(query, session, mut prof)?
+    results
+}
+
+pub fn search(query: str) -> ytm.model.SearchResults needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    search_impl(query, .None, mut prof)?
+}
+
+pub fn search_signed_in(
+    session: ytm.auth.Session,
+    query: str,
+) -> ytm.model.SearchResults needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    search_impl(query, .Some(session.clone()), mut prof)?
+}
+
+pub fn search_signed_in_meta(
+    session: ytm.auth.Session,
+    query: str,
+) -> (ytm.model.SearchResults, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    search_full(query, .Some(session.clone()), mut prof)?
+}
+
+pub fn search_signed_in_cookies(
+    session: ytm.auth.Session,
+    query: str,
+) -> (ytm.model.SearchResults, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let (results, meta) = search_signed_in_meta(session, query)?
+    (results, meta.set_cookies)
+}
+
+priv fn home_full(
+    session: Option<ytm.auth.Session>,
+    mut prof: Prof,
+) -> (Vec<ytm.model.Shelf>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let reply = request_full("browse", home_body(), session)?
+    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
+    prof_mark(mut prof, "network")
+    let shelves = parse_home(reply.text)?
+    prof_mark(mut prof, "parse")
+    (shelves, meta)
+}
+
+priv fn home_impl(
+    session: Option<ytm.auth.Session>,
+    mut prof: Prof,
+) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
+    let (shelves, _) = home_full(session, mut prof)?
+    shelves
+}
+
+pub fn home() -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_impl(.None, mut prof)?
+}
+
+pub fn home_signed_in(session: ytm.auth.Session) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_impl(.Some(session.clone()), mut prof)?
+}
+
+pub fn home_signed_in_meta(session: ytm.auth.Session) -> (Vec<ytm.model.Shelf>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_full(.Some(session.clone()), mut prof)?
+}
+
+pub fn home_signed_in_cookies(session: ytm.auth.Session) -> (Vec<ytm.model.Shelf>, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let (shelves, meta) = home_signed_in_meta(session)?
+    (shelves, meta.set_cookies)
+}
+
+priv fn get_response(url: str, ua: str, range: Option<str>) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let req = http.ClientRequest.get(url)
+    req = add_header(move req, "user-agent", ua)?
+    req = add_header(move req, "accept-language", "en-US,en;q=0.9")?
+    if range is .Some(r) {
+        req = add_header(move req, "accept-encoding", "identity")?
+        req = add_header(move req, "range", r)?
+        let timeout: http.ClientTimeout = http.ClientTimeout {
+            connect_ms: 5000,
+            headers_ms: 10000,
+            total_ms: 20000,
+            idle_ms: 10000,
+        }
+        req = req.with_timeout(timeout)
+    }
+    let res = try {
+        http.Client.execute(req)?
+    } catch {
+        _ => fail Error.Transport { detail: "request failed" },
+    }
+    res
+}
+
+pub fn get_text(url: str, ua: str) -> str needs { http.Client } fails { Error } {
+    let res = get_response(url, ua, .None)?
+    if !res.is_ok() {
+        fail Error.Status { status: res.status }
+    }
+    try {
+        res.text()?
+    } catch {
+        _ => fail Error.Transport { detail: "response body" },
+    }
+}
+
+priv fn home_page_full(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+    mut prof: Prof,
+) -> (HomePage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = if continuation is .Some(token) {
+        let b = "{\"context\":"
+        b.push(context_json(visitor))
+        b.push(",\"continuation\":")
+        b.push(std.json.encode(token))
+        b.push("}")
+        b
+    } else {
+        let b = "{\"context\":"
+        b.push(context_json(visitor))
+        b.push(",\"browseId\":\"FEmusic_home\"}")
+        b
+    }
+    let reply = request_with_visitor_full("browse", body, session, visitor)?
+    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
+    prof_mark(mut prof, "network")
+    let page = parse_home_page(reply.text)?
+    prof_mark(mut prof, "parse")
+    (page, meta)
+}
+
+pub fn home_page_with_meta(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+) -> (HomePage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_page_full(session, continuation, visitor, mut prof)?
+}
+
+pub fn home_page_with_cookies(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+) -> (HomePage, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let (page, meta) = home_page_with_meta(session, continuation, visitor)?
+    (page, meta.set_cookies)
+}
+
+priv fn home_page_impl(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+    mut prof: Prof,
+) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
+    let (page, _) = home_page_full(session, continuation, visitor, mut prof)?
+    page
+}
+
+pub fn home_page(session: Option<ytm.auth.Session>) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_page_impl(session, .None, .None, mut prof)?
+}
+
+pub fn home_more(
+    continuation: str,
+    visitor: Option<str>,
+    session: Option<ytm.auth.Session>,
+) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    home_page_impl(session, .Some(continuation.clone()), visitor, mut prof)?
+}

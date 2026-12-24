@@ -1,0 +1,571 @@
+namespace ytm.views.menus
+
+fn close(a: f32, b: f32) -> bool {
+    let d = a - b
+    d < 0.001 && d > -0.001
+}
+
+fn labels_of(s: TrackMenuState) -> Vec<str> {
+    let rows = menu_rows(s)
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        match rows[i] {
+            MenuRow.Item { action: _, label } => out.push(label.clone()),
+            MenuRow.Separator => out.push("---"),
+        }
+    }
+    out
+}
+
+fn sub_labels_of(s: TrackMenuState) -> Vec<str> {
+    let rows = submenu_rows(s)
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        match rows[i] {
+            SubRow.Playlist { index: _, title } => out.push(title.clone()),
+            SubRow.Separator => out.push("---"),
+            SubRow.NewPlaylist => out.push("New playlist"),
+        }
+    }
+    out
+}
+
+test "track menu rows match the rust menu order and origin" {
+    let s = track_menu_fixture()
+    let labels = labels_of(s)
+    assert labels.len() == 17u64
+    assert labels[0] == "Play next"
+    assert labels[1] == "Add to queue"
+    assert labels[2] == "Start radio"
+    assert labels[3] == "---"
+    assert labels[4] == "Unlike"
+    assert labels[5] == "Dislike"
+    assert labels[6] == "---"
+    assert labels[7] == "Add to playlist"
+    assert labels[8] == "---"
+    assert labels[9] == "Download"
+    assert labels[10] == "---"
+    assert labels[11] == "Remove from queue"
+    assert labels[12] == "---"
+    assert labels[13] == "Go to artist"
+    assert labels[14] == "Go to album"
+    assert labels[15] == "---"
+    assert labels[16] == "Copy link"
+}
+
+test "track menu download and playlist origin labels" {
+    let text = track_menu_fixture()
+    text.liked = false
+    text.download = .Downloaded
+    let labels = labels_of(text)
+    assert labels.contains("Like")
+    assert labels.contains("Remove download")
+    assert labels.contains("---")
+    text.download = .Active
+    assert labels_of(text).contains("Cancel download")
+    text.download = .Failed
+    assert labels_of(text).contains("Retry download")
+    text.download = .None
+    assert labels_of(text).contains("Download")
+
+    let owned = track_menu_fixture()
+    owned.origin = MenuOrigin.Collection {
+        id: "PL_x"
+        kind: .Playlist
+        owned: true
+        index: 2u64
+    }
+    let owned_labels = labels_of(owned)
+    assert owned_labels.contains("Remove from playlist")
+    assert !owned_labels.contains("Remove from queue")
+    let unowned = track_menu_fixture()
+    unowned.origin = MenuOrigin.Collection {
+        id: "PL_x"
+        kind: .Playlist
+        owned: false
+        index: 2u64
+    }
+    let unowned_labels = labels_of(unowned)
+    assert !unowned_labels.contains("Remove from playlist")
+    let album = track_menu_fixture()
+    album.origin = MenuOrigin.Collection {
+        id: "MP_x"
+        kind: .Album
+        owned: true
+        index: 0u64
+    }
+    assert !labels_of(album).contains("Remove from playlist")
+}
+
+test "track menu ignores missing artist and album links" {
+    let s = track_menu_fixture()
+    s.track = .Some(ytm.model.Track {
+        id: "only"
+        title: "Only"
+        artists: "Someone"
+        artist_links: []
+        album: .None
+        album_id: .None
+        duration: .Some(100u32)
+    })
+    s.origin = MenuOrigin.List
+    let labels = labels_of(s)
+    assert !labels.contains("Go to artist")
+    assert !labels.contains("Go to album")
+    assert !labels.contains("Remove from queue")
+}
+
+test "track menu keyboard skips separators and wraps" {
+    let s = track_menu_fixture()
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(16u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(0u64)
+    let empty = track_menu_fixture()
+    empty.highlighted = .Some(0u64)
+    let _ = track_menu_update(mut empty, TrackMenuMsg.Up)
+    assert empty.highlighted is .Some(16u64)
+}
+
+test "track menu confirm activates highlighted action and closes" {
+    let s = track_menu_fixture()
+    s.highlighted = .Some(4u64)
+    match track_menu_update(mut s, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Unlike { id }) => assert id == "b",
+        _ => assert false,
+    }
+    assert !s.open
+    let liked = track_menu_fixture()
+    liked.liked = false
+    liked.highlighted = .Some(4u64)
+    match track_menu_update(mut liked, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Like { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    let queue = track_menu_fixture()
+    queue.highlighted = .Some(11u64)
+    match track_menu_update(mut queue, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.RemoveFromQueue { index }) => assert index == 1u64,
+        _ => assert false,
+    }
+    let download = track_menu_fixture()
+    download.highlighted = .Some(9u64)
+    match track_menu_update(mut download, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Download { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    let copy = track_menu_fixture()
+    copy.highlighted = .Some(16u64)
+    match track_menu_update(mut copy, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.CopyLink { id }) => assert id == "b",
+        _ => assert false,
+    }
+    assert !copy.open
+}
+
+test "track menu submenu navigation, selection and escape" {
+    let s = track_menu_fixture()
+    s.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Confirm)
+    assert s.open
+    assert s.submenu_open
+    assert s.highlighted is .Some(7u64)
+    assert s.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.submenu_highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.submenu_highlighted is .Some(2u64)
+    match track_menu_update(mut s, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.AddToPlaylist { playlist_id, title, track }) => {
+            assert playlist_id == "PL_roadtrip"
+            assert title == "Road Trip Classics"
+            assert track.id == "b"
+        }
+        _ => assert false,
+    }
+    assert !s.open
+    assert !s.submenu_open
+
+    let sel = track_menu_fixture()
+    sel.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Right)
+    assert sel.submenu_open
+    assert sel.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    assert sel.submenu_highlighted is .Some(4u64)
+    match track_menu_update(mut sel, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.NewPlaylist { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !sel.open
+
+    let esc = track_menu_fixture()
+    esc.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Right)
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Close)
+    assert esc.open
+    assert !esc.submenu_open
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Close)
+    assert !esc.open
+
+    let dismiss = track_menu_fixture()
+    dismiss.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut dismiss, TrackMenuMsg.Right)
+    let _ = track_menu_update(mut dismiss, TrackMenuMsg.Dismiss)
+    assert !dismiss.open
+    assert !dismiss.submenu_open
+}
+
+test "track menu mouse hover and direct activation" {
+    let s = track_menu_fixture()
+    let _ = track_menu_update(mut s, TrackMenuMsg.Hover { row: 1u64 })
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Hover { row: 3u64 })
+    assert s.highlighted is .Some(1u64)
+    match track_menu_update(mut s, TrackMenuMsg.Activate { action: .PlayNext }) {
+        .Some(TrackMenuIntent.PlayNext { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !s.open
+    let sub = track_menu_fixture()
+    match track_menu_update(mut sub, TrackMenuMsg.Activate { action: .AddToPlaylist }) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    assert sub.open
+    assert sub.submenu_open
+    match track_menu_update(mut sub, TrackMenuMsg.ChoosePlaylist { index: 1u64 }) {
+        .Some(TrackMenuIntent.AddToPlaylist { playlist_id, title, track }) => {
+            assert playlist_id == "PL_focus"
+            assert title == "Deep Focus"
+            assert track.id == "b"
+        }
+        _ => assert false,
+    }
+    assert !sub.open
+    let subs = track_menu_fixture()
+    let _ = track_menu_update(mut subs, TrackMenuMsg.Activate { action: .AddToPlaylist })
+    let _ = track_menu_update(mut subs, TrackMenuMsg.HoverSubmenu { row: 4u64 })
+    assert subs.submenu_highlighted is .Some(4u64)
+    match track_menu_update(mut subs, TrackMenuMsg.NewPlaylist) {
+        .Some(TrackMenuIntent.NewPlaylist { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !subs.open
+}
+
+test "track menu submenu labels" {
+    let s = track_menu_fixture()
+    let labels = sub_labels_of(s)
+    assert labels.len() == 5u64
+    assert labels[0] == "Late Night Drive"
+    assert labels[1] == "Deep Focus"
+    assert labels[2] == "Road Trip Classics"
+    assert labels[3] == "---"
+    assert labels[4] == "New playlist"
+    let none = track_menu_fixture()
+    none.playlists = []
+    let empty = sub_labels_of(none)
+    assert empty.len() == 1u64
+    assert empty[0] == "New playlist"
+    let signed_out = track_menu_fixture()
+    signed_out.signed_in = false
+    assert sub_labels_of(signed_out).len() == 1u64
+    let lm = track_menu_fixture()
+    lm.playlists = [PlaylistRef { id: "LM", title: "Liked Music" }]
+    assert sub_labels_of(lm).len() == 1u64
+}
+
+test "menu placement opens at the point when it fits" {
+    let p = place_menu(600.0, 250.0, 180.0, 340.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 600.0)
+    assert close(p.y, 250.0)
+    assert !p.flip_x
+    assert !p.flip_y
+}
+
+test "menu placement flips left at the right edge" {
+    let p = place_menu(1000.0, 100.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 800.0)
+    assert p.flip_x
+    assert close(p.y, 100.0)
+    assert !p.flip_y
+}
+
+test "menu placement flips up at the bottom edge" {
+    let p = place_menu(600.0, 600.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.y, 300.0)
+    assert p.flip_y
+    assert close(p.x, 600.0)
+    assert !p.flip_x
+}
+
+test "menu placement clamps oversized or edge anchors inside the margin" {
+    let p = place_menu(2.0, 2.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 8.0)
+    assert close(p.y, 8.0)
+    let huge = place_menu(1000.0, 700.0, 1200.0, 800.0, 1120.0, 740.0, 8.0)
+    assert close(huge.x, 8.0)
+    assert close(huge.y, 8.0)
+    let clamp = place_menu(500.0, 300.0, 1100.0, 700.0, 1120.0, 740.0, 8.0)
+    assert close(clamp.x, 12.0)
+    assert close(clamp.y, 32.0)
+}
+
+test "submenu placement goes right or flips left and clamps vertical" {
+    let right = place_submenu(600.0, 300.0, 160.0, 180.0, 120.0, 1120.0, 740.0, 8.0)
+    assert close(right.x, 760.0)
+    assert !right.flip_x
+    assert close(right.y, 300.0)
+    let left = place_submenu(880.0, 300.0, 160.0, 200.0, 120.0, 1120.0, 740.0, 8.0)
+    assert close(left.x, 680.0)
+    assert left.flip_x
+    let bottom = place_submenu(200.0, 700.0, 160.0, 200.0, 100.0, 1120.0, 740.0, 8.0)
+    assert close(bottom.y, 632.0)
+    assert bottom.flip_y
+}
+
+test "suggestions keyboard moves selection and wraps" {
+    let s = suggestions_fixture()
+    s.selected = .None
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(0u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(1u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
+    assert s.selected is .Some(0u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
+    assert s.selected is .Some(4u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(0u64)
+    let up = suggestions_fixture()
+    up.selected = .None
+    let _ = suggestions_update(mut up, SuggestionsMsg.Up)
+    assert up.selected is .Some(4u64)
+}
+
+test "suggestions accept, submit and dismiss" {
+    let s = suggestions_fixture()
+    match suggestions_update(mut s, SuggestionsMsg.Accept) {
+        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk get lucky",
+        _ => assert false,
+    }
+    assert !s.open
+    assert s.query == "daft punk get lucky"
+    assert s.selected is .None
+
+    let submit = suggestions_fixture()
+    submit.selected = .None
+    match suggestions_update(mut submit, SuggestionsMsg.Accept) {
+        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
+        _ => assert false,
+    }
+    assert !submit.open
+
+    let explicit = suggestions_fixture()
+    match suggestions_update(mut explicit, SuggestionsMsg.Submit) {
+        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
+        _ => assert false,
+    }
+    let click = suggestions_fixture()
+    match suggestions_update(mut click, SuggestionsMsg.Select { index: 2u64 }) {
+        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk one more time",
+        _ => assert false,
+    }
+    let close = suggestions_fixture()
+    let _ = suggestions_update(mut close, SuggestionsMsg.Close)
+    assert !close.open
+    assert close.selected is .None
+}
+
+test "suggestions query change, focus and loaded state" {
+    let s = suggestions_fixture()
+    s.open = false
+    match suggestions_update(mut s, SuggestionsMsg.Changed { query: "  daft  " }) {
+        .Some(SuggestionsIntent.QueryChanged { query }) => assert query == "daft",
+        _ => assert false,
+    }
+    assert s.open
+    assert s.selected is .None
+    let empty = suggestions_fixture()
+    match suggestions_update(mut empty, SuggestionsMsg.Changed { query: "   " }) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    assert !empty.open
+    let blur = suggestions_fixture()
+    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: false })
+    assert !blur.focused
+    assert !blur.open
+    assert blur.selected is .None
+    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: true })
+    assert blur.open
+    let loaded = suggestions_fixture()
+    loaded.suggestions = []
+    loaded.open = false
+    let _ = suggestions_update(mut loaded, SuggestionsMsg.Loaded {
+        suggestions: ["alpha", "beta"]
+    })
+    assert loaded.open
+    assert loaded.suggestions.len() == 2u64
+    assert loaded.selected is .None
+}
+
+test "suggestions dropdown placement anchors below and flips" {
+    let p = place_dropdown(57.0, 8.0, 379.0, 36.0, 5u64, 1120.0, 740.0, 8.0)
+    assert close(p.x, 57.0)
+    assert close(p.y, 50.0)
+    assert close(p.w, 560.0)
+    assert close(p.h, 210.0)
+    assert !p.flip_y
+    let flip = place_dropdown(57.0, 700.0, 379.0, 30.0, 3u64, 1120.0, 740.0, 8.0)
+    assert close(flip.y, 564.0)
+    assert flip.flip_y
+    assert close(flip.h, 130.0)
+    let right = place_dropdown(800.0, 50.0, 300.0, 36.0, 2u64, 1120.0, 740.0, 8.0)
+    assert close(right.x, 552.0)
+    let narrow = place_dropdown(57.0, 50.0, 300.0, 36.0, 2u64, 500.0, 740.0, 8.0)
+    assert close(narrow.w, 484.0)
+    assert close(narrow.x, 8.0)
+}
+
+test "seek hover fraction and time label" {
+    assert close(hover_fraction(158.0, 316.0), 0.5)
+    assert close(hover_fraction(-50.0, 316.0), 0.0)
+    assert close(hover_fraction(999.0, 316.0), 1.0)
+    assert close(hover_fraction(10.0, 0.0), 0.0)
+    let g = hover_geometry(224.0, 155.0 / 224.0)
+    assert g.seconds == 155u32
+    assert g.time_label == "2:35"
+    let empty = hover_geometry(0.0, 0.5)
+    assert empty.seconds == 0u32
+    assert empty.time_label == ""
+    let clamped = hover_geometry(224.0, 2.0)
+    assert clamped.seconds == 224u32
+    assert clamped.time_label == "3:44"
+}
+
+test "seek hover tooltip and knob geometry" {
+    assert close(tooltip_left(0.5, 316.0), 134.0)
+    assert close(tooltip_left(0.0, 316.0), -24.0)
+    assert close(tooltip_left(1.0, 316.0), 292.0)
+    assert close(tooltip_left(2.0, 316.0), 292.0)
+    assert close(knob_left(0.0, 316.0), -6.0)
+    assert close(knob_left(0.5, 316.0), 152.0)
+}
+
+test "seek hover state updates" {
+    let s = seek_hover_fixture()
+    assert s.hover_active
+    assert close(s.hover_fraction, 155.0 / 224.0)
+    let _ = seek_hover_update(mut s, SeekHoverMsg.Leave)
+    assert !s.hover_active
+    match seek_hover_update(mut s, SeekHoverMsg.Hover { x: 79.0, width: 316.0 }) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    assert s.hover_active
+    assert close(s.hover_fraction, 0.25)
+    match seek_hover_update(mut s, SeekHoverMsg.Seek { fraction: 0.5 }) {
+        .Some(SeekHoverIntent.Seek { seconds }) => assert close(seconds, 112.0),
+        .None => assert false,
+    }
+    assert s.hover_active
+    assert close(s.elapsed, 112.0)
+    assert close(s.hover_fraction, 0.25)
+    let _ = seek_hover_update(mut s, SeekHoverMsg.Drag { x: 237.0, width: 316.0 })
+    assert s.seeking
+    assert close(s.elapsed, 168.0)
+    assert close(s.hover_fraction, 0.75)
+    let _ = seek_hover_update(mut s, SeekHoverMsg.Tick { elapsed: 10.0, duration: 100.0 })
+    assert close(s.elapsed, 10.0)
+    assert close(s.duration, 100.0)
+    let idle = SeekHoverState {}
+    match seek_hover_update(mut idle, SeekHoverMsg.Seek { fraction: 1.0 }) {
+        .Some(SeekHoverIntent.Seek { seconds }) => assert close(seconds, 0.0),
+        .None => assert false,
+    }
+}
+
+test "update banner labels and intents" {
+    assert update_display_version("v0.3.0") == "0.3.0"
+    assert update_display_version("0.3.0") == "0.3.0"
+    match update_banner_label(.Available { version: "v0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Update available · v0.3.0",
+        .None => assert false,
+    }
+    match update_banner_label(.Downloading { pct: 42u8 }) {
+        .Some(label) => assert label == "Downloading 42%",
+        .None => assert false,
+    }
+    match update_banner_label(.Ready { version: "0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Restart to update",
+        .None => assert false,
+    }
+    match update_banner_label(.NotifyOnly { version: "0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Update available · v0.3.0",
+        .None => assert false,
+    }
+    assert update_banner_label(.Idle) is .None
+    assert update_banner_label(.Checking) is .None
+    assert update_banner_label(.Error { message: "x" }) is .None
+
+    let avail = update_available_fixture()
+    assert update_banner_is_actionable(avail.status)
+    match update_banner_update(mut avail, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.Install { version, notes_url }) => {
+            assert version == "0.3.0"
+            assert notes_url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+        _ => assert false,
+    }
+    let ready = update_ready_fixture()
+    assert update_banner_is_actionable(ready.status)
+    match update_banner_update(mut ready, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.Restart { version, notes_url: _ }) => assert version == "0.3.0",
+        _ => assert false,
+    }
+    let notify = update_notify_fixture()
+    assert update_banner_is_actionable(notify.status)
+    match update_banner_update(mut notify, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.OpenReleaseNotes { url }) => {
+            assert url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+        _ => assert false,
+    }
+    let downloading = update_downloading_fixture()
+    assert !update_banner_is_actionable(downloading.status)
+    match update_banner_update(mut downloading, UpdateBannerMsg.Activate) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    let idle = UpdateBannerState {}
+    match update_banner_update(mut idle, UpdateBannerMsg.Activate) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+}

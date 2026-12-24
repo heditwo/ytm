@@ -1,0 +1,10 @@
+namespace repro.metrics_tests
+
+test "13 pt body metrics line box" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(80.0, 40.0, "m", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        let .Some(m) = ui.Window.font_metrics(sh, 13.0, ui.FACE_REGULAR) else { assert false; return }
+        sh.close()
+        assert m.line_h() == 16.25
+    }
+}

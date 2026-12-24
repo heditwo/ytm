@@ -1,0 +1,4 @@
+namespace ytm.model
+
+/// The only place that has the version. `scripts/release.sh` changes it and CI reads it.
+pub const VERSION: str = "0.1.2"

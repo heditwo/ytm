@@ -1,0 +1,628 @@
+namespace ytm.offline
+
+struct ExtraResp {
+    status: u64
+    head: str
+    body: Vec<u8>
+    first_byte_ns: u64
+    total_ns: u64
+}
+
+fn extra_slash(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        if s.byte(i) == 47u8 { return i }
+        i += 1u64
+    }
+    s.len()
+}
+
+fn extra_post(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let ok = try {
+        std.sys.Net.send(f, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move f)
+    ok
+}
+
+fn extra_recv(raw: i32, mut buf: std.bytes.Bytes, cap: u64) -> u64 needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let n = std.sys.Net.recv_upto(f, mut buf, cap) catch { _ => 0u64 }
+    let _ = std.os.into_raw(move f)
+    n
+}
+
+fn extra_request_head(path: str, range: Option<str>) -> str {
+    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+    match range {
+        .Some(rv) => {
+            req.push("Range: ")
+            req.push(rv)
+            req.push("\r\n")
+        },
+        .None => {},
+    }
+    req.push("\r\n")
+    req
+}
+
+fn extra_connect(port: u16) -> Option<i32> needs { std.sys.Net } {
+    let conn = std.sys.Net.connect(
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port),
+        Option.None,
+    ) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.os.into_raw(move conn))
+}
+
+fn extra_get(url: str, range: Option<str>) -> ExtraResp needs { std.sys.Net, std.sys.Clock } {
+    let empty = ExtraResp { status: 0u64, head: "", body: Vec.with_capacity<u8>(0u64), first_byte_ns: 0u64, total_ns: 0u64 }
+    if !url.starts_with("http://") { return empty }
+    let slash = extra_slash(url, 7u64)
+    let hostport = substr(url, 7u64, slash)
+    let colon = hostport.find(":") catch { std.NotFound { .. } => return empty }
+    let port_u = parse_u64_ascii(substr(hostport, colon + 1u64, hostport.len())) ?? 0u64
+    if port_u == 0u64 || port_u > 65535u64 { return empty }
+    let path = substr(url, slash, url.len())
+    let raw = match extra_connect(port_u.to_u16()) {
+        .Some(v) => v,
+        .None => return empty,
+    }
+    let t0 = std.sys.Clock.now()
+    let req = extra_request_head(path, range)
+    if !extra_post(raw, std.bytes.of_str(req)) {
+        let f = std.os.from_raw(raw)
+        std.sys.Net.close_quiet(move f)
+        return empty
+    }
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    let first_ns = 0u64
+    let rounds = 0u64
+    while rounds < 20000u64 {
+        let n = extra_recv(raw, mut buf, 65536u64)
+        if n == 0u64 { break }
+        if first_ns == 0u64 { first_ns = std.sys.Clock.now() - t0 }
+        rounds += 1u64
+    }
+    let total_ns = std.sys.Clock.now() - t0
+    let f2 = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f2)
+    let sep = std.bytes.of_str("\r\n\r\n")
+    let at = std.bytes.find(buf.view_of(), 0u64, buf.len(), sep.view_of())
+    if at >= buf.len() {
+        return ExtraResp { status: 0u64, head: "", body: Vec.with_capacity<u8>(0u64), first_byte_ns: first_ns, total_ns }
+    }
+    let head = std.bytes.to_str(buf.view_of()[0u64..at]) catch { std.Malformed { .. } => "" }
+    let body = Vec.with_capacity<u8>(buf.len() - at - 4u64)
+    body.push_bytes(buf.view_of()[at + 4u64..buf.len()])
+    let first = substr(head, 0u64, head.find("\r\n") catch { std.NotFound { .. } => head.len() })
+    let parts = first.split(" ")
+    let status = if parts.len() >= 2u64 { parse_u64_ascii(parts[1]) ?? 0u64 } else { 0u64 }
+    ExtraResp { status, head, body, first_byte_ns: first_ns, total_ns }
+}
+
+fn extra_skip(url: str) needs { std.sys.Net } {
+    if !url.starts_with("http://") { return }
+    let slash = extra_slash(url, 7u64)
+    let hostport = substr(url, 7u64, slash)
+    let colon = hostport.find(":") catch { std.NotFound { .. } => return }
+    let port_u = parse_u64_ascii(substr(hostport, colon + 1u64, hostport.len())) ?? 0u64
+    if port_u == 0u64 || port_u > 65535u64 { return }
+    let path = substr(url, slash, url.len())
+    let raw = match extra_connect(port_u.to_u16()) {
+        .Some(v) => v,
+        .None => return,
+    }
+    let req = extra_request_head(path, Option.Some("bytes=0-"))
+    let _ = extra_post(raw, std.bytes.of_str(req))
+    let buf = std.bytes.Bytes.with_capacity(1024)
+    let _ = extra_recv(raw, mut buf, 512u64)
+    let _ = extra_recv(raw, mut buf, 512u64)
+    let f = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f)
+}
+
+fn extra_metric(name: str, text: str) needs { std.sys.Fs } {
+    let path = "/tmp/opencode/offline-metric-$name.txt"
+    let _ = write_private(path, text) catch { _ => () }
+}
+
+
+fn extra_rss_kb() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") catch {
+        std.sys.IoError { .. } => return 0u64,
+        std.Malformed { .. } => return 0u64,
+    }
+    let lines = text.split("\n")
+    for line in lines {
+        if line.starts_with("VmHWM:") {
+            let rest = substr(line, 6u64, line.len()).trim()
+            let parts = rest.split(" ")
+            if parts.len() > 0u64 {
+                return parse_u64_ascii(parts[0].clone()) ?? 0u64
+            }
+        }
+    }
+    0u64
+}
+
+fn extra_contains_start(starts: Vec<u64>, v: u64) -> bool {
+    for i in 0..starts.len() {
+        if starts[i] == v { return true }
+    }
+    false
+}
+
+fn extra_count_start(starts: Vec<u64>, v: u64) -> u64 {
+    let n = 0u64
+    for i in 0..starts.len() {
+        if starts[i] == v { n += 1u64 }
+    }
+    n
+}
+
+fn extra_verify_pattern(body: Vec<u8>, offset: u64, len: u64, seed: u8) {
+    for i in 0..len {
+        let idx = offset + i
+        let want = (idx + seed.to_u64()) % 251u64
+        if body[offset + i].to_u64() != want { assert false }
+    }
+}
+
+test "proxy re-resolves a 403 mid-stream and resumes the same range" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), RefreshFromFile("/tmp/opencode/offline-refresh-target.txt") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 3000000u64
+        let base = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let fresh = "$base&fresh=1"
+        write_private("/tmp/opencode/offline-refresh-target.txt", fresh.clone()) catch { _ => () }
+        let td = std.r#test.TempDir.with_prefix("ytm-refresh")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 11u8, refuse_from: 1048576u64, require_fresh: true }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: base, user_agent: Option.Some("agent"), gain_db: 1.25, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "refreshTrk1", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.status == 206u64
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, 0u64, size, 11u8)
+            let starts = fake_starts(fstate)
+            assert extra_contains_start(starts, 1048576u64)
+            assert extra_count_start(starts, 1048576u64) >= 2u64
+            assert is_cached(root, "refreshTrk1")
+            let cached = std.sys.Fs.read(cached_path(root, "refreshTrk1") ?? "")?
+            assert cached.len() == size
+            for i in 0..size {
+                if cached[i] != resp.body[i] { assert false }
+            }
+            let src = Proxy.source_url(proxy, "refreshTrk1") ?? ""
+            assert src.contains("fresh=1")
+        }
+    }
+}
+
+test "proxy resumes after an early EOF at the same byte" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 2500000u64
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let td = std.r#test.TempDir.with_prefix("ytm-eof")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 5u8, cut_first_body: 40000u64, cut_soft: true }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "eofResume01", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.status == 206u64
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, 0u64, size, 5u8)
+            assert is_cached(root, "eofResume01")
+            let starts = fake_starts(fstate)
+            assert extra_contains_start(starts, 40000u64)
+            let sl = starts.len()
+            let txt = "starts=$sl list="
+            for si in 0..starts.len() {
+                let v = starts[si]
+                std.text.push_u64(mut txt, v)
+                txt.push(",")
+            }
+            extra_metric("eof", txt)
+        }
+    }
+}
+
+test "proxy hedges a slow first byte and sends 206 headers early" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 600000u64
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let td = std.r#test.TempDir.with_prefix("ytm-slow")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 9u8, stall_first_play_ms: 700u64 }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "slowFirst01", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.status == 206u64
+            assert resp.head.contains("Content-Range: bytes 0-599999/600000")
+            assert resp.head.contains("Content-Length: 600000")
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, 0u64, size, 9u8)
+            let first_ms = resp.first_byte_ns / 1000000u64
+            let total_ms = resp.total_ns / 1000000u64
+            extra_metric("firstbyte", "first_byte_ms=$first_ms total_ms=$total_ms")
+            assert first_ms < 550u64
+        }
+    }
+}
+
+test "slow background last-byte probe does not block playback" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 400000u64
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let td = std.r#test.TempDir.with_prefix("ytm-probe")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 2u8, probe_delay_ms: 600u64 }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "probeBg0001", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.status == 206u64
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, 0u64, size, 2u8)
+            let total_ms = resp.total_ns / 1000000u64
+            extra_metric("probe", "client_total_ms=$total_ms")
+            assert total_ms < 500u64
+        }
+    }
+}
+
+layer SlowRefresh(ms: u64): StreamRefresher needs { std.tasks.Tasks } {
+    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
+        std.tasks.sleep(std.time.millis(ms.to_i64())) catch { _ => () }
+        Option.None
+    }
+}
+
+test "a second connection is served while the first one's URL is being replaced" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), SlowRefresh(1500u64) } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 400000u64
+        let td = std.r#test.TempDir.with_prefix("ytm-second")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let proxy = Proxy.open(td.path().clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        // The check of the last byte fails, so the proxy re-resolves for 1.5 s after the first reply.
+        let cfg = FakeCfg { size, seed: 4u8, refuse_last_byte: true }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size", user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "second00001", stream)
+            let server = fork { Proxy.serve(proxy) }
+            let first = extra_get(purl, Option.Some("bytes=0-"))
+            let again = extra_get(purl, Option.Some("bytes=300000-"))
+            Proxy.stop(proxy)
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert first.body.len() == size && again.body.len() == size - 300000u64
+            extra_metric("second", "second_ms=${again.total_ns / 1000000u64}")
+            assert again.total_ns < 500000000u64
+        }
+    }
+}
+
+test "a prefetched track starts from memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 200000u64
+        let td = std.r#test.TempDir.with_prefix("ytm-head")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let proxy = Proxy.open(td.path().clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 5u8 }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size", user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "headed00001", stream)
+            Proxy.mark_validated(proxy, "headed00001")
+            Proxy.preload(proxy, "headed00001")
+            let before = fake_requests(fstate)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            let after = fake_requests(fstate)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, 0u64, size, 5u8)
+            assert after == before
+            assert is_cached(td.path(), "headed00001")
+        }
+    }
+}
+
+test "skipped track stops upstream range fetches and leaves no cache" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 20000000u64
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let td = std.r#test.TempDir.with_prefix("ytm-skip")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 4u8 }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "skipTrack01", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            extra_skip(purl)
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            let starts = fake_starts(fstate)
+            // The second small chunk can already be on its way when the client leaves.
+            assert starts.len() <= 2u64
+            assert starts[0] == 0u64
+            assert !is_cached(root, "skipTrack01")
+            assert !is_file(std.path.join(root, "skipTrack01.webm.part"))
+            assert !is_file(std.path.join(root, "skipTrack01.webm"))
+        }
+    }
+}
+
+fn is_cache_part_escape(root: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return false }
+    for e in entries {
+        if e.name.contains("escape") { return true }
+    }
+    false
+}
+
+test "invalid ids are rejected by the proxy and do not escape the cache root" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let td = std.r#test.TempDir.with_prefix("ytm-proxy-id")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = std.path.join(td.path().clone(), "audio")
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stream = ytm.model.Stream { url: "http://127.0.0.1:1/audio?mime=audio%2Fwebm&clen=100", user_agent: Option.None, gain_db: 0.0, expires_at: 0u64 }
+        assert Proxy.url_for(proxy, "../escape01", stream.clone()) == ""
+        assert Proxy.url_for(proxy, "short", stream.clone()) == ""
+        assert Proxy.url_for(proxy, "dQw4w9WgXcQ", stream.clone()) != ""
+        assert Proxy.source_url(proxy, "../escape01") is .None
+        assert Proxy.keep(proxy, "../escape01") == false
+        assert !is_file(std.path.join(td.path().clone(), "escape01.webm"))
+        assert !is_cache_part_escape(root)
+    }
+}
+
+test "proxy throughput and allocation metrics" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 16777216u64
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let td = std.r#test.TempDir.with_prefix("ytm-throughput")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed: 6u8 }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
+            let purl = Proxy.url_for(proxy, "throughput1", stream)
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let allocs_before = std.perf.heap_allocs()
+            let resp = extra_get(purl, Option.Some("bytes=0-"))
+            let allocs_after = std.perf.heap_allocs()
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            assert resp.status == 206u64
+            assert resp.body.len() == size
+            extra_verify_pattern(resp.body, size - 1024u64, 1024u64, 6u8)
+            let ns = if resp.total_ns == 0u64 { 1u64 } else { resp.total_ns }
+            let mib_per_s = (size * 1000000000u64) / (ns * 1048576u64)
+            let allocs = allocs_after - allocs_before
+            let starts_n = fake_starts(fstate).len()
+            let rss_kb = extra_rss_kb()
+            extra_metric("throughput", "bytes=$size client_ns=$ns mib_per_s=$mib_per_s heap_allocs=$allocs starts=$starts_n peak_rss_kb=$rss_kb")
+            assert is_cached(root, "throughput1")
+            assert mib_per_s > 10u64
+        }
+    }
+}
+
+test "proxy keep caches the whole track and cached playback bypasses upstream" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
+        let td = std.r#test.TempDir.with_prefix("ytm-keep")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let fake_port = std.sys.Net.local_port(listener) ?? 0u16
+        let size = 1500000u64
+        let seed = 14u8
+        let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
+        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        defer Proxy.close(move proxy)
+        let stop = std.sync.Shared.new_mutex<u64>(0u64)
+        defer std.sync.Shared.release_mutex(move stop)
+        let fstate = fake_state()
+        defer std.sync.Shared.release_mutex(move fstate)
+        let cfg = FakeCfg { size, seed }
+        scope {
+            let fake_task = fork {
+                let sp = stop.share()
+                let st = fstate.share()
+                fake_upstream_run(listener, sp, st, cfg)
+                std.sync.Shared.release_mutex(move sp)
+                std.sync.Shared.release_mutex(move st)
+            }
+            let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: -1.5, expires_at: 0u64 }
+            let _ = Proxy.url_for(proxy, "keepTrack01", stream)
+            assert Proxy.keep(proxy, "keepTrack01")
+            assert is_cached(root, "keepTrack01")
+            fake_stop(stop, fake_port)
+            let _ = std.tasks.Task.join_ok<()>(move fake_task)
+            let cached = cached_path(root, "keepTrack01") ?? ""
+            assert cached.ends_with("keepTrack01.webm")
+            let data = std.sys.Fs.read(cached) ?? Vec.with_capacity<u8>(0u64)
+            assert data.len() == size
+            let server = fork { Proxy.serve_n(proxy, 1u64) }
+            let local = Proxy.url_for(proxy, "keepTrack01", stream)
+            let resp = extra_get(local, Option.Some("bytes=1000000-1000099"))
+            let _ = std.tasks.Task.join_ok<()>(move server)
+            assert resp.status == 206u64
+            assert resp.head.contains("Content-Range: bytes 1000000-1000099/1500000")
+            assert resp.body.len() == 100u64
+            for i in 0..100u64 {
+                let idx = 1000000u64 + i
+                let want = (idx + seed.to_u64()) % 251u64
+                if resp.body[i].to_u64() != want { assert false }
+            }
+        }
+    }
+}

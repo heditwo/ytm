@@ -1,0 +1,231 @@
+namespace ytm.offline
+
+priv fn pattern_bytes(n: u64, seed: u8) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        v.push(((i + seed.to_u64()) % 251u64).to_u8())
+    }
+    v
+}
+
+test "safe names and extensions" {
+    assert safe_name("KzLlVKXKnyU") == "KzLlVKXKnyU"
+    assert safe_name("a/b c") == "a_b_c"
+    assert safe_name("") == "_"
+    assert ext_from_url("https://r1.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm%3B+codecs%3D%22opus%22") == "webm"
+    assert ext_from_url("https://r1.googlevideo.com/videoplayback?mime=audio%2Fmp4&itag=140") == "m4a"
+    assert ext_from_mime("audio/webm; codecs=\"opus\"") == "webm"
+    assert ext_from_mime("audio/mp4; codecs=\"mp4a.40.2\"") == "m4a"
+    assert mime_for_path("/tmp/a.m4a") == "audio/mp4"
+    assert mime_for_path("/tmp/a.webm") == "audio/webm"
+}
+
+test "audio cache writes part then renames and plays from disk" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let data = pattern_bytes(10000u64, 3u8)
+        let w = begin_write(root, "track000001", "webm", -1.5, 10000u64, DEFAULT_AUDIO_LIMIT)
+        assert w is .Some(_)
+        let writer = match w {
+            .Some(v) => v,
+            .None => return,
+        }
+        let part = std.path.join(root, "track000001.webm.part")
+        assert is_file(part)
+        assert !is_file(std.path.join(root, "track000001.webm"))
+        let half = 5000u64
+        assert writer_write(mut writer, 0u64, data[0u64..half]) == true
+        assert is_cached(root, "track000001") == false
+        assert writer_write(mut writer, half, data[half..10000u64]) == true
+        assert !is_file(part)
+        assert is_cached(root, "track000001")
+        let path = cached_path(root, "track000001") ?? ""
+        assert is_file(path)
+        let got = std.sys.Fs.read(path)?
+        assert got.len() == 10000u64
+        for i in 0..10000u64 {
+            if got[i] != data[i] { assert false }
+        }
+        let stream = cached_stream(root, "track000001") ?? ytm.model.Stream { url: "" }
+        assert stream.url == path
+        assert stream.gain_db == -1.5
+        assert stream.user_agent is .None
+        assert stream.expires_at > 0u64
+    }
+}
+
+test "aborted cache write leaves nothing" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-abort")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let data = pattern_bytes(4000u64, 1u8)
+        let writer = match begin_write(root, "trackAbort1", "m4a", 0.0, 4000u64, DEFAULT_AUDIO_LIMIT) {
+            .Some(v) => v,
+            .None => return,
+        }
+        assert writer_write(mut writer, 0u64, data[0u64..1000u64]) == true
+        writer_abort(writer)
+        assert !is_file(std.path.join(root, "trackAbort1.m4a.part"))
+        assert !is_file(std.path.join(root, "trackAbort1.m4a"))
+        assert !is_file(std.path.join(root, "trackAbort1.json"))
+        assert !is_cached(root, "trackAbort1")
+    }
+}
+
+test "writer rejects duplicate claim and wrong offsets" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-claim")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let data = pattern_bytes(100u64, 0u8)
+        let first = match begin_write(root, "sameID00001", "webm", 0.0, 100u64, DEFAULT_AUDIO_LIMIT) {
+            .Some(v) => v,
+            .None => return,
+        }
+        assert begin_write(root, "sameID00001", "webm", 0.0, 100u64, DEFAULT_AUDIO_LIMIT) is .None
+        assert writer_write(mut first, 1u64, data[0u64..10u64]) == false
+        assert writer_write(mut first, 0u64, data[0u64..10u64]) == true
+        writer_abort(first)
+        assert begin_write(root, "sameID00001", "webm", 0.0, 100u64, DEFAULT_AUDIO_LIMIT) is .Some(_)
+    }
+}
+
+priv fn seed_file(root: str, name: str, size: u64, played_at: u64, seed: u8) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(root, name)
+    let data = pattern_bytes(size, seed)
+    let ok = try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok { return false }
+    let base = base_name(name)
+    let side = std.path.join(root, "$base.json")
+    let sc = GainSidecar { gain_db: -2.0, played_at: played_at }
+    let _ = write_private(side, std.json.encode(sc)) ?? ()
+    true
+}
+
+test "files from a Rust version, which writes no play time, count from their last change" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-lru-rust")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        assert seed_file(root, "longago.webm", 100u64, 1u64, 1u8)
+        assert seed_file(root, "rustnew.webm", 100u64, 2u64, 2u8)
+        write_private(std.path.join(root, "rustnew.json"), "{\"gain_db\":-2.0}")?
+        evict_lru(root, 150u64)
+        assert is_file(std.path.join(root, "rustnew.webm"))
+        assert !is_file(std.path.join(root, "longago.webm"))
+    }
+}
+
+test "evicts least recently played above the limit" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-lru")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        std.sys.Fs.make_dir_all(root)?
+        assert seed_file(root, "old.webm", 100u64, 1u64, 1u8)
+        assert seed_file(root, "middle.webm", 100u64, 2u64, 2u8)
+        assert seed_file(root, "new.m4a", 100u64, 3u64, 3u8)
+        assert seed_file(root, "stray.part", 120u64, 0u64, 4u8)
+        evict_lru(root, 250u64)
+        assert !is_file(std.path.join(root, "old.webm"))
+        assert !is_file(std.path.join(root, "old.json"))
+        assert !is_file(std.path.join(root, "stray.part"))
+        assert is_file(std.path.join(root, "middle.webm"))
+        assert is_file(std.path.join(root, "new.m4a"))
+    }
+}
+
+test "cache write evicts above the configured limit" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-cap")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        std.sys.Fs.make_dir_all(root)?
+        assert seed_file(root, "a.webm", 100u64, 1u64, 1u8)
+        assert seed_file(root, "b.webm", 100u64, 2u64, 2u8)
+        let data = pattern_bytes(100u64, 5u8)
+        let w = match begin_write(root, "c", "webm", 0.0, 100u64, 250u64) {
+            .Some(v) => v,
+            .None => return,
+        }
+        assert writer_write(mut w, 0u64, data[0u64..100u64]) == true
+        assert !is_file(std.path.join(root, "a.webm"))
+        assert is_file(std.path.join(root, "b.webm"))
+        assert is_file(std.path.join(root, "c.webm"))
+    }
+}
+
+test "reading cached stream refreshes last played" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-touch")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        std.sys.Fs.make_dir_all(root)?
+        assert seed_file(root, "trackTouch1.webm", 10u64, 5u64, 0u8)
+        let before = read_sidecar(std.path.join(root, "trackTouch1.json"))
+        assert before.played_at == 5u64
+        let s = cached_stream(root, "trackTouch1")
+        assert s is .Some(_)
+        let after = read_sidecar(std.path.join(root, "trackTouch1.json"))
+        assert after.played_at > 5u64
+        assert after.gain_db == -2.0
+    }
+}
+
+test "old sidecar without played_at decodes with defaults" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-old")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write(std.path.join(root, "x.webm"), pattern_bytes(10u64, 0u8))?
+        write_private(std.path.join(root, "x.json"), "{\"gain_db\":-3.25}")?
+        let sc = read_sidecar(std.path.join(root, "x.json"))
+        assert sc.gain_db == -3.25
+        assert sc.played_at == 0u64
+    }
+}
+
+
+test "invalid video ids are rejected before file names" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-ids")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = std.path.join(td.path().clone(), "audio")
+        assert is_valid_video_id("dQw4w9WgXcQ")
+        assert is_valid_video_id("a-b_C123_09")
+        assert !is_valid_video_id("")
+        assert !is_valid_video_id("short")
+        assert !is_valid_video_id("tooLongVideoId")
+        assert !is_valid_video_id("../escape01")
+        assert !is_valid_video_id("dQw4w9WgXc/")
+        assert !is_valid_video_id("dQw4w9WgXcQ ")
+        assert begin_write(root, "track-1", "webm", 0.0, 100u64, DEFAULT_AUDIO_LIMIT) is .None
+        assert begin_write(root, "../escape01", "webm", 0.0, 100u64, DEFAULT_AUDIO_LIMIT) is .None
+        assert cached_path(root, "../escape01") is .None
+        assert !is_cached(root, "track-1")
+        assert cached_stream(root, "../escape01") is .None
+        assert !is_file(std.path.join(td.path().clone(), "escape01.webm"))
+        assert !is_file(std.path.join(td.path().clone(), "escape01.webm.part"))
+    }
+}
+
+test "audio cache refuses tracks above the per-track byte cap" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-audio-cap2")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        assert MAX_AUDIO_TRACK_BYTES == 536870912u64
+        assert begin_write(root, "capTrack001", "webm", 0.0, MAX_AUDIO_TRACK_BYTES + 1u64, DEFAULT_AUDIO_LIMIT) is .None
+        assert begin_write(root, "capTrack002", "webm", 0.0, 0u64, DEFAULT_AUDIO_LIMIT) is .None
+        assert begin_write(root, "capTrack003", "webm", 0.0, MAX_AUDIO_TRACK_BYTES, DEFAULT_AUDIO_LIMIT) is .Some(_)
+    }
+}

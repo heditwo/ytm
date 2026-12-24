@@ -1,0 +1,196 @@
+/// Command-line subcommands, matching the Rust client's CLI.
+namespace ytm.system
+
+pub const USAGE: str = "Usage:
+  ytm                       Start ytm
+  ytm login [cookies.txt]   Sign in with a browser, or with a cookies.txt file
+  ytm logout                Sign out
+  ytm update                Install the latest release
+  ytm install               Add ytm to the Start menu or app launcher
+  ytm uninstall [--purge]   Remove ytm; --purge also removes your data
+  ytm --version             Show the version"
+
+pub struct CliError {
+    pub message: str
+}
+
+priv fn now_secs() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+priv fn emit(text: str) -> bool needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 1u64)
+    bytes.push_str(text)
+    bytes.push_byte(10u8)
+    try {
+        std.sys.Stdio.write_out(bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn note(text: str) needs { std.sys.Stdio } {
+    let _ = emit(text)
+}
+
+priv fn emit_err(text: str) -> bool needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 1u64)
+    bytes.push_str(text)
+    bytes.push_byte(10u8)
+    try {
+        std.sys.Stdio.write_err_bytes(bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn io_failure(action: str, path: str, kind: std.sys.IoKind) -> CliError {
+    CliError { message: "Couldn't ${action} ${path}: ${kind.message()}" }
+}
+
+priv fn cmd_login(args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Stdio } fails { CliError } {
+    if args.len() == 0u64 {
+        note("Sign in with Google in the browser window.")
+        let _ = ytm.auth.sign_in_with_browser() catch {
+            ytm.auth.SignInError { message } => fail CliError { message },
+            std.sys.IoError { kind, path } => fail io_failure("sign in", path, kind),
+        }
+        ytm.auth.clear_session_caches() catch {
+            std.sys.IoError { kind, path } => fail io_failure("clear session caches in", path, kind),
+        }
+        return "Signed in."
+    }
+    if args.len() != 1u64 || args[0u64].starts_with("-") {
+        fail CliError { message: "usage: ytm login [cookies.txt]" }
+    }
+    let path = args[0u64]
+    let _ = ytm.auth.import_cookies_file_at(path, now_secs()) catch {
+        ytm.auth.Error.Missing => fail CliError { message: "no YouTube cookies in ${path}" },
+        ytm.auth.Error.Malformed => fail CliError { message: "not a usable cookies.txt: ${path}" },
+        std.sys.IoError { kind, path: p } => fail io_failure("write", p, kind),
+    }
+    ytm.auth.clear_session_caches() catch {
+        std.sys.IoError { kind, path: p } => fail io_failure("clear session caches in", p, kind),
+    }
+    "Signed in."
+}
+
+priv fn cmd_logout() -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    ytm.auth.sign_out() catch {
+        std.sys.IoError { kind, path } => fail io_failure("remove", path, kind),
+    }
+    "Signed out."
+}
+
+priv fn cmd_update(args: Vec<str>) -> str needs { Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    if args.len() > 0u64 {
+        fail CliError { message: "usage: ytm update (unexpected argument \"${args[0u64]}\"))" }
+    }
+    let maybe = check_latest() catch {
+        UpdateError { message } => fail CliError { message },
+    }
+    let release = match maybe {
+        Option.Some(r) => r,
+        Option.None => return "ytm ${current_version()} is up to date.",
+    }
+    if current_install_mode() is InstallMode.NotifyOnly {
+        return "Update ${release.version} available: ${release.notes_url}"
+    }
+    let exe = ytm.auth.exe_path() ?? fail CliError { message: "Couldn't find the ytm executable" }
+    note("Updating ytm ${current_version()} to ${release.version}…")
+    download_and_install(release, exe) catch {
+        UpdateError { message } => fail CliError { message },
+    }
+    "Update ${release.version} installed. Restart ytm."
+}
+
+priv fn cmd_install(args: Vec<str>) -> str needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if args.len() > 0u64 {
+        fail CliError { message: "usage: ytm install (unexpected argument \"${args[0u64]}\"))" }
+    }
+    if std.os.target() is .Windows {
+        return windows_install() catch {
+            InstallError { message } => fail CliError { message },
+        }
+    }
+    let paths = paths_from_env() catch {
+        InstallError { message } => fail CliError { message },
+    }
+    let bin = paths.bin.clone()
+    let _ = paths
+    install_default() catch {
+        InstallError { message } => fail CliError { message },
+    }
+    "Installed to ${bin}.\nAdd ~/.local/bin to PATH."
+}
+
+priv fn cmd_uninstall(args: Vec<str>) -> str needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    let purge = false
+    for arg in args {
+        if arg == "--purge" {
+            purge = true
+        } else {
+            fail CliError { message: "usage: ytm uninstall [--purge] (unexpected argument \"${arg}\")" }
+        }
+    }
+    if std.os.target() is .Windows {
+        return windows_uninstall(purge) catch {
+            InstallError { message } => fail CliError { message },
+        }
+    }
+    uninstall_default(purge) catch {
+        InstallError { message } => fail CliError { message },
+    }
+    if purge { "Uninstalled ytm. Data removed." } else { "Uninstalled ytm. Data kept." }
+}
+
+/// Runs a subcommand and returns its exit code; None starts the app.
+/// Whether `args` name a subcommand, which starts no app.
+pub fn is_command(args: Vec<str>) -> bool {
+    let first = args.get_cloned(0u64) ?? return false
+    for name in ["login", "logout", "update", "install", "uninstall", "help", "--help", "-h", "--version", "-V"] { if first == name { return true } }
+    false
+}
+
+pub fn run(args: Vec<str>) -> Option<u8>
+    needs { Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } {
+    if std.os.target() is .Windows {
+        if ytm.auth.exe_dir() is Option.Some(dir) { let _ = cleanup_old_files(dir) }
+    }
+    if args.len() == 0u64 { return Option.None }
+    let first = args[0u64].clone()
+    let rest = args.slice(1u64, args.len())
+    let result: Result<str, CliError> = try {
+        if first == "login" {
+            Result<str, CliError>.Ok(cmd_login(rest)?)
+        } else if first == "logout" {
+            Result<str, CliError>.Ok(cmd_logout()?)
+        } else if first == "update" {
+            Result<str, CliError>.Ok(cmd_update(rest)?)
+        } else if first == "install" {
+            Result<str, CliError>.Ok(cmd_install(rest)?)
+        } else if first == "uninstall" {
+            Result<str, CliError>.Ok(cmd_uninstall(rest)?)
+        } else if first == "help" || first == "--help" || first == "-h" {
+            Result<str, CliError>.Ok(USAGE.clone())
+        } else if first == "--version" || first == "-V" {
+            Result<str, CliError>.Ok("ytm ${current_version()}")
+        } else {
+            return Option.None
+        }
+    } catch {
+        CliError { message } => Result<str, CliError>.Err(CliError { message }),
+    }
+    match result {
+        Result.Ok(message) => {
+            let _ = emit(message)
+            Option.Some(0u8)
+        },
+        Result.Err(err) => {
+            let _ = emit_err("ytm: ${err.message}")
+            Option.Some(1u8)
+        },
+    }
+}

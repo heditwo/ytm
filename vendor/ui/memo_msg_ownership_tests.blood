@@ -1,0 +1,109 @@
+namespace ui.memo_msg_ownership_tests
+
+@derive(Eq)
+priv enum Msg {
+    Payload { tag: u8, data: Vec<u8> }
+}
+
+priv struct App {
+    rev: u64 = 1u64
+    inner_rev: u64 = 1u64
+    nested: bool = false
+    tags: Vec<u8> = []
+    lens: Vec<u64> = []
+}
+
+priv fn payload(tag: u8, n: u64) -> Msg {
+    let data = Vec.with_capacity<u8>(n)
+    for i in 0..n { data.push((tag.to_u64() + i).to_u8()) }
+    .Payload { tag, data }
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(320.0), h: .Fixed(220.0) }, |mut v| {
+        if s.nested {
+            v.memo("outer", s.rev, |mut v| {
+                v.text("lbl", "L", ui.StyleId.none())
+                v.memo("inner", s.inner_rev, |mut v| {
+                    v.button("np", "Nested", payload(9u8, 16u64))
+                })
+            })
+        } else {
+            v.memo("memo", s.rev, |mut v| {
+                v.button("p1", "One", payload(1u8, 24u64))
+                v.button("p2", "Two", payload(2u8, 32u64))
+            })
+        }
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Payload { tag, data } => {
+            s.tags.push(tag)
+            s.lens.push(data.len())
+        }
+    }
+    cmds
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect.zero() }
+    w.slab.shown.presented[ix]
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut app: App, id: ui.Id) {
+    let r = rect_of(w, id)
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    w.input_with(mut app, .Move { x, y }, draw, on)
+    w.input_with(mut app, .Down { x, y }, draw, on)
+    w.input_with(mut app, .Up { x, y }, draw, on)
+}
+
+test "memo replay owns messages with Vec payloads and warm rebuilds allocate zero" {
+    let w = ui.Scene.open<Msg>(64u64, 360.0, 240.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    w.prefer(.Instant)
+    let app = App {}
+    let _ = w.step_with(app, mut sh, text, draw)
+    for _ in 0..4u64 {
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, text, draw)
+    }
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, draw)
+    assert std.perf.heap_allocs() == before
+
+    click(mut w, mut app, ui.key("root").child("p1"))
+    assert app.tags == [1u8] && app.lens == [24u64]
+    click(mut w, mut app, ui.key("root").child("p2"))
+    assert app.tags == [1u8, 2u8] && app.lens == [24u64, 32u64]
+
+    // Recapture on a changed stamp replaces the memo-owned range and dispatches fresh payloads.
+    app.rev = 2u64
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, draw)
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, draw)
+    click(mut w, mut app, ui.key("root").child("p1"))
+    assert app.tags == [1u8, 2u8, 1u8] && app.lens == [24u64, 32u64, 24u64]
+
+    // Nested memo capture through a replay keeps its inner message range alive.
+    let nested = App { nested: true }
+    let wn = ui.Scene.open<Msg>(64u64, 360.0, 240.0)
+    wn.prefer(.Instant)
+    let _ = wn.step_with(nested, mut sh, text, draw)
+    wn.invalidate()
+    let _ = wn.step_with(nested, mut sh, text, draw)
+    wn.invalidate()
+    let _ = wn.step_with(nested, mut sh, text, draw)
+    let before_n = std.perf.heap_allocs()
+    wn.invalidate()
+    let _ = wn.step_with(nested, mut sh, text, draw)
+    assert std.perf.heap_allocs() == before_n
+    click(mut wn, mut nested, ui.key("root").child("np"))
+    assert nested.tags == [9u8] && nested.lens == [16u64]
+}

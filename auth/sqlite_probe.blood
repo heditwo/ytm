@@ -1,0 +1,27 @@
+namespace ytm.auth
+
+/// Opens a SQLite file read-only and returns table names with row counts, one per line.
+pub fn sqlite_table_counts(path: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let tables = db.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")?
+    let out = ""
+    for i in 0..tables.len() {
+        let name = match tables.rows[i].vals[0] {
+            .Text(bytes) => std.text.from_utf8_slice(bytes.view_of()) ?? "",
+            _ => "",
+        }
+        if name.is_empty() || name.contains("\"") || name.contains(";") { continue }
+        let sql = "SELECT count(*) FROM \"$name\""
+        let counted = db.query(sql)?
+        let n = match counted.rows[0].vals[0] {
+            .Int(v) => v,
+            _ => -1,
+        }
+        out.push(name)
+        out.push("=")
+        out.push_i64(n)
+        out.push("\n")
+    }
+    out
+}

@@ -1,0 +1,53 @@
+namespace ytm.views.artist
+
+const CONTENT_W: f32 = 532.0
+const CONTENT_H: f32 = 604.0
+
+priv fn parse_size(arg: str) -> (f32, f32) {
+    let parts = arg.split("x")
+    if parts.len() == 2u64 {
+        let w = std.num.parse_u64(parts[0].trim()) ?? 532u64
+        let h = std.num.parse_u64(parts[1].trim()) ?? 604u64
+        return (w.to_f32(), h.to_f32())
+    }
+    (CONTENT_W, CONTENT_H)
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let snap = ""
+    let size = ""
+    let expanded = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--snap" && i + 1u64 < args.len() {
+            snap = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--size" && i + 1u64 < args.len() {
+            size = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--expanded" {
+            expanded = true
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    if snap.is_empty() { return 2u8 }
+    let (w, h) = parse_size(size)
+    let state = fixture_artist()
+    if expanded {
+        let _ = update(mut state, Msg.ToggleDescription)
+    }
+    provide { ui.WindowHost } {
+        let ok = ytm.theme.snapshot(
+            snap,
+            w,
+            h,
+            state,
+            |s: State, mut v: ui.View<Msg>| { view(s, mut v, w) },
+        )
+        if ok { 0u8 } else { 1u8 }
+    }
+}

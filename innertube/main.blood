@@ -1,0 +1,740 @@
+namespace ytm.innertube
+
+priv const USAGE: str = "[--timings] search QUERY | search-auth COOKIES_TXT QUERY | suggest QUERY | search-filter QUERY FILTER [CONT] | search-filter-auth COOKIES_TXT QUERY FILTER [CONT] | home | home-auth COOKIES_TXT | home-page | home-page-auth COOKIES_TXT [VISITOR] | home-more CONT [VISITOR] | home-more-auth COOKIES_TXT CONT [VISITOR] | collection BROWSE_ID | collection-auth COOKIES_TXT BROWSE_ID | collection-more CONT | collection-more-auth COOKIES_TXT CONT | playlists COOKIES_TXT | artist ID | artist-auth COOKIES_TXT ID | explore | genre PARAMS | next VIDEO_ID [PLAYLIST_ID] | next-auth COOKIES_TXT VIDEO_ID [PLAYLIST_ID] | next-more CONT | next-more-auth COOKIES_TXT CONT | radio VIDEO_ID | radio-auth COOKIES_TXT VIDEO_ID | related RELATED_ID | lyrics VIDEO_ID | lyrics-auth COOKIES_TXT VIDEO_ID | stream VIDEO_ID [QUALITY] | stream-auth COOKIES_TXT VIDEO_ID [QUALITY] | stream-fresh VIDEO_ID | stream-fresh-auth COOKIES_TXT VIDEO_ID | stream-seq VIDEO_ID... | validate VIDEO_ID | dump COOKIES_TXT|- KIND ARG..."
+
+priv fn say(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$s\n"))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn show_error(err: Error) -> str {
+    std.text.show(err)
+}
+
+priv fn print_prof(p: Prof) needs { std.sys.Stdio } {
+    let line = "timings total="
+    let total = 0u64
+    if p.marks.len() > 0 {
+        total = p.marks[p.marks.len() - 1].ms
+    }
+    line.push("${total}ms")
+    let prev = 0u64
+    for m in p.marks {
+        let delta = if m.ms >= prev { m.ms - prev } else { 0 }
+        line.push(" ")
+        line.push(m.name)
+        line.push("=")
+        line.push_u64(delta)
+        line.push("ms")
+        prev = m.ms
+    }
+    say(line)
+}
+
+priv fn session_or_say(path: str) -> Option<ytm.auth.Session> needs { std.sys.Clock, http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let session = try {
+        ytm.auth.load(path)?
+    } catch {
+        ytm.auth.Error.Missing => {
+            say("cookies missing")
+            return Option.None
+        },
+        ytm.auth.Error.Malformed => {
+            say("cookies malformed")
+            return Option.None
+        },
+    }
+    Option.Some(ytm.auth.identify(session))
+}
+
+priv fn parse_filter(name: str) -> Option<SearchFilter> {
+    let l = std.text.lower(name)
+    if l == "top" { .Some(.Top) }
+    else if l == "songs" { .Some(.Songs) }
+    else if l == "videos" { .Some(.Videos) }
+    else if l == "albums" { .Some(.Albums) }
+    else if l == "artists" { .Some(.Artists) }
+    else if l == "community" || l == "playlists" { .Some(.CommunityPlaylists) }
+    else { .None }
+}
+
+priv fn parse_quality(name: str) -> Option<ytm.model.AudioQuality> {
+    let l = std.text.lower(name)
+    if l == "auto" { .Some(.Auto) }
+    else if l == "high" { .Some(.High) }
+    else if l == "normal" { .Some(.Normal) }
+    else if l == "datasaver" || l == "data-saver" { .Some(.DataSaver) }
+    else { .None }
+}
+
+priv fn print_search(results: ytm.model.SearchResults, continuation: Option<str>) needs { std.sys.Stdio } {
+    if results.top_result is .Some(.Artist { artist }) {
+        say("top: artist ${artist.name} [${artist.id}]")
+    } else if results.top_result is .Some(.Song { track }) {
+        say("top: song ${track.title} — ${track.artists} [${track.id}]")
+    } else if results.top_result is .Some(.Album { collection }) {
+        say("top: album ${collection.title} — ${collection.subtitle} [${collection.id}]")
+    } else if results.top_result is .Some(.Playlist { collection }) {
+        say("top: playlist ${collection.title} — ${collection.subtitle} [${collection.id}]")
+    } else {
+        say("top: none")
+    }
+    say("songs=${results.songs.len()} videos=${results.videos.len()} albums=${results.albums.len()} artists=${results.artists.len()} playlists=${results.playlists.len()}")
+    let shown = 0u64
+    for song in results.songs {
+        if shown >= 5 { break }
+        let album_suffix = if song.album is .Some(a) && a.len() > 0 { " — ${a}" } else { "" }
+        say("  song: ${song.title} — ${song.artists}${album_suffix} [${song.id}]")
+        shown += 1
+    }
+    if results.albums.len() > 0 {
+        let a = results.albums[0]
+        say("  album: ${a.title} — ${a.subtitle} [${a.id}]")
+    }
+    if results.playlists.len() > 0 {
+        let p = results.playlists[0]
+        say("  playlist: ${p.title} — ${p.subtitle} [${p.id}]")
+    }
+    if continuation is .Some(t) { say("continuation: $t") }
+}
+
+priv fn run_search(query: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let results = try {
+        let (r, _) = search_full(query, session, mut prof)?
+        r
+    } catch {
+        err => {
+            say("search failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_search(results, Option.None)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_suggest(query: str, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let items = try {
+        suggestions_full(query, mut prof)?
+    } catch {
+        err => {
+            say("suggest failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    say("suggestions=${items.len()}")
+    for item in items { say("  ${item}") }
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_search_filter(
+    query: str,
+    filter: SearchFilter,
+    continuation: Option<str>,
+    session: Option<ytm.auth.Session>,
+    timings: bool,
+) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        let (p, _) = search_filter_full(session, query, filter, continuation, mut prof)?
+        p
+    } catch {
+        err => {
+            say("search-filter failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_search(page.results, page.continuation)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn print_shelves(shelves: Vec<ytm.model.Shelf>) needs { std.sys.Stdio } {
+    say("shelves=${shelves.len()}")
+    for shelf in shelves {
+        say("shelf: ${shelf.title} (${shelf.items.len()} items)")
+        let shown = 0u64
+        for item in shelf.items {
+            if shown >= 2 { break }
+            if item is .Song { track } {
+                say("  song: ${track.title} — ${track.artists} [${track.id}]")
+            } else if item is .Coll { collection } {
+                say("  collection: ${collection.title} — ${collection.subtitle} [${collection.id}]")
+            }
+            shown += 1
+        }
+    }
+}
+
+priv fn run_home(session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let shelves = try {
+        let (s, _) = home_full(session, mut prof)?
+        s
+    } catch {
+        err => {
+            say("home failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_shelves(shelves)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_home_page(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+    timings: bool,
+) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let (page, _) = try {
+        let r = home_page_full(session, continuation, visitor, mut prof)?
+        r
+    } catch {
+        err => {
+            say("home-page failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_shelves(page.shelves)
+    if page.continuation is .Some(t) { say("continuation: $t") }
+    if page.visitor is .Some(v) { say("visitor: $v") }
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn print_collection(label: str, result: CollectionResult) needs { std.sys.Stdio } {
+    let page = result.page
+    let cover_state = if page.cover is .Some(_) { "yes" } else { "no" }
+    let subtitle = if page.subtitle.len() > 0 { page.subtitle.clone() } else { "-" }
+    say("${label}: ${page.title} — ${subtitle} tracks=${page.tracks.len()} cover=${cover_state}")
+    let shown = 0u64
+    for t in page.tracks {
+        if shown >= 5 { break }
+        let album = if t.album is .Some(a) && a.len() > 0 { " — ${a}" } else { "" }
+        say("  ${t.id} ${t.title} — ${t.artists}${album}")
+        shown += 1
+    }
+    if result.continuation is .Some(t) { say("continuation: $t") }
+}
+
+priv fn run_collection(browse_id: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let result = try {
+        let (r, _) = collection_page_prof(browse_id, session, mut prof)?
+        r
+    } catch {
+        err => {
+            say("collection failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_collection("collection", result)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_collection_more(continuation: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let result = try {
+        let (r, _) = collection_more_prof(continuation, session, mut prof)?
+        r
+    } catch {
+        err => {
+            say("collection-more failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_collection("collection-more", result)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_playlists(path: str, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(session) = session_or_say(path) else { return 1 }
+    let prof = prof_start()
+    let lists = try {
+        let (l, _) = library_playlists_cookies(session)?
+        l
+    } catch {
+        err => {
+            say("playlists failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    prof_mark(mut prof, "network+parse")
+    say("playlists=${lists.len()}")
+    for c in lists { say("  ${c.title}") }
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn print_artist(page: ytm.model.ArtistPage) needs { std.sys.Stdio } {
+    let subs = if page.subscribers is .Some(v) { v } else { "-" }
+    let desc = if page.description is .Some(v) { v } else { "-" }
+    say("artist: ${page.name} [${page.id}] subscribers=${subs} desc=${desc}")
+    say("tracks=${page.tracks.len()} albums=${page.albums.len()} singles=${page.singles.len()} videos=${page.videos.len()} featured=${page.featured.len()} similar=${page.similar.len()}")
+    let shown = 0u64
+    for t in page.tracks {
+        if shown >= 3 { break }
+        say("  track: ${t.title} — ${t.artists} [${t.id}]")
+        shown += 1
+    }
+    for c in page.albums {
+        say("  album: ${c.title} — ${c.subtitle} [${c.id}]")
+        break
+    }
+    if page.similar.len() > 0 {
+        say("  similar: ${page.similar[0].name} [${page.similar[0].id}]")
+    }
+}
+
+priv fn run_artist(id: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        let (p, _) = artist_full(id, session, mut prof)?
+        p
+    } catch {
+        err => {
+            say("artist failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_artist(page)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_explore(timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        explore_impl(mut prof)?
+    } catch {
+        err => {
+            say("explore failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_shelves(page.shelves)
+    say("genres=${page.genres.len()}")
+    for g in page.genres {
+        let mood = if g.is_mood { "mood" } else { "genre" }
+        say("  ${mood}: ${g.name} [${g.id}]")
+        if g.color is .Some(c) { say("    color=${c}") }
+    }
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_genre(params: str, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let shelves = try {
+        genre_impl(params, mut prof)?
+    } catch {
+        err => {
+            say("genre failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_shelves(shelves)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn print_watch(label: str, page: WatchNext) needs { std.sys.Stdio } {
+    say("${label}: tracks=${page.tracks.len()} lyrics_id=${page.lyrics_id ?? "-"} related_id=${page.related_id ?? "-"} continuation=${page.continuation ?? "-"}")
+    let shown = 0u64
+    for t in page.tracks {
+        if shown >= 5 { break }
+        let album = if t.album is .Some(a) && a.len() > 0 { " — ${a}" } else { "" }
+        say("  ${t.id} ${t.title} — ${t.artists}${album}")
+        shown += 1
+    }
+}
+
+priv fn run_next(video_id: str, playlist_id: Option<str>, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        let (p, _) = next_full(video_id, playlist_id, session, mut prof)?
+        p
+    } catch {
+        err => {
+            say("next failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_watch("next", page)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_next_more(continuation: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        let reply = request_full("next", next_more_body(continuation, .None), session)?
+        prof_mark(mut prof, "network")
+        let p = parse_next_response(reply.text)?
+        prof_mark(mut prof, "parse")
+        p
+    } catch {
+        err => {
+            say("next-more failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_watch("next-more", page)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_radio(video_id: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let page = try {
+        let (p, _) = radio_full(video_id, session, mut prof)?
+        p
+    } catch {
+        err => {
+            say("radio failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_watch("radio", page)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_related(related_id: str, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let shelves = try {
+        let reply = request_full("browse", related_body(related_id), .None)?
+        prof_mark(mut prof, "network")
+        let s = parse_related_page(reply.text)?
+        prof_mark(mut prof, "parse")
+        s
+    } catch {
+        err => {
+            say("related failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_shelves(shelves)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_lyrics(video_id: str, session: Option<ytm.auth.Session>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let prof = prof_start()
+    let lyrics = try {
+        let (l, _) = lyrics_full(video_id, session, mut prof)?
+        l
+    } catch {
+        err => {
+            say("lyrics failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    if lyrics is .Some(l) {
+        let kind = if l.synced { "timed" } else { "plain" }
+        say("lyrics: ${kind} lines=${l.lines.len()} source=${l.source}")
+        let shown = 0u64
+        for line in l.lines {
+            if shown >= 5 { break }
+            say("  [${line.start_ms}] ${line.text}")
+            shown += 1
+        }
+    } else {
+        say("lyrics: none")
+    }
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn print_stream(label: str, result: StreamResult) needs { std.sys.Stdio } {
+    let s = result.stream
+    let ua = if s.user_agent is .Some(ua) { "yes" } else { "no" }
+    let path = std.text.show(result.path)
+    say("${label}ok: path=${path} url_len=${s.url.len()} gain_db=${s.gain_db} expires_at=${s.expires_at} user_agent=${ua}")
+    if result.set_cookies.len() > 0 { say("${label}set_cookies=${result.set_cookies.len()}") }
+    if result.direct_error is .Some(err) { say("${label}direct_error: ${err}") }
+}
+
+priv fn run_stream(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    timings: bool,
+) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
+    let prof = prof_start()
+    let result = try {
+        stream_detailed_impl(video_id, session, quality, fresh, fresh, mut prof)?
+    } catch {
+        err => {
+            say("stream failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_stream("stream ", result)
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_stream_seq(ids: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
+    if ids.len() == 0 {
+        say("usage: stream-seq VIDEO_ID...")
+        return 2
+    }
+    let n = 0u64
+    for id in ids {
+        n += 1
+        let prof = prof_start()
+        let s = try {
+            stream_detailed_impl(id, Option.None, .Auto, false, false, mut prof)?
+        } catch {
+            err => {
+                say("resolve ${n} ${id}: failed: ${show_error(err)}")
+                continue
+            },
+        }
+        print_stream("resolve ${n} ", s)
+        if timings { print_prof(prof) }
+    }
+    0
+}
+
+priv fn run_validate(video_id: str, timings: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, ytm.js.Solver } {
+    let prof = prof_start()
+    let result = try {
+        stream_detailed_impl(video_id, Option.None, .Auto, false, false, mut prof)?
+    } catch {
+        err => {
+            say("validate resolve failed: ${show_error(err)}")
+            return 1
+        },
+    }
+    print_stream("validate ", result)
+    let ok = validate(result.stream)
+    prof_mark(mut prof, "probe")
+    say("valid=${ok}")
+    if timings { print_prof(prof) }
+    0
+}
+
+priv fn run_cli(args: Vec<str>, timings: bool) -> u8 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, ytm.js.Solver } {
+    if args.len() == 0 {
+        say("usage: ${USAGE}")
+        return 2
+    }
+    let cmd = args[0].clone()
+    if cmd == "search" {
+        if args.len() < 2 { say("usage: search QUERY"); return 2 }
+        let query = if args.len() == 2 { args[1].clone() } else { std.text.join(args.slice(1, args.len()), " ") }
+        return run_search(query, Option.None, timings)
+    }
+    if cmd == "search-auth" {
+        if args.len() < 3 { say("usage: search-auth COOKIES_TXT QUERY"); return 2 }
+        let .Some(session) = session_or_say(args[1].clone()) else { return 1 }
+        let query = if args.len() == 3 { args[2].clone() } else { std.text.join(args.slice(2, args.len()), " ") }
+        return run_search(query, .Some(session), timings)
+    }
+    if cmd == "suggest" {
+        if args.len() < 2 { say("usage: suggest QUERY"); return 2 }
+        return run_suggest(std.text.join(args.slice(1, args.len()), " "), timings)
+    }
+    if cmd == "search-filter" || cmd == "search-filter-auth" {
+        let auth = cmd == "search-filter-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 3u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}QUERY FILTER [CONT]"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        let query = args[base + 1u64].clone()
+        let .Some(filter) = parse_filter(args[base + 2u64].clone()) else {
+            say("unknown filter: ${args[base + 2u64]}")
+            return 2
+        }
+        let cont: Option<str> = if args.len() > base + 3u64 { .Some(args[base + 3u64].clone()) } else { .None }
+        return run_search_filter(query, filter, cont, session, timings)
+    }
+    if cmd == "home" {
+        return run_home(Option.None, timings)
+    }
+    if cmd == "home-auth" {
+        if args.len() < 2 { say("usage: home-auth COOKIES_TXT"); return 2 }
+        let .Some(session) = session_or_say(args[1].clone()) else { return 1 }
+        return run_home(Option.Some(session), timings)
+    }
+    if cmd == "home-page" {
+        return run_home_page(Option.None, Option.None, Option.None, timings)
+    }
+    if cmd == "home-page-auth" {
+        if args.len() < 2 { say("usage: home-page-auth COOKIES_TXT [VISITOR]"); return 2 }
+        let .Some(session) = session_or_say(args[1].clone()) else { return 1 }
+        let visitor: Option<str> = if args.len() > 2u64 { Option.Some(args[2].clone()) } else { Option.None }
+        return run_home_page(Option.Some(session), Option.None, visitor, timings)
+    }
+    if cmd == "home-more" {
+        if args.len() < 2 { say("usage: home-more CONT [VISITOR]"); return 2 }
+        let visitor: Option<str> = if args.len() > 2u64 { Option.Some(args[2].clone()) } else { Option.None }
+        return run_home_page(Option.None, Option.Some(args[1].clone()), visitor, timings)
+    }
+    if cmd == "home-more-auth" {
+        if args.len() < 3 { say("usage: home-more-auth COOKIES_TXT CONT [VISITOR]"); return 2 }
+        let .Some(session) = session_or_say(args[1].clone()) else { return 1 }
+        let visitor: Option<str> = if args.len() > 3u64 { Option.Some(args[3].clone()) } else { Option.None }
+        return run_home_page(Option.Some(session), Option.Some(args[2].clone()), visitor, timings)
+    }
+    if cmd == "collection" || cmd == "collection-auth" {
+        let auth = cmd == "collection-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}BROWSE_ID"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_collection(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "collection-more" || cmd == "collection-more-auth" {
+        let auth = cmd == "collection-more-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}CONT"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_collection_more(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "playlists" {
+        if args.len() < 2 { say("usage: playlists COOKIES_TXT"); return 2 }
+        return run_playlists(args[1].clone(), timings)
+    }
+    if cmd == "artist" || cmd == "artist-auth" {
+        let auth = cmd == "artist-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}ID"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_artist(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "explore" {
+        return run_explore(timings)
+    }
+    if cmd == "genre" {
+        if args.len() < 2 { say("usage: genre PARAMS"); return 2 }
+        return run_genre(args[1].clone(), timings)
+    }
+    if cmd == "next" || cmd == "next-auth" {
+        let auth = cmd == "next-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}VIDEO_ID [PLAYLIST_ID]"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        let playlist: Option<str> = if args.len() > base + 2u64 { Option.Some(args[base + 2u64].clone()) } else { Option.None }
+        return run_next(args[base + 1u64].clone(), playlist, session, timings)
+    }
+    if cmd == "next-more" || cmd == "next-more-auth" {
+        let auth = cmd == "next-more-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}CONT"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_next_more(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "radio" || cmd == "radio-auth" {
+        let auth = cmd == "radio-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}VIDEO_ID"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_radio(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "related" {
+        if args.len() < 2 { say("usage: related RELATED_ID"); return 2 }
+        return run_related(args[1].clone(), timings)
+    }
+    if cmd == "lyrics" || cmd == "lyrics-auth" {
+        let auth = cmd == "lyrics-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}VIDEO_ID"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        return run_lyrics(args[base + 1u64].clone(), session, timings)
+    }
+    if cmd == "stream" || cmd == "stream-auth" || cmd == "stream-fresh" || cmd == "stream-fresh-auth" {
+        let auth = cmd == "stream-auth" || cmd == "stream-fresh-auth"
+        let fresh = cmd == "stream-fresh" || cmd == "stream-fresh-auth"
+        let base = if auth { 1u64 } else { 0u64 }
+        if args.len() < base + 2u64 { say("usage: ${cmd} ${if auth { "COOKIES_TXT " } else { "" }}VIDEO_ID [QUALITY]"); return 2 }
+        let session: Option<ytm.auth.Session> = if auth {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        } else { Option.None }
+        let quality: ytm.model.AudioQuality = if args.len() > base + 2u64 {
+            let .Some(q) = parse_quality(args[base + 2u64].clone()) else {
+                say("unknown quality: ${args[base + 2u64]}")
+                return 2
+            }
+            q
+        } else { .Auto }
+        return run_stream(args[base + 1u64].clone(), session, quality, fresh, timings)
+    }
+    if cmd == "stream-seq" {
+        if args.len() < 2 { say("usage: stream-seq VIDEO_ID..."); return 2 }
+        return run_stream_seq(args.slice(1, args.len()), timings)
+    }
+    if cmd == "dump" {
+        if args.len() < 3 { say("usage: dump COOKIES_TXT|- home|tracks|artist|search|suggest|explore|genre|radio|liked|history|lyrics|library [ARG...]"); return 2 }
+        let session: Option<ytm.auth.Session> = if args[1] == "-" { .None } else {
+            let .Some(s) = session_or_say(args[1].clone()) else { return 1 }
+            Option.Some(s)
+        }
+        return run_dump(session, args.slice(2, args.len()))
+    }
+    if cmd == "validate" {
+        if args.len() < 2 { say("usage: validate VIDEO_ID"); return 2 }
+        return run_validate(args[1].clone(), timings)
+    }
+    say("unknown command: ${cmd}")
+    say("usage: ${USAGE}")
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let raw_args = std.os.args()
+    let args = []
+    let timings = false
+    for a in raw_args {
+        if a == "--timings" {
+            timings = true
+        } else {
+            args.push(a.clone())
+        }
+    }
+    provide { std.tasks.PoolTasks } {
+        provide { http.DnsLookup } {
+            provide { http.Client.Reactor(http.ClientReactorConfig.default()), ytm.js.Solver.Live } {
+                run_cli(args, timings)
+            }
+        }
+    }
+}

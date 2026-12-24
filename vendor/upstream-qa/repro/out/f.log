@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+repro.f_tests.system_symbol draws pixels on Linux headless wgpu (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in repro:repro.f_tests.system_symbol draws pixels on Linux headless wgpu#0bb98482f91c (pkg/repro/repro_f_tests.blood:33)
+0 <= 0
+
+  rerun: blood test 'repro.f_tests.system_symbol draws pixels on Linux headless wgpu' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

@@ -1,0 +1,154 @@
+diff -ruN -U3 a/vendor/ui/a11y_capability_tests.blood b/vendor/ui/a11y_capability_tests.blood
+--- a/vendor/ui/a11y_capability_tests.blood	1969-12-31 19:00:00.000000000 -0500
++++ b/vendor/ui/a11y_capability_tests.blood	2026-12-23 05:20:38.649909643 -0500
+@@ -0,0 +1,31 @@
++namespace ui.a11y_capability_tests
++
++@derive(Copy, Eq)
++priv enum Msg { Go }
++
++priv fn draw(_s: u8, mut v: ui.View<Msg>) {
++    v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(120.0) }, |mut v| {
++        v.button("go", "Go", .Go)
++    })
++}
++
++test "a11y sync runs for FakeShell and CAP_A11Y windows but is skipped without the capability" {
++    let text = ui.OutlineText {}
++    let w1 = ui.Scene.open<Msg>(32u64, 240.0, 140.0)
++    let fake = ui.FakeShell {}
++    let _ = w1.step_with(0u8, mut fake, text, draw)
++    assert w1.a11y.diffs > 0u64 && !w1.a11y.update.is_empty()
++
++    let w_plain = ui.Scene.open<Msg>(32u64, 240.0, 140.0)
++    let plain = ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, ui.Capabilities.none())
++    let _ = w_plain.step_with(0u8, mut plain, text, draw)
++    assert w_plain.a11y.diffs == 0u64 && w_plain.a11y.update.is_empty()
++
++    let w3 = ui.Scene.open<Msg>(32u64, 240.0, 140.0)
++    let capable = ui.Window.headless(ui.tokens.Theme.Dark)
++    let _ = w3.step_with(0u8, mut capable, text, draw)
++    assert w3.a11y.diffs > 0u64 && !w3.a11y.update.is_empty()
++    assert ui.engine.Backend.supports_a11y(plain) == false
++    assert ui.engine.Backend.supports_a11y(capable) == true
++    assert ui.engine.Backend.supports_a11y(fake) == true
++}
+diff -ruN -U3 a/vendor/ui/step.blood b/vendor/ui/step.blood
+--- a/vendor/ui/step.blood	2026-12-23 06:10:57.914900131 -0500
++++ b/vendor/ui/step.blood	2026-12-23 05:56:19.367502437 -0500
+@@ -23,6 +23,10 @@
+     /// its own buffers answers `false`, so a frame builds only the hit targets it needs and no
+     /// second projection of the same nodes that `present` would throw away.
+     fn projects_paint() -> bool
++    /// Whether the host advertises and consumes accessibility trees. Defaults to `true` for
++    /// in-process shells such as `FakeShell`; native shells without `CAP_A11Y` override it to skip
++    /// per-frame accessibility synchronization.
++    fn supports_a11y(sh: Self) -> bool { let _ = sh; true }
+ }
+ 
+ namespace ui
+@@ -1149,6 +1153,7 @@
+     layout: bool,
+     flushed_deferred_selection: bool,
+     did_fullscreen: bool,
++    a11y_enabled: bool,
+ ) -> bool {
+     let n = w.slab.v.decl.len()
+     w.shown_pose_gen != 0u64
+@@ -1189,7 +1194,7 @@
+         && w.slab.v.edit_gen == w.last_commit_edit_gen
+         && w.slab.v.decl.styles.len() == w.last_commit_styles_len
+         && w.slab.v.decl.palette_gen == w.last_commit_palette_gen
+-        && w.a11y.diffs > 0u64
++        && (!a11y_enabled || w.a11y.diffs > 0u64)
+         && decl_style_sig(w.slab.v.decl) == w.last_commit_style_sig
+         && ui.engine.mark_signature(w.slab.v.decl) == w.a11y.marks
+ }
+@@ -1230,8 +1235,9 @@
+     w.surfaces_dirty = false
+     if paint {
+         let projects_paint = S.projects_paint()
++        let a11y_enabled = S.supports_a11y(shell)
+         let quiescent_same_pose = hover_only
+-            && can_reuse_shown_pose(w, kind, build, layout, flushed_deferred_selection, did_fullscreen)
++            && can_reuse_shown_pose(w, kind, build, layout, flushed_deferred_selection, did_fullscreen, a11y_enabled)
+         let fast_hover = quiescent_same_pose
+             && w.prev_pose_gen == w.shown_pose_gen
+             && w.slab.prev.id.len() == w.slab.shown.id.len()
+@@ -1242,11 +1248,11 @@
+             && !w.slab.prev.cancel_ime
+             && !w.slab.prev.has_hover_effects
+             && w.last_projects_paint == projects_paint
+-            && w.eph.voice == w.a11y.voice
+-            && w.eph.focus == w.a11y.focus
+-            && w.a11y.scroll_clock == w.eph.scroll_clock
+-            && !w.a11y.moving
+-            && !w.a11y.scrolling
++            && (!a11y_enabled || (w.eph.voice == w.a11y.voice
++                && w.eph.focus == w.a11y.focus
++                && w.a11y.scroll_clock == w.eph.scroll_clock
++                && !w.a11y.moving
++                && !w.a11y.scrolling))
+         if fast_hover {
+             // `slab.prev` already shares the exact quiescent pose of `slab.shown`; rotate it into
+             // place in O(1) so `slab.prev` keeps the exact prior frame (including `state`), then
+@@ -1333,7 +1339,7 @@
+                     w.sync_pending_input_leave(picked_hover)
+                 }
+             }
+-            w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, layout)
++            if a11y_enabled { w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, layout) }
+             let preserved_pose = quiescent_same_pose
+                 && !w.surfaces_dirty
+                 && !released_occluded
+diff -ruN -U3 a/vendor/ui/window/shell.blood b/vendor/ui/window/shell.blood
+--- a/vendor/ui/window/shell.blood	2026-12-23 03:05:00.086196973 -0500
++++ b/vendor/ui/window/shell.blood	2026-12-23 05:56:19.369185492 -0500
+@@ -86,8 +86,10 @@
+ }
+ 
+ /// A windowless `Window` for headless tests: encodes frames into `core.fb` without calling `WindowHost`.
++/// Headless test shells advertise `CAP_A11Y` by default (matching `FakeShell`); pass
++/// `headless_with` an explicit capability mask to test hosts that omit it.
+ pub fn Window.headless(theme: ui.tokens.Theme) -> ui.Window {
+-    ui.Window.headless_with(theme, ui.SurfaceMode.Standard {}, ui.Capabilities.none())
++    ui.Window.headless_with(theme, ui.SurfaceMode.Standard {}, ui.Capabilities { bits: ui.CAP_A11Y })
+ }
+ 
+ /// A windowless `Window` with explicit `mode` and `caps` for multi-window, HUD, and capability tests.
+@@ -106,7 +108,8 @@
+     let defer_show = has_min && !mode.starts_hidden() && !(mode is ui.SurfaceMode.Headless)
+     let raw_bits = mode.open_bits() | (if defer_show { ui.WINDOW_START_HIDDEN } else { 0u64 })
+     let bytes = ui.engine.shell_bytes(title)
+-    let caps = ui.host_capabilities()
++    let base_caps = ui.host_capabilities()
++    let caps = if mode is ui.SurfaceMode.Headless { base_caps.with_cap(.A11y) } else { base_caps }
+     let core = ui.engine.ShellCore.open_host(open_w, open_h, bytes.view_of(), raw_bits, theme)
+     let handle = core.host_handle()
+     let sh = new_window_shell(move core, mode, caps)
+@@ -125,7 +128,9 @@
+ /// `Window.font` setup on adopt.
+ pub fn Window.adopt(handle: u64, theme: ui.tokens.Theme, mode: ui.SurfaceMode) -> ui.Window needs { ui.WindowHost } {
+     let core = ui.engine.ShellCore.adopt_host(handle, theme)
+-    let sh = new_window_shell(move core, mode, ui.host_capabilities())
++    let base_caps = ui.host_capabilities()
++    let caps = if mode is ui.SurfaceMode.Headless { base_caps.with_cap(.A11y) } else { base_caps }
++    let sh = new_window_shell(move core, mode, caps)
+     if sh.is_open() {
+         let _ = sh.set_theme(theme)
+         let (raw_min_w, raw_min_h) = mode.min_size_pt()
+@@ -444,7 +449,7 @@
+     ui.engine.project(st.decl, st.shown, false, mut st.out)
+     let _ = st.routing.prepare_at(mut st.latch, st.members, st.decl, st.laid, st.shown,
+         st.out.hits, st.fields, st.stops, false, 0.0, 0.0, st.vw, st.vh, st.eph.focus, false)
+-    st.a11y.sync(st.decl, st.shown, st.eph, layout)
++    if st.sh.caps.has(ui.CAP_A11Y) { st.a11y.sync(st.decl, st.shown, st.eph, layout) }
+     st.ran.push(ui.engine.Phase.Paint)
+     ui.engine.Backend.present(mut st.sh, st.decl, st.shown, st.out, kind)
+     if !st.a11y.update.is_empty() { ui.engine.Backend.access(mut st.sh, st.a11y) }
+@@ -1415,4 +1420,5 @@
+     }
+     fn fullscreen(mut sh: ui.Window) { sh.core.toggle_fullscreen() }
+     fn projects_paint() -> bool { false }
++    fn supports_a11y(sh: ui.Window) -> bool { sh.caps.has(ui.CAP_A11Y) }
+ }

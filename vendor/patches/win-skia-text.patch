@@ -1,0 +1,265 @@
+diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
+--- a/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.766351412 -0500
++++ b/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.780925758 -0500
+@@ -87,6 +87,8 @@
+     DWRITE_SCRIPT_SHAPES_NO_VISUAL = 1
+ } DWRITE_SCRIPT_SHAPES;
+ 
++#define DW_TAG(a, b, c, d) ((UINT32)(a) | ((UINT32)(b) << 8) | ((UINT32)(c) << 16) | ((UINT32)(d) << 24))
++
+ typedef struct DWRITE_FONT_METRICS {
+     UINT16 designUnitsPerEm;
+     UINT16 ascent;
+@@ -219,6 +221,8 @@
+     UINT16  (STDMETHODCALLTYPE *GetGlyphCount)(IDWriteFontFace *This);                                 // 9
+     HRESULT (STDMETHODCALLTYPE *GetDesignGlyphMetrics)(IDWriteFontFace *This, const UINT16 *g, UINT32 n, DWRITE_GLYPH_METRICS *m, BOOL sideways); // 10
+     HRESULT (STDMETHODCALLTYPE *GetGlyphIndices)(IDWriteFontFace *This, const UINT32 *cps, UINT32 n, UINT16 *out); // 11
++    HRESULT (STDMETHODCALLTYPE *TryGetFontTable)(IDWriteFontFace *This, UINT32 tag, const void **data, UINT32 *size, void **ctx, BOOL *exists); // 12
++    void    (STDMETHODCALLTYPE *ReleaseFontTable)(IDWriteFontFace *This, void *ctx);                   // 13
+ } IDWriteFontFaceVtbl;
+ struct IDWriteFontFace { const IDWriteFontFaceVtbl *lpVtbl; };
+ 
+diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
+--- a/vendor/ui/win/text_win.c	2026-12-23 13:33:51.766324686 -0500
++++ b/vendor/ui/win/text_win.c	2026-12-23 13:33:51.780894014 -0500
+@@ -1,8 +1,8 @@
+ // Owned DirectWrite grayscale R8 text engine for ui on Windows (pkg/ui/win/text_win.c):
+-// - IDWriteFactory3::CreateGlyphRunAnalysis with DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+-//   DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, and
+-//   CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1) feeding a 2048x2048 R8 shelf atlas
+-//   with 4 quarter-pixel horizontal subbins (subbin * 0.25f).
++// - IDWriteFactory3::CreateGlyphRunAnalysis driven as Chromium's Skia drives it: the rendering
++//   mode the font's `gasp` table asks for, DWRITE_GRID_FIT_MODE_ENABLED, ClearType's three
++//   subpixel coverages averaged to one, and Skia's text gamma for the ink's luminance, feeding a
++//   2048x2048 R8 shelf atlas with 4 quarter-pixel horizontal subbins (subbin * 0.25f).
+ // - 1:1 logical pixel sizing: fontEmSize = (size_milli / 16.0f) * scale, pixelsPerDip = 1.0f
+ //   (never scaled by 96/72).
+ // - UTF-16 IDWriteFontFallback::MapCharacters (Segoe UI / Cascadia Mono / Consolas + custom
+@@ -45,6 +45,8 @@
+ #define FAMILY_CAP            128u
+ #define PATH_CAP              1024u
+ #define SCRIPT_CAP            128u
++#define GASP_CAP              8u
++#define LUM_BUCKETS           8u
+ #define UI_CLUSTER_SPACE      0x80000000u
+ 
+ // Bounded <= 4 MB shaped-glyph + width cache (~3.59 MB total footprint).
+@@ -67,9 +69,17 @@
+     bool                   builtin;
+ } FaceSlot;
+ 
++typedef struct GaspRange {
++    uint16_t max_ppem;
++    uint16_t flags;
++} GaspRange;
++
+ typedef struct FaceCacheEntry {
+     IDWriteFontFace    *face;
+     DWRITE_FONT_METRICS metrics;
++    GaspRange           gasp[GASP_CAP];
++    uint32_t            gasp_n; // 0 without a version 1 `gasp` table
++    bool                hinted;
+     uint16_t            id;
+ } FaceCacheEntry;
+ 
+@@ -130,7 +140,8 @@
+     uint16_t               next_face_id;
+     GlyphEntry             glyphs[GLYPH_CAP];
+     uint8_t               *atlas;
+-    uint8_t               *scratch; // GLYPH_MAX_PX * GLYPH_MAX_PX
++    uint8_t               *scratch; // GLYPH_MAX_PX * GLYPH_MAX_PX * 3 subpixels
++    uint8_t                gamma[LUM_BUCKETS][256];
+     IDWriteInMemoryFontFileLoader *mem_loader; // Made for the first built-in font
+     uint32_t               shelf_x, shelf_y, shelf_h;
+     uint32_t               dirty_y0, dirty_y1;
+@@ -368,6 +379,80 @@
+ // -----------------------------------------------------------------------------
+ // Face cache & glyph atlas management
+ // -----------------------------------------------------------------------------
++static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
++
++static void read_hint_facts(IDWriteFontFace *face, FaceCacheEntry *out) {
++    const void *data = NULL;
++    void *ctx = NULL;
++    UINT32 size = 0u;
++    BOOL exists = FALSE;
++    if (SUCCEEDED(face->lpVtbl->TryGetFontTable(face, DW_TAG('g', 'a', 's', 'p'), &data, &size, &ctx, &exists)) && exists) {
++        const uint8_t *p = data;
++        if (size >= 4u && be16(p) >= 1u) {
++            uint32_t n = be16(p + 2);
++            for (uint32_t i = 0u; i < n && i < GASP_CAP && 8u + 4u * i <= size; i++) {
++                out->gasp[out->gasp_n++] = (GaspRange){ be16(p + 4u + 4u * i), be16(p + 6u + 4u * i) };
++            }
++        }
++        face->lpVtbl->ReleaseFontTable(face, ctx);
++    }
++    exists = FALSE;
++    if (SUCCEEDED(face->lpVtbl->TryGetFontTable(face, DW_TAG('m', 'a', 'x', 'p'), &data, &size, &ctx, &exists)) && exists) {
++        const uint8_t *p = data;
++        out->hinted = size >= 32u && be16(p) == 1u && be16(p + 2) == 0u && be16(p + 26) > 0u;
++        face->lpVtbl->ReleaseFontTable(face, ctx);
++    }
++}
++
++// Skia's choice (SkScalerContext_DW): a version 1 `gasp` table says per size whether to smooth
++// vertically; without one, hinted fonts at 20 px and under render without it at GDI's size.
++static DWRITE_RENDERING_MODE1 rendering_mode_for(const FaceCacheEntry *f, float *em_px) {
++    const uint16_t symmetric_smoothing = 0x0008u;
++    float gdi = fmaxf(roundf(*em_px), 1.0f);
++    for (uint32_t i = 0u; f && i < f->gasp_n; i++) {
++        if (gdi <= (float)f->gasp[i].max_ppem) {
++            return (f->gasp[i].flags & symmetric_smoothing) != 0u
++                ? DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC : DWRITE_RENDERING_MODE1_NATURAL;
++        }
++    }
++    if (*em_px > 20.0f || !f || !f->hinted) return DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC;
++    *em_px = gdi;
++    return DWRITE_RENDERING_MODE1_NATURAL;
++}
++
++static float srgb_to_linear(float v) { return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); }
++static float linear_to_srgb(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
++
++// SkTMaskGamma_build_correcting_lut with Chromium's Windows settings: sRGB device gamma, contrast 1.
++static void build_gamma_tables(UiText *t) {
++    for (uint32_t b = 0u; b < LUM_BUCKETS; b++) {
++        uint32_t base = b << 5;
++        float src = (float)(base | (base >> 3) | (base >> 6)) / 255.0f;
++        float dst = 1.0f - src;
++        float lin_src = srgb_to_linear(src), lin_dst = srgb_to_linear(dst);
++        for (uint32_t i = 0u; i < 256u; i++) {
++            float raw = (float)i / 255.0f;
++            float a = raw + (1.0f - raw) * lin_dst * raw;
++            float v = a;
++            if (fabsf(src - dst) >= 1.0f / 256.0f) {
++                v = (linear_to_srgb(lin_src * a + (1.0f - a) * lin_dst) - dst) / (src - dst);
++            }
++            t->gamma[b][i] = (uint8_t)fminf(fmaxf(floorf(255.0f * v + 0.5f), 0.0f), 255.0f);
++        }
++    }
++}
++
++static uint32_t luminance_bucket(const uint8_t rgba[4]) {
++    return (((uint32_t)rgba[0] * 54u + (uint32_t)rgba[1] * 183u + (uint32_t)rgba[2] * 19u) >> 8) >> 5;
++}
++
++static const FaceCacheEntry *find_face(const UiText *t, uint16_t id) {
++    for (uint32_t i = 0u; i < t->face_cache_n; i++) {
++        if (t->face_cache[i].id == id) return &t->face_cache[i];
++    }
++    return NULL;
++}
++
+ static void clear_face_cache(UiText *t) {
+     for (uint32_t i = 0u; i < t->face_cache_n; i++) {
+         DW_RELEASE(t->face_cache[i].face);
+@@ -394,7 +479,9 @@
+     face->lpVtbl->GetMetrics(face, &fm);
+     uint16_t id = t->next_face_id++;
+     if (id == 0u) id = t->next_face_id++;
+-    t->face_cache[t->face_cache_n++] = (FaceCacheEntry){ .face = face, .metrics = fm, .id = id };
++    FaceCacheEntry *entry = &t->face_cache[t->face_cache_n++];
++    *entry = (FaceCacheEntry){ .face = face, .metrics = fm, .id = id };
++    read_hint_facts(face, entry);
+     if (out_metrics) *out_metrics = fm;
+     return id;
+ }
+@@ -608,7 +695,8 @@
+     UiText *t = calloc(1, sizeof(UiText));
+     if (!t) return NULL;
+     t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1u);
+-    t->scratch = calloc((size_t)GLYPH_MAX_PX * GLYPH_MAX_PX, 1u);
++    t->scratch = calloc((size_t)GLYPH_MAX_PX * GLYPH_MAX_PX * 3u, 1u);
++    build_gamma_tables(t);
+     t->sc_entries = calloc(SHAPE_CACHE_SLOTS, sizeof(ShapeCacheEntry));
+     t->sc_glyphs = malloc((size_t)SHAPE_CACHE_GLYPH_CAP * sizeof(ShapedGlyph));
+     t->sc_text = malloc(SHAPE_CACHE_TEXT_CAP);
+@@ -792,10 +880,10 @@
+ // -----------------------------------------------------------------------------
+ // DirectWrite R8 glyph rasterization (4 horizontal subbins, one mask per ink luminance)
+ // -----------------------------------------------------------------------------
+-static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, uint32_t subbin) {
++static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, uint32_t subbin, uint32_t lum) {
+     if (!t || !face || face_id == 0u) return NULL;
+-    // Key layout (64 bits): face_id (14) | em_q4 (16) | gid (16) | subbin (2) = 48 bits unique.
+-    uint64_t key = ((uint64_t)face_id << 34) | ((uint64_t)(em_q4 & 0xFFFFu) << 18) |
++    // Key layout (64 bits): lum (3) | face_id (14) | em_q4 (16) | gid (16) | subbin (2) = 51 bits unique.
++    uint64_t key = ((uint64_t)(lum & 7u) << 48) | ((uint64_t)face_id << 34) | ((uint64_t)(em_q4 & 0xFFFFu) << 18) |
+                    ((uint64_t)gid << 2) | (uint64_t)(subbin & 3u);
+     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
+     uint32_t ix = GLYPH_CAP;
+@@ -811,6 +899,7 @@
+     GlyphEntry *e = &t->glyphs[ix];
+ 
+     float em_px = (float)em_q4 * 0.25f;
++    DWRITE_RENDERING_MODE1 mode = rendering_mode_for(find_face(t, face_id), &em_px);
+     UINT16 indices[1] = { gid };
+     FLOAT advances[1] = { 0.0f };
+     DWRITE_GLYPH_OFFSET offsets[1] = { { 0.0f, 0.0f } };
+@@ -830,10 +919,10 @@
+         t->factory,
+         &gr,
+         NULL,
+-        DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
++        mode,
+         DWRITE_MEASURING_MODE_NATURAL,
+         DWRITE_GRID_FIT_MODE_ENABLED,
+-        DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
++        DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+         (FLOAT)(subbin & 3u) * 0.25f,
+         0.0f,
+         &analysis
+@@ -844,7 +933,7 @@
+     }
+ 
+     RECT bounds = { 0, 0, 0, 0 };
+-    hr = analysis->lpVtbl->GetAlphaTextureBounds(analysis, DWRITE_TEXTURE_ALIASED_1x1, &bounds);
++    hr = analysis->lpVtbl->GetAlphaTextureBounds(analysis, DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds);
+     int32_t bw = bounds.right - bounds.left;
+     int32_t bh = bounds.bottom - bounds.top;
+     if (FAILED(hr) || bw <= 0 || bh <= 0 || (uint32_t)bw > GLYPH_MAX_PX || (uint32_t)bh > GLYPH_MAX_PX) {
+@@ -854,7 +943,7 @@
+     }
+     uint32_t gw = (uint32_t)bw;
+     uint32_t gh = (uint32_t)bh;
+-    hr = analysis->lpVtbl->CreateAlphaTexture(analysis, DWRITE_TEXTURE_ALIASED_1x1, &bounds, t->scratch, gw * gh);
++    hr = analysis->lpVtbl->CreateAlphaTexture(analysis, DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, t->scratch, gw * gh * 3u);
+     DW_RELEASE(analysis);
+     if (FAILED(hr)) {
+         *e = (GlyphEntry){ .key = key, .used = true };
+@@ -872,7 +961,11 @@
+     }
+     uint32_t ax = t->shelf_x, ay = t->shelf_y;
+     for (uint32_t r = 0u; r < gh; r++) {
+-        memcpy(t->atlas + (size_t)(ay + r) * UI_ATLAS_DIM + ax, t->scratch + (size_t)r * gw, gw);
++        const uint8_t *src = t->scratch + (size_t)r * gw * 3u;
++        uint8_t *dst = t->atlas + (size_t)(ay + r) * UI_ATLAS_DIM + ax;
++        for (uint32_t c = 0u; c < gw; c++) {
++            dst[c] = t->gamma[lum & 7u][((uint32_t)src[c * 3u] + src[c * 3u + 1u] + src[c * 3u + 2u]) / 3u];
++        }
+     }
+     t->shelf_x += gw + 1u;
+     if (gh > t->shelf_h) t->shelf_h = gh;
+@@ -1153,9 +1246,11 @@
+ 
+ static void emit_glyph(UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+-    float fl = floorf(gx);
+-    uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+-    const GlyphEntry *e = raster_glyph(t, face, face_id, em_q4, gid, subbin);
++    // The nearest quarter pixel, as Skia rounds pens; flooring would lean every glyph left.
++    float quarter = floorf((gx + 0.125f) * 4.0f);
++    float fl = floorf(quarter * 0.25f);
++    uint32_t subbin = (uint32_t)(quarter - fl * 4.0f) & 3u;
++    const GlyphEntry *e = raster_glyph(t, face, face_id, em_q4, gid, subbin, em->lum);
+     if (!e || e->w == 0u || e->h == 0u) return;
+     float inv = 1.0f / (float)UI_ATLAS_DIM;
+     GlyphInst *g = &em->out[em->n++];
+@@ -1394,6 +1489,7 @@
+         uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
+         em.clip_ix = clip_ix | (pol << 30);
+         float a = (float)tr->rgba[3] / 255.0f;
++        em.lum = luminance_bucket(tr->rgba);
+         em.color = ui_f16x4(
+             ui_win_srgb_to_lin(tr->rgba[0]) * a,
+             ui_win_srgb_to_lin(tr->rgba[1]) * a,

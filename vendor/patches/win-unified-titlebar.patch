@@ -1,0 +1,305 @@
+diff -ruN a/vendor/ui/package.blood b/vendor/ui/package.blood
+--- a/vendor/ui/package.blood	2026-12-23 11:58:44.824191379 -0500
++++ b/vendor/ui/package.blood	2026-12-23 13:33:51.810660669 -0500
+@@ -49,7 +49,7 @@
+             c_sources: ["win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
+             include_dirs: ["win", "mac"]
+             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+-            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
++            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32", "shell32"]
+         }
+     } }
+ }
+diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+--- a/vendor/ui/win/shell_win.c	2026-12-23 13:33:51.796304279 -0500
++++ b/vendor/ui/win/shell_win.c	2026-12-23 13:33:51.810589151 -0500
+@@ -27,6 +27,7 @@
+ #include <objbase.h>
+ #include <dwmapi.h>
+ #include <imm.h>
++#include <shellapi.h>
+ #include <math.h>
+ #include <stdbool.h>
+ #include <stddef.h>
+@@ -263,6 +264,10 @@
+     uint32_t id;
+ } WinHotkeySlot;
+ 
++#define TITLEBAR_CLIENT_CAP 4u
++// The system's caption button width; the app draws three of these at the right edge.
++#define CAPTION_BUTTON_W_PT 46.0f
++
+ typedef struct WinShell {
+     SRWLOCK           mu;
+     // Serializes a11y readers/update/announce against adopt; lock order is always a11y_mu -> mu.
+@@ -294,6 +299,13 @@
+     bool              has_origin;
+     bool              theme_light;
+ 
++    // UI_WINDOW_UNIFIED_TOOLBAR: the client area covers the caption and the app draws the titlebar.
++    bool              unified_titlebar;
++    LRESULT           caption_pressed; // HTMINBUTTON, HTMAXBUTTON or HTCLOSE while held, else HTNOWHERE (0)
++    float             titlebar_h_pt;   // 0 until blood_ui_win_set_titlebar
++    float             titlebar_client[TITLEBAR_CLIENT_CAP][2]; // x spans with the app's own controls
++    uint32_t          titlebar_client_n;
++
+     uint32_t          w_pt;
+     uint32_t          h_pt;
+     float             min_w_pt;
+@@ -987,6 +999,66 @@
+     return 1uLL;
+ }
+ 
++static BOOL adjust_frame_rect(const WinShell *s, RECT *rc, DWORD style, BOOL menu, DWORD ex_style, UINT dpi) {
++    LONG top = rc->top;
++    BOOL ok = AdjustWindowRectExForDpi(rc, style, menu, ex_style, dpi);
++    if (s->unified_titlebar && (style & WS_CAPTION) == WS_CAPTION) rc->top = top;
++    return ok;
++}
++
++static UINT window_dpi(HWND hwnd) {
++    UINT dpi = GetDpiForWindow(hwnd);
++    return dpi < 48u ? 96u : dpi;
++}
++
++// A maximized window hangs its resize border over the screen edge, and has to leave a pixel at an
++// edge with an auto-hiding taskbar so the pointer can still bring it up.
++static void fit_maximized_client(HWND hwnd, const RECT *outer, RECT *client) {
++    UINT dpi = window_dpi(hwnd);
++    client->top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
++    MONITORINFO mi = { .cbSize = sizeof(mi) };
++    if (!GetMonitorInfoW(MonitorFromRect(outer, MONITOR_DEFAULTTONEAREST), &mi)) return;
++    static const UINT edges[] = { ABE_TOP, ABE_LEFT, ABE_BOTTOM, ABE_RIGHT };
++    for (size_t i = 0u; i < sizeof(edges) / sizeof(edges[0]); i++) {
++        APPBARDATA bar = { .cbSize = sizeof(bar), .uEdge = edges[i], .rc = mi.rcMonitor };
++        if (!IsWindow((HWND)SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar))) continue;
++        switch (edges[i]) {
++            case ABE_TOP:    client->top += 1; break;
++            case ABE_LEFT:   client->left += 1; break;
++            case ABE_BOTTOM: client->bottom -= 1; break;
++            default:         client->right -= 1; break;
++        }
++    }
++}
++
++// What the titlebar has at a screen point inside the client area.
++static LRESULT titlebar_hit(const WinShell *s, HWND hwnd, POINT pt) {
++    RECT cr;
++    if (!ScreenToClient(hwnd, &pt) || !GetClientRect(hwnd, &cr) || !PtInRect(&cr, pt)) return HTNOWHERE;
++    float es = effective_scale(s);
++    float x = (float)pt.x / es, y = (float)pt.y / es, w = (float)cr.right / es;
++    int edge = GetSystemMetricsForDpi(SM_CYSIZEFRAME, window_dpi(hwnd));
++    if (!IsZoomed(hwnd) && pt.y < edge) {
++        return pt.x < edge ? HTTOPLEFT : pt.x >= cr.right - edge ? HTTOPRIGHT : HTTOP;
++    }
++    if (y >= s->titlebar_h_pt) return HTCLIENT;
++    if (x >= w - CAPTION_BUTTON_W_PT) return HTCLOSE;
++    if (x >= w - 2.0f * CAPTION_BUTTON_W_PT) return HTMAXBUTTON;
++    if (x >= w - 3.0f * CAPTION_BUTTON_W_PT) return HTMINBUTTON;
++    for (uint32_t i = 0u; i < s->titlebar_client_n; i++) {
++        if (x >= s->titlebar_client[i][0] && x < s->titlebar_client[i][1]) return HTCLIENT;
++    }
++    return HTCAPTION;
++}
++
++static bool is_caption_button(LRESULT hit) {
++    return hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE;
++}
++
++static bool has_own_titlebar(const WinShell *s, HWND hwnd) {
++    return s->unified_titlebar && ((DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
++}
++
+ // Follows the window's DPI even when no WM_DPICHANGED reached this shell, as when the window moved
+ // to another display while it was opening.
+ static void sync_window_dpi(WinShell *s, HWND hwnd) {
+@@ -1016,7 +1088,7 @@
+     DWORD ex_style = (DWORD)GetWindowLongPtrW(s->hwnd, GWL_EXSTYLE);
+     UINT dpi = GetDpiForWindow(s->hwnd);
+     if (dpi < 48u) dpi = 96u;
+-    (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, dpi);
++    (void)adjust_frame_rect(s, &rc, style, FALSE, ex_style, dpi);
+     s->resizing_programmatic_depth++;
+     SetWindowPos(s->hwnd, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+     if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
+@@ -1087,6 +1159,87 @@
+ 
+         case WM_NCHITTEST:
+             if (s->ignores_mouse) return HTTRANSPARENT;
++            if (has_own_titlebar(s, hwnd)) {
++                LRESULT edge = DefWindowProcW(hwnd, msg, wp, lp);
++                return edge == HTCLIENT ? titlebar_hit(s, hwnd, (POINT){ win_lparam_x(lp), win_lparam_y(lp) }) : edge;
++            }
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        case WM_NCCALCSIZE: {
++            if (!has_own_titlebar(s, hwnd)) return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++            RECT *rc = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
++            RECT outer = *rc;
++            (void)def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++            rc->top = outer.top;
++            if (IsZoomed(hwnd)) fit_maximized_client(hwnd, &outer, rc);
++            return 0;
++        }
++
++        // The default procedure would repaint the title bar this window doesn't have.
++        case WM_NCACTIVATE:
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, has_own_titlebar(s, hwnd) ? -1 : lp);
++
++        case WM_ERASEBKGND:
++            if (has_own_titlebar(s, hwnd)) return 1;
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        // Windows would scale the outer size with a title bar in it.
++        case WM_GETDPISCALEDSIZE: {
++            RECT cr;
++            if (!has_own_titlebar(s, hwnd) || IsZoomed(hwnd) || !GetClientRect(hwnd, &cr)) {
++                return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++            }
++            double ratio = (double)wp / (double)window_dpi(hwnd);
++            RECT rc = { 0, 0, (LONG)llround((double)cr.right * ratio), (LONG)llround((double)cr.bottom * ratio) };
++            (void)adjust_frame_rect(s, &rc, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
++                (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE), (UINT)wp);
++            *(SIZE *)lp = (SIZE){ rc.right - rc.left, rc.bottom - rc.top };
++            return TRUE;
++        }
++
++        // The app draws the titlebar, so it needs the pointer there for hover.
++        case WM_NCMOUSEMOVE: {
++            if (!has_own_titlebar(s, hwnd)) return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++            POINT pt = { win_lparam_x(lp), win_lparam_y(lp) };
++            TRACKMOUSEEVENT tme = { .cbSize = sizeof(tme), .dwFlags = TME_LEAVE | TME_NONCLIENT, .hwndTrack = hwnd };
++            (void)TrackMouseEvent(&tme);
++            if (ScreenToClient(hwnd, &pt)) {
++                double es = (double)effective_scale(s);
++                (void)push_event_shell(s, (HostEvent){
++                    .kind = EV_MOVE,
++                    .mods = win_current_mods(),
++                    .a = clamp_fp16((double)pt.x / es),
++                    .b = clamp_fp16((double)pt.y / es),
++                    .t_ns = mono_ns(),
++                });
++            }
++            if (is_caption_button((LRESULT)wp)) return 0;
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++        }
++
++        case WM_NCMOUSELEAVE: {
++            POINT pt = { 0, 0 };
++            if (s->unified_titlebar && !(GetCursorPos(&pt) && titlebar_hit(s, hwnd, pt) == HTCLIENT)) {
++                (void)push_event_shell(s, (HostEvent){ .kind = EV_MOVE, .a = -16, .b = -16, .t_ns = mono_ns() });
++            }
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++        }
++
++        case WM_NCLBUTTONDOWN:
++        case WM_NCLBUTTONDBLCLK:
++            // Captured until the release, as a native caption button is: dragging off cancels.
++            if (has_own_titlebar(s, hwnd) && is_caption_button((LRESULT)wp)) {
++                POINT pt = { win_lparam_x(lp), win_lparam_y(lp) };
++                (void)ScreenToClient(hwnd, &pt);
++                s->caption_pressed = (LRESULT)wp;
++                SetCapture(hwnd);
++                push_button(s, EV_DOWN, 0u, MAKELPARAM(pt.x, pt.y));
++                return 0;
++            }
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
++        case WM_CAPTURECHANGED:
++            s->caption_pressed = HTNOWHERE;
+             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+ 
+         case WM_SYSCOMMAND:
+@@ -1101,6 +1254,8 @@
+             return MAKELRESULT(0, MNC_CLOSE);
+ 
+         case WM_GETOBJECT: {
++            // The app's own caption buttons are in its tree; hide the title bar Windows would report.
++            if ((LONG)lp == OBJID_TITLEBAR && has_own_titlebar(s, hwnd)) return E_NOINTERFACE;
+             if ((long)lp == -25L) {
+                 LRESULT lr = 0;
+                 bool handled = false;
+@@ -1135,7 +1290,7 @@
+                 DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                 UINT dpi = GetDpiForWindow(hwnd);
+                 if (dpi < 48u) dpi = 96u;
+-                (void)AdjustWindowRectExForDpi(&rc, style, FALSE, ex_style, dpi);
++                (void)adjust_frame_rect(s, &rc, style, FALSE, ex_style, dpi);
+                 if (s->min_w_pt > 0.0f) mmi->ptMinTrackSize.x = rc.right - rc.left;
+                 if (s->min_h_pt > 0.0f) mmi->ptMinTrackSize.y = rc.bottom - rc.top;
+                 return 0;
+@@ -1287,6 +1442,20 @@
+         case WM_LBUTTONUP:
+         case WM_RBUTTONUP:
+         case WM_MBUTTONUP:
++            if (msg == WM_LBUTTONUP && is_caption_button(s->caption_pressed)) {
++                LRESULT button = s->caption_pressed;
++                POINT pt = { win_lparam_x(lp), win_lparam_y(lp) };
++                (void)ClientToScreen(hwnd, &pt);
++                bool over = titlebar_hit(s, hwnd, pt) == button;
++                WPARAM cmd = button == HTCLOSE ? SC_CLOSE
++                    : button == HTMINBUTTON ? SC_MINIMIZE
++                    : IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE;
++                push_button(s, EV_UP, 0u, lp);
++                s->caption_pressed = HTNOWHERE;
++                ReleaseCapture();
++                if (over) (void)PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
++                return 0;
++            }
+             // Another held button keeps the capture, so its own release still reaches this window.
+             if ((wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
+                 if (GetCapture() == hwnd) ReleaseCapture();
+@@ -1697,7 +1866,7 @@
+         DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
+ 
+         RECT wr = { 0, 0, (LONG)s->w_pt, (LONG)s->h_pt };
+-        (void)AdjustWindowRectExForDpi(&wr, style, FALSE, ex_style, 96u);
++        (void)adjust_frame_rect(s, &wr, style, FALSE, ex_style, 96u);
+         tl_win_creating_hwnd = NULL;
+         HWND hwnd = CreateWindowExW(
+             ex_style,
+@@ -1728,7 +1897,7 @@
+                 (LONG)llround((double)s->w_pt * (double)s->scale),
+                 (LONG)llround((double)s->h_pt * (double)s->scale),
+             };
+-            (void)AdjustWindowRectExForDpi(&dr, style, FALSE, ex_style, dpi);
++            (void)adjust_frame_rect(s, &dr, style, FALSE, ex_style, dpi);
+             s->resizing_programmatic_depth++;
+             SetWindowPos(hwnd, NULL, 0, 0, dr.right - dr.left, dr.bottom - dr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+             if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
+@@ -2077,6 +2246,7 @@
+         s->custom_headless = true;
+     }
+     s->theme_light = (kind & UI_WINDOW_LIGHT) != 0uLL;
++    s->unified_titlebar = base_kind == UI_WINDOW_STANDARD && (kind & UI_WINDOW_UNIFIED_TOOLBAR) != 0uLL;
+ 
+     s->w_pt = (w == 0uLL) ? 800u : (w > 16384uLL ? 16384u : (uint32_t)w);
+     s->h_pt = (h == 0uLL) ? 600u : (h > 16384uLL ? 16384u : (uint32_t)h);
+@@ -3305,6 +3475,27 @@
+     return fill_win_display_metrics(mon, s->hwnd, out) ? 1uLL : 0uLL;
+ }
+ 
++// Windows only: the app's titlebar in a UI_WINDOW_UNIFIED_TOOLBAR window, `height_pt` tall. The three
++// caption buttons are its last 3 x 46 points; `spans` holds `count` [x0, x1) pairs with other
++// controls, and the rest drags the window. Returns 1 when the window has such a titlebar.
++uint64_t blood_ui_win_set_titlebar(uint64_t host, float height_pt, const float *spans, uint32_t count) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->unified_titlebar || s->headless) return 0uLL;
++    if (count > TITLEBAR_CLIENT_CAP) count = TITLEBAR_CLIENT_CAP;
++    s->titlebar_h_pt = isfinite(height_pt) && height_pt > 0.0f ? height_pt : 0.0f;
++    for (uint32_t i = 0u; i < count; i++) {
++        s->titlebar_client[i][0] = spans[i * 2u];
++        s->titlebar_client[i][1] = spans[i * 2u + 1u];
++    }
++    s->titlebar_client_n = count;
++    return 1uLL;
++}
++
++uint64_t blood_ui_win_is_maximized(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->headless && s->hwnd && IsZoomed(s->hwnd) ? 1uLL : 0uLL;
++}
++
+ // 21. blood_ui_set_ui_scale
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);

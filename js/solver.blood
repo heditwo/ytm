@@ -1,0 +1,91 @@
+/// Answers YouTube's `n` and `sig` challenges with the functions of a prepared player.
+///
+/// Preparing a player takes seconds, loading one 0.3 s and an answer 2 ms, so prepared code is kept
+/// on disk and the engine stays up with the player loaded.
+namespace ytm.js
+
+priv const PREPARE_MS: u32 = 120_000u32
+priv const LOAD_MS: u32 = 20_000u32
+priv const ANSWER_MS: u32 = 10_000u32
+
+pub service Solver {
+    /// Cuts a player script down to its challenge functions, which `solve` and `warm` load.
+    fn prepare(player_js: str) -> str fails { JsError }
+    /// Answers `(n, sig)` with the functions of the prepared player at `code_path`.
+    fn solve(player_id: str, code_path: str, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) fails { JsError }
+    /// Loads the player, so the first track does not wait for it.
+    fn warm(player_id: str, code_path: str) -> bool
+}
+
+priv struct SolverState {
+    engine: u64
+    player_id: str
+}
+
+priv fn solver_stop(mut st: SolverState) needs { JsC } {
+    if st.engine != 0u64 { close_engine(st.engine) }
+    st.engine = 0u64
+    st.player_id = ""
+}
+
+priv fn solver_load(mut st: SolverState, player_id: str, code_path: str) needs { std.sys.Fs, JsC } fails { JsError } {
+    if st.engine != 0u64 && st.player_id == player_id { return }
+    solver_stop(mut st)
+    let code = std.sys.Fs.read_text(code_path) catch { _ => fail JsError { message: "read player code" } }
+    st.engine = open_player(code, LOAD_MS) catch {
+        JsError { message } => fail JsError { message: "load player: $message" },
+    }
+    st.player_id = player_id.clone()
+}
+
+priv fn solver_answer(mut st: SolverState, kind: Challenge, key: str, challenge: str) -> str needs { JsC } fails { JsError } {
+    let text = solve_one(st.engine, kind, challenge, ANSWER_MS) catch {
+        JsError { message } => {
+            solver_stop(mut st)
+            fail JsError { message: "$key challenge unsolved: $message" }
+        },
+    }
+    if text.is_empty() { fail JsError { message: "$key challenge unsolved" } }
+    text
+}
+
+priv fn solver_solve(mut st: SolverState, player_id: str, code_path: str, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) needs { std.sys.Fs, JsC } fails { JsError } {
+    solver_load(mut st, player_id, code_path)?
+    let n_answer: Option<str> = if n is .Some(c) { .Some(solver_answer(mut st, .N, "n", c)?) } else { .None }
+    let sig_answer: Option<str> = if sig is .Some(c) { .Some(solver_answer(mut st, .Sig, "sig", c)?) } else { .None }
+    (n_answer, sig_answer)
+}
+
+/// Leaves the engine open: a layer's cleanup cannot call C, and the solver lives as long as the process.
+priv fn solver_shutdown(move m: std.sync.Mutex<SolverState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+pub layer Solver.Live: Solver needs { std.sys.Fs, JsC } {
+    let state: std.sync.Mutex<SolverState> = std.sync.Mutex.new(SolverState { engine: 0u64, player_id: "" })
+    defer solver_shutdown(move state)
+
+    fn prepare(player_js: str) -> str fails { JsError } {
+        prepare_player(player_js, PREPARE_MS) catch {
+            JsError { message } => fail JsError { message: "prepare player: $message" },
+        }
+    }
+    fn solve(player_id: str, code_path: str, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) fails { JsError } {
+        let out: std.Result<(Option<str>, Option<str>), JsError> = state.with { mut st => try solver_solve(mut st, player_id, code_path, n, sig) }
+        out?
+    }
+    fn warm(player_id: str, code_path: str) -> bool {
+        state.with { mut st => try { solver_load(mut st, player_id, code_path)?; true } catch { _ => false } }
+    }
+}
+
+/// For tests and commands that never meet a challenge.
+pub layer Solver.None: Solver {
+    fn prepare(_player_js: str) -> str fails { JsError } {
+        fail JsError { message: "no solver" }
+    }
+    fn solve(_player_id: str, _code_path: str, _n: Option<str>, _sig: Option<str>) -> (Option<str>, Option<str>) fails { JsError } {
+        fail JsError { message: "no solver" }
+    }
+    fn warm(_player_id: str, _code_path: str) -> bool { false }
+}

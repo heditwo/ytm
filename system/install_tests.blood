@@ -1,0 +1,114 @@
+/// Install/uninstall tests run only under a temporary HOME/XDG root.
+namespace ytm.system
+
+priv fn test_root(tag: str) -> str needs { std.sys.Process } {
+    "/tmp/opencode/ytm-install-${tag}-${std.sys.Process.pid()}"
+}
+
+priv fn clean_root(root: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+test "install paths follow home and XDG data and cache overrides" {
+    let home = "/home/tester"
+    let p = paths_for(home, Option.None, Option.None)
+    assert p.bin == "/home/tester/.local/bin/ytm"
+    assert p.desktop == "/home/tester/.local/share/applications/io.github.heditwo.ytm.desktop"
+    assert p.icon_svg == "/home/tester/.local/share/icons/hicolor/scalable/apps/io.github.heditwo.ytm.svg"
+    assert p.data_dir == "/home/tester/.local/share/ytm"
+    assert p.cache_dir == "/home/tester/.cache/ytm"
+    let x = paths_for(home, Option.Some("/xdg-data"), Option.Some("/xdg-cache"))
+    assert x.desktop == "/xdg-data/applications/io.github.heditwo.ytm.desktop"
+    assert x.icon_svg == "/xdg-data/icons/hicolor/scalable/apps/io.github.heditwo.ytm.svg"
+    assert x.data_dir == "/xdg-data/ytm"
+    assert x.cache_dir == "/xdg-cache/ytm"
+}
+
+test "paths_from_env reads HOME and optional XDG variables" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/envtest")
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        std.sys.Env.Test.unset("XDG_CACHE_HOME")
+        let p = paths_from_env()?
+        assert p.bin == "/home/envtest/.local/bin/ytm"
+        assert p.data_dir == "/home/envtest/.local/share/ytm"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/tmp/xdg-data")
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/tmp/xdg-cache")
+        let q = paths_from_env()?
+        assert q.desktop == "/tmp/xdg-data/applications/io.github.heditwo.ytm.desktop"
+        assert q.cache_dir == "/tmp/xdg-cache/ytm"
+        std.sys.Env.Test.unset("HOME")
+        let missing = try { let _ = paths_from_env()?; false } catch { InstallError { .. } => true }
+        assert missing
+    }
+}
+
+test "install copies binary with desktop entry and icon; uninstall keeps data without purge" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = test_root("roundtrip")
+        clean_root(root)
+        defer clean_root(root)
+        let xdg = "${root}/xdg"
+        let paths = paths_for(root, Option.Some(xdg.clone()), Option.Some("${root}/cache"))
+        let src = "${root}/source/ytm-binary"
+        std.sys.Fs.make_dir_all("${root}/source")?
+        std.sys.Fs.write(src, std.bytes.of_str("fake ytm executable"))?
+
+        install_at(paths, src)?
+        assert std.sys.Fs.read_text(paths.bin)? == "fake ytm executable"
+        assert std.sys.Fs.stat(paths.bin)?.mode & 0o777 == 0o755
+        assert std.sys.Fs.read_text(paths.desktop)? == DESKTOP_ENTRY
+        assert DESKTOP_ENTRY.contains("Exec=ytm") && DESKTOP_ENTRY.contains("Icon=io.github.heditwo.ytm")
+        assert std.sys.Fs.read_text(paths.icon_svg)? == ICON_SVG
+        assert ICON_SVG.contains("<svg")
+        assert std.sys.Fs.stat(paths.desktop)?.mode & 0o777 == 0o644
+
+        std.sys.Fs.make_dir_all("${paths.data_dir}/sign-in-browser")?
+        std.sys.Fs.write("${paths.data_dir}/library.db", std.bytes.of_str("data"))?
+        std.sys.Fs.make_dir_all(paths.cache_dir)?
+        std.sys.Fs.write("${paths.cache_dir}/thumb.jpg", std.bytes.of_str("cache"))?
+
+        uninstall_at(paths, false)?
+        assert !(std.sys.Fs.exists(paths.bin)?)
+        assert !(std.sys.Fs.exists(paths.desktop)?)
+        assert !(std.sys.Fs.exists(paths.icon_svg)?)
+        assert std.sys.Fs.exists("${paths.data_dir}/library.db")?
+        assert std.sys.Fs.exists("${paths.cache_dir}/thumb.jpg")?
+
+        uninstall_at(paths, false)?
+    }
+}
+
+test "uninstall purge removes ytm data and cache; reinstall skips copied binary" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = test_root("purge")
+        clean_root(root)
+        defer clean_root(root)
+        let paths = paths_for(root, Option.Some("${root}/data"), Option.Some("${root}/cache"))
+        let src = "${root}/source-binary"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write(src, std.bytes.of_str("v1"))?
+        install_at(paths, src)?
+        install_at(paths, paths.bin)?
+        assert std.sys.Fs.read_text(paths.bin)? == "v1"
+        std.sys.Fs.make_dir_all(paths.data_dir)?
+        std.sys.Fs.write("${paths.data_dir}/cookies.txt", std.bytes.of_str("secret"))?
+        std.sys.Fs.make_dir_all(paths.cache_dir)?
+        std.sys.Fs.write("${paths.cache_dir}/players", std.bytes.of_str("cache"))?
+
+        uninstall_at(paths, true)?
+        assert !(std.sys.Fs.exists(paths.bin)?)
+        assert !(std.sys.Fs.exists(paths.desktop)?)
+        assert !(std.sys.Fs.exists(paths.icon_svg)?)
+        assert !(std.sys.Fs.exists(paths.data_dir)?)
+        assert !(std.sys.Fs.exists(paths.cache_dir)?)
+    }
+}
+
+test "install mode refuses read-only and system folders" {
+    assert install_mode_for("/home/tester/.local/bin/ytm", true) is .InPlace
+    assert install_mode_for("/home/tester/.local/bin/ytm", false) is .NotifyOnly
+    assert install_mode_for("/usr/bin/ytm", true) is .NotifyOnly
+    assert install_mode_for("/usr/local/bin/ytm", true) is .NotifyOnly
+    assert install_mode_for("/home/tester/Downloads/ytm-linux-x86_64/ytm", true) is .InPlace
+}

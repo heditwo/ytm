@@ -1,0 +1,170 @@
+namespace ytm.auth
+
+test "data dirs use xdg and home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        assert data_dir() == "/home/u/.local/share/ytm"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
+        assert data_dir() == "/xdg/ytm"
+        assert cookies_path() == "/xdg/ytm/cookies.txt"
+        assert settings_path() == "/xdg/ytm/settings.json"
+        std.sys.Env.Test.unset("XDG_CACHE_HOME")
+        assert url_cache_path() == "/home/u/.cache/ytm/streams/urls.json"
+    }
+}
+
+test "settings written by a Rust version keep every value and unknown members survive a save" {
+    provide { std.sys.MemFs } {
+        // What Rust 0.1.2 writes, plus a member from some later version.
+        let rust = """
+{
+  "audio_cache_limit_bytes": 5368709120,
+  "audio_quality": "high",
+  "auto_update": false,
+  "crossfade_seconds": 5.5,
+  "discord_presence": false,
+  "future": {"a": [1, "x"]},
+  "muted": true,
+  "normalize_volume": false,
+  "repeat": "all",
+  "report_history": false,
+  "shuffle": true,
+  "volume": 37.0
+}
+"""
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/settings.json", std.bytes.of_str(rust))?
+        let s = load_settings("/d/settings.json")
+        assert s.volume == 37.0 && s.muted && s.shuffle && s.repeat == "all" && s.crossfade_seconds == 5.5
+        assert s.audio_quality == "high" && s.audio_cache_limit_bytes == 5u64 * GIB
+        assert !s.auto_update && !s.discord_presence && !s.normalize_volume && !s.report_history
+        s.volume = 12.0
+        save_settings("/d/settings.json", s)?
+        save_settings("/d/settings.json", s)?
+        let root = std.json.Value.parse(std.sys.Fs.read_text("/d/settings.json")?)?
+        assert root.len() == 13u64
+        let .Some(future) = std.json.Value.get_view(root, "future") else { assert false; return }
+        assert std.json.encode(future.to_owned()) == r#"{"a":[1,"x"]}"#
+        assert load_settings("/d/settings.json").volume == 12.0
+        // Rust reads the limit only as an integer.
+        assert std.sys.Fs.read_text("/d/settings.json")?.contains("\"audio_cache_limit_bytes\":5368709120")
+    }
+}
+test "writes private files atomically" {
+    provide { std.sys.MemFs } {
+        write_private("/data/settings.json", "one")?
+        assert std.sys.Fs.read_text("/data/settings.json")? == "one"
+        write_private("/data/settings.json", "two")?
+        assert std.sys.Fs.read_text("/data/settings.json")? == "two"
+        let entries = std.sys.Fs.list("/data")?
+        assert entries.len() == 1
+    }
+}
+
+test "settings round trip and defaults" {
+    provide { std.sys.MemFs } {
+        let d = default_settings()
+        assert d.volume == 100.0
+        assert d.audio_quality == "auto"
+        assert d.last_query == ""
+        assert d.normalize_volume
+
+        let s = Settings { volume: 37.5, audio_quality: "high", last_query: "daft punk", shuffle: true }
+        save_settings("/state/settings.json", s)?
+        let back = load_settings("/state/settings.json")
+        assert back.volume == 37.5
+        assert back.audio_quality == "high"
+        assert back.last_query == "daft punk"
+        assert back.shuffle
+        assert back.repeat == "off"
+
+        let missing = load_settings("/state/nope.json")
+        assert missing.volume == 100.0
+        std.sys.Fs.write("/state/bad.json", std.bytes.of_str("not json"))?
+        let bad = load_settings("/state/bad.json")
+        assert bad.audio_quality == "auto"
+        std.sys.Fs.write("/state/partial.json", std.bytes.of_str(r#"{"volume": 42.0, "audio_quality": "normal"}"#))?
+        let partial = load_settings("/state/partial.json")
+        assert partial.volume == 42.0
+        assert partial.audio_quality == "normal"
+        assert partial.last_query == ""
+        assert partial.normalize_volume
+    }
+}
+
+test "url cache saves loads prunes and clears" {
+    provide { std.sys.MemFs } {
+        let e1 = UrlEntry { url: "https://a", user_agent: .Some("ua"), gain_db: -1.5, expires_at: 2000 }
+        save_url("/cache/urls.json", "vid1", e1, 1000)?
+        let e2 = UrlEntry { url: "https://b", expires_at: 500 }
+        save_url("/cache/urls.json", "old", e2, 1000)?
+
+        let got = load_url("/cache/urls.json", "vid1", 1500)
+        assert got.is_some()
+        let hit = got ?? UrlEntry { url: "" }
+        assert hit.url == "https://a"
+        assert hit.user_agent is .Some("ua")
+        assert hit.gain_db == -1.5
+        assert load_url("/cache/urls.json", "vid1", 2000) is .None
+        assert load_url("/cache/urls.json", "old", 1000) is .None
+
+        save_url("/cache/urls.json", "vid1", UrlEntry { url: "https://a", expires_at: 2000 }, 2000)?
+        let cleared = std.sys.Fs.exists("/cache/urls.json")?
+        assert !cleared
+
+        save_url("/cache/urls.json", "vid1", UrlEntry { url: "https://a", expires_at: 5000 }, 2000)?
+        prune_urls("/cache/urls.json", 3000)?
+        let left = load_urls("/cache/urls.json")
+        assert left.len() == 1
+        save_urls("/cache/urls.json", Map.new())?
+        let cleared = std.sys.Fs.exists("/cache/urls.json")?
+        assert !cleared
+    }
+}
+
+test "private file mode is owner only on disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-auth")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("state/settings.json")?
+        save_settings(path, Settings { volume: 20.0 })?
+        let st = std.sys.Fs.stat(path)?
+        assert st.mode & 0o777 == 0o600
+        let dir = td.join("state")?
+        let names = std.sys.Fs.list(dir)?
+        assert names.len() == 1
+    }
+}
+
+test "settings cover every Rust field with defaults and clamping" {
+    let d = default_settings()
+    assert d.volume == 100.0 && !d.muted && d.report_history && !d.shuffle
+    assert d.repeat == "off" && d.crossfade_seconds == 0.0 && d.discord_presence
+    assert d.audio_quality == "auto" && d.normalize_volume
+    assert d.audio_cache_limit_bytes == DEFAULT_AUDIO_CACHE_LIMIT && d.auto_update
+    assert audio_cache_caps() == [GIB, 2u64 * GIB, 5u64 * GIB, 10u64 * GIB]
+    assert repeat_next("off") == "all" && repeat_next("all") == "one" && repeat_next("one") == "off"
+    assert clamp_volume(250.0) == 100.0 && clamp_volume(-3.0) == 0.0
+    assert clamp_crossfade(20.0) == 12.0 && clamp_crossfade(-4.0) == 0.0
+    assert clamp_audio_cache_limit(1u64) == MIN_AUDIO_CACHE_LIMIT
+    assert clamp_audio_cache_limit(999999999999u64) == MAX_AUDIO_CACHE_LIMIT
+}
+
+test "settings parse falls back per field and round-trips all fields" {
+    let old = parse_settings_json(r#"{"volume":42.0,"crossfade_seconds":3.0}"#)
+    assert old.volume == 42.0 && old.crossfade_seconds == 3.0
+    assert old.audio_quality == "auto" && old.normalize_volume && old.discord_presence
+    assert old.audio_cache_limit_bytes == DEFAULT_AUDIO_CACHE_LIMIT && old.auto_update
+    let clamped = parse_settings_json(r#"{"audio_quality":"bogus","audio_cache_limit_bytes":1,"crossfade_seconds":20.0,"repeat":"bogus","volume":250.0}"#)
+    assert clamped.audio_quality == "auto" && clamped.audio_cache_limit_bytes == MIN_AUDIO_CACHE_LIMIT
+    assert clamped.crossfade_seconds == 12.0 && clamped.repeat == "off" && clamped.volume == 100.0
+    let full = parse_settings_json(r#"{"volume":37.5,"muted":true,"report_history":false,"shuffle":true,"repeat":"one","crossfade_seconds":5.5,"discord_presence":false,"audio_quality":"data_saver","normalize_volume":false,"audio_cache_limit_bytes":5368709120,"auto_update":false}"#)
+    assert full.volume == 37.5 && full.muted && !full.report_history && full.shuffle
+    assert full.repeat == "one" && full.crossfade_seconds == 5.5 && !full.discord_presence
+    assert full.audio_quality == "data_saver" && !full.normalize_volume
+    assert full.audio_cache_limit_bytes == 5u64 * GIB && !full.auto_update
+    let enc = std.json.encode(normalize_settings(full))
+    let back = parse_settings_json(enc)
+    assert back.volume == full.volume && back.discord_presence == full.discord_presence && back.audio_quality == full.audio_quality && back.audio_cache_limit_bytes == full.audio_cache_limit_bytes && back.repeat == full.repeat
+}

@@ -1,0 +1,42 @@
+diff -ruN a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+--- a/vendor/ui/linux/shell_linux.c	2026-12-23 11:58:44.803444572 -0500
++++ b/vendor/ui/linux/shell_linux.c	2026-12-23 13:33:51.746395994 -0500
+@@ -692,7 +692,15 @@
+     } else {
+         const char *wl = getenv("WAYLAND_DISPLAY");
+         const char *x = getenv("DISPLAY");
+-        ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
++        bool has_wl = wl && wl[0], has_x = x && x[0];
++        // GNOME draws no frame for Wayland windows, which leaves nothing to move or close them
++        // with. It does frame X11 windows, so those come first there.
++        s->wl_needs_frame = has_x && !s->is_panel && !s->is_overlay;
++        ok = (has_wl && open_wayland(s)) || (has_x && open_x11(s));
++        if (!ok && has_wl && s->wl_needs_frame) {
++            s->wl_needs_frame = false;
++            ok = open_wayland(s);
++        }
+         if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
+     }
+     if (!ok) {
+diff -ruN a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
+--- a/vendor/ui/linux/shell_linux.h	2026-12-23 11:58:44.803589950 -0500
++++ b/vendor/ui/linux/shell_linux.h	2026-12-23 13:33:51.746430303 -0500
+@@ -125,6 +125,7 @@
+     int32_t               wl_buffer_scale;
+     struct xdg_wm_base   *xdg_base;
+     struct zxdg_decoration_manager_v1 *deco_mgr;
++    bool                               wl_needs_frame; // refuse a compositor that draws no window frames
+     struct zxdg_toplevel_decoration_v1 *deco;
+     struct wl_seat       *wl_seat;
+     uint32_t              wl_seat_ver;
+diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+--- a/vendor/ui/linux/wayland_linux.c	2026-12-23 11:58:44.804355481 -0500
++++ b/vendor/ui/linux/wayland_linux.c	2026-12-23 13:33:51.746452630 -0500
+@@ -889,6 +889,7 @@
+     wl_registry_add_listener(s->wl_reg, &reg_l, s);
+     if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
+     if (!s->wl_comp || !s->xdg_base) goto fail;
++    if (s->wl_needs_frame && !s->deco_mgr) goto fail;
+     int32_t sc = 1;
+     if (s->wl_comp_ver >= 3u) {
+         for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];

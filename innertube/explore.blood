@@ -1,0 +1,233 @@
+namespace ytm.innertube
+
+priv const CHARTS_PARAMS: str = "sgYPRkVtdXNpY19leHBsb3Jl"
+
+priv fn browse_body_params(browse_id: str, params: str) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"browseId\":")
+    body.push(std.json.encode(browse_id))
+    body.push(",\"params\":")
+    body.push(std.json.encode(params))
+    body.push("}")
+    body
+}
+
+priv fn browse_body_only_id(browse_id: str) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"browseId\":")
+    body.push(std.json.encode(browse_id))
+    body.push("}")
+    body
+}
+
+priv fn single_column_sections(root: std.json.Value) -> Option<view std.json.Value> {
+    if field(root, "contents") is .Some(contents) {
+        if field(contents, "singleColumnBrowseResultsRenderer") is .Some(single) {
+            if field(single, "tabs") is .Some(tabs) {
+                if element(tabs, 0) is .Some(tab) {
+                    if field(tab, "tabRenderer") is .Some(tr) {
+                        if field(tr, "content") is .Some(content) {
+                            if field(content, "sectionListRenderer") is .Some(sl) {
+                                return field(sl, "contents")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn first_grid_items(root: std.json.Value) -> Option<view std.json.Value> {
+    let .Some(sections) = single_column_sections(root) else { return .None }
+    for i in 0..std.json.Value.len(sections) {
+        let .Some(section) = element(sections, i) else { continue }
+        if field(section, "gridRenderer") is .Some(grid) {
+            return field(grid, "items")
+        }
+    }
+    .None
+}
+
+priv fn collections_from_grid_items(items: std.json.Value) -> Vec<ytm.model.Collection> {
+    let out: Vec<ytm.model.Collection> = []
+    for i in 0..std.json.Value.len(items) {
+        let .Some(item) = element(items, i) else { continue }
+        if parse_shelf_item(item) is .Some(.Coll { collection }) {
+            out.push(collection)
+        }
+    }
+    out
+}
+
+priv fn tracks_from_grid_items(items: std.json.Value) -> Vec<ytm.model.Track> {
+    let out: Vec<ytm.model.Track> = []
+    for i in 0..std.json.Value.len(items) {
+        let .Some(item) = element(items, i) else { continue }
+        if parse_shelf_item(item) is .Some(.Song { track }) {
+            out.push(track)
+        }
+    }
+    out
+}
+
+pub fn parse_new_albums_page(text: str) -> Vec<ytm.model.Collection> fails { Error } {
+    let root = parse_json(text)?
+    let .Some(items) = first_grid_items(root) else { return [] }
+    collections_from_grid_items(items)
+}
+
+pub fn parse_new_videos_page(text: str) -> Vec<ytm.model.Track> fails { Error } {
+    let root = parse_json(text)?
+    let .Some(items) = first_grid_items(root) else { return [] }
+    tracks_from_grid_items(items)
+}
+
+pub fn parse_charts_page(text: str) -> Vec<ytm.model.Shelf> fails { Error } {
+    let root = parse_json(text)?
+    let shelves: Vec<ytm.model.Shelf> = []
+    let .Some(sections) = single_column_sections(root) else { return shelves }
+    for i in 0..std.json.Value.len(sections) {
+        let .Some(section) = element(sections, i) else { continue }
+        if parse_home_section(section) is .Some(shelf) {
+            shelves.push(shelf)
+        }
+    }
+    shelves
+}
+
+pub fn parse_genres(text: str) -> Vec<ytm.model.Genre> fails { Error } {
+    let root = parse_json(text)?
+    let genres: Vec<ytm.model.Genre> = []
+    let .Some(sections) = single_column_sections(root) else { return genres }
+    let n = std.json.Value.len(sections)
+    let start = if n >= 2 { n - 2 } else { 0 }
+    let mood_index = start
+    for si in start..n {
+        let .Some(section) = element(sections, si) else { continue }
+        let .Some(grid) = field(section, "gridRenderer") else { continue }
+        let .Some(items) = field(grid, "items") else { continue }
+        let is_mood = si == mood_index
+        for i in 0..std.json.Value.len(items) {
+            let .Some(item) = element(items, i) else { continue }
+            let .Some(btn) = field(item, "musicNavigationButtonRenderer") else { continue }
+            let name = if field(btn, "buttonText") is .Some(tv) { text_runs(tv).trim() } else { "" }
+            if name.len() == 0 { continue }
+            let .Some(cc) = field(btn, "clickCommand") else { continue }
+            let .Some(be) = field(cc, "browseEndpoint") else { continue }
+            let id = field_str(be, "params") ?? ""
+            if id.len() == 0 { continue }
+            let color: Option<u32> = .None
+            if field(btn, "solid") is .Some(solid) {
+                if field_u64(solid, "leftStripeColor") is .Some(c) {
+                    if c > 0 { color = .Some((c & 0xFFFF_FFFF).to_u32()) }
+                }
+            }
+            genres.push(ytm.model.Genre {
+                id: id,
+                name: name,
+                is_mood: is_mood,
+                color: color,
+            })
+        }
+    }
+    genres
+}
+
+priv fn parse_genre_section(section: std.json.Value) -> Option<ytm.model.Shelf> {
+    if field(section, "gridRenderer") is .Some(grid) {
+        let title = if field(grid, "header") is .Some(header) {
+            if field(header, "gridHeaderRenderer") is .Some(gh) {
+                if field(gh, "title") is .Some(tv) { text_runs(tv).trim() } else { "" }
+            } else { "" }
+        } else { "" }
+        if title.len() == 0 { return .None }
+        let .Some(items) = field(grid, "items") else { return .None }
+        let out: Vec<ytm.model.ShelfItem> = []
+        for i in 0..std.json.Value.len(items) {
+            let .Some(item) = element(items, i) else { continue }
+            if parse_shelf_item(item) is .Some(parsed) {
+                out.push(parsed)
+            }
+        }
+        if out.len() == 0 { return .None }
+        return .Some(ytm.model.Shelf { title: title, items: out })
+    }
+    parse_home_section(section)
+}
+
+pub fn parse_genre_page(text: str) -> Vec<ytm.model.Shelf> fails { Error } {
+    let root = parse_json(text)?
+    let shelves: Vec<ytm.model.Shelf> = []
+    let .Some(sections) = single_column_sections(root) else { return shelves }
+    for i in 0..std.json.Value.len(sections) {
+        let .Some(section) = element(sections, i) else { continue }
+        if parse_genre_section(section) is .Some(shelf) {
+            shelves.push(shelf)
+        }
+    }
+    shelves
+}
+
+priv fn explore_impl(mut prof: Prof) -> ytm.model.ExplorePage needs { http.Client, std.sys.Clock } fails { Error } {
+    let albums_text = request("browse", browse_body_only_id("FEmusic_new_releases_albums"), .None)?
+    prof_mark(mut prof, "network_albums")
+    let albums = parse_new_albums_page(albums_text)?
+    prof_mark(mut prof, "parse_albums")
+
+    let videos_text = request("browse", browse_body_only_id("FEmusic_new_releases_videos"), .None)?
+    prof_mark(mut prof, "network_videos")
+    let videos = parse_new_videos_page(videos_text)?
+    prof_mark(mut prof, "parse_videos")
+
+    let charts_text = request("browse", browse_body_params("FEmusic_charts", CHARTS_PARAMS), .None)?
+    prof_mark(mut prof, "network_charts")
+    let chart_shelves = parse_charts_page(charts_text)?
+    prof_mark(mut prof, "parse_charts")
+
+    let genres_text = request("browse", browse_body_only_id("FEmusic_moods_and_genres"), .None)?
+    prof_mark(mut prof, "network_genres")
+    let genres = parse_genres(genres_text)?
+    prof_mark(mut prof, "parse_genres")
+
+    let page = ytm.model.ExplorePage { genres: genres }
+    if albums.len() > 0 {
+        let items: Vec<ytm.model.ShelfItem> = []
+        for c in albums {
+            items.push(.Coll { collection: c.clone() })
+        }
+        page.shelves.push(ytm.model.Shelf { title: "New albums", items: items })
+    }
+    if videos.len() > 0 {
+        let items: Vec<ytm.model.ShelfItem> = []
+        for t in videos {
+            items.push(.Song { track: t.clone() })
+        }
+        page.shelves.push(ytm.model.Shelf { title: "New videos", items: items })
+    }
+    for shelf in chart_shelves {
+        page.shelves.push(shelf.clone())
+    }
+    page
+}
+
+pub fn explore() -> ytm.model.ExplorePage needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    explore_impl(mut prof)?
+}
+
+priv fn genre_impl(params: str, mut prof: Prof) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
+    let text = request("browse", browse_body_params("FEmusic_moods_and_genres_category", params), .None)?
+    prof_mark(mut prof, "network")
+    let shelves = parse_genre_page(text)?
+    prof_mark(mut prof, "parse")
+    shelves
+}
+
+pub fn genre(params: str) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    genre_impl(params, mut prof)?
+}

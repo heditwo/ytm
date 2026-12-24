@@ -1,0 +1,59 @@
+namespace ytm.auth
+
+test "Windows data and cache live under LOCALAPPDATA with forward slashes" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/ignored")
+        std.sys.Env.Test.set("LOCALAPPDATA", r"C:\Users\John Doe\AppData\Local\")
+        assert data_dir() == "C:/Users/John Doe/AppData/Local/ytm"
+        assert cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache"
+        assert updates_cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache/updates"
+        assert cookies_path() == "C:/Users/John Doe/AppData/Local/ytm/cookies.txt"
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+        std.sys.Env.Test.set("USERPROFILE", r"C:\Users\me")
+        assert data_dir() == "C:/Users/me/AppData/Local/ytm"
+    }
+}
+
+test "separators convert only on Windows" {
+    assert slash_path_in(true, r"C:\a\b c") == "C:/a/b c"
+    assert slash_path_in(false, r"/home/a\b") == r"/home/a\b"
+    assert native_path_in(true, "C:/a/b c") == r"C:\a\b c"
+    assert native_path_in(false, "/home/a") == "/home/a"
+}
+
+test "Windows browsers are looked up in the install folders, Edge last" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        std.sys.Env.Test.set("ProgramFiles", r"C:\Program Files")
+        std.sys.Env.Test.set("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        let paths = windows_browser_paths()
+        assert paths[0u64] == "C:/Program Files/Google/Chrome/Application/chrome.exe"
+        assert paths[paths.len() - 2u64] == "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+        for p in paths { assert !p.contains("AppData") }
+        std.sys.Env.Test.set("LOCALAPPDATA", r"C:\L")
+        assert windows_browser_paths().contains("C:/L/Vivaldi/Application/vivaldi.exe")
+    }
+}
+
+test "Windows helpers next to ytm.exe win" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-win-helper-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Fs.make_dir_all("$root/app")?
+        std.sys.Fs.write("$root/app/qjs.exe", std.bytes.of_str(""))?
+        assert find_windows_program(.Some("$root/app"), "qjs") == Option.Some("$root/app/qjs.exe")
+        assert find_windows_program(.Some("$root/app"), "deno") is Option.None
+        assert find_windows_program(.None, "qjs") is Option.None
+    }
+}
+
+test "the profile process query quotes the native profile path" {
+    let query = windows_profile_query("C:/Users/O'Neil/ytm/sign-in-browser")
+    assert query.contains(r"IndexOf('C:\Users\O''Neil\ytm\sign-in-browser',")
+    assert query.contains("Name='msedge.exe'")
+    assert query.ends_with(r"{ $_.ProcessId }")
+    let pids = parse_pids("123\r\n 456 \r\n\r\nx\r\n")
+    assert pids.len() == 2u64 && pids[0u64] == 123u64 && pids[1u64] == 456u64
+}

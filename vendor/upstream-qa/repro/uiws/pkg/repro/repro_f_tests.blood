@@ -1,0 +1,35 @@
+namespace repro.f_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+fn draw(_s: u64, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
+        v.system_symbol("sym", "star.fill", 32.0, 24.0, 0u8, ui.IconTint.StyleInk)
+    })
+}
+
+test "system_symbol draws pixels on Linux headless wgpu" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(32.0, 32.0, "icon", ui.tokens.Theme.Light, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        assert sh.is_open()
+        let sc = ui.Scene.new<Msg>(32.0, 32.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, 0u64, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        let px: buf<u8> = std.buf.filled<u8>(64u64 * 64u64 * 4u64, 0u8)
+        let n = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 64u64 * 64u64 * 4u64)
+            sh.read_pixels(mut dst)
+        }
+        assert n == 64u64 * 64u64 * 4u64
+        sh.close()
+        let ink: u64 = 0u64
+        for i in 0..(64u64 * 64u64) {
+            let b = i * 4u64
+            if px[b + 2u64] < 200u8 || px[b + 1u64] < 200u8 || px[b] < 200u8 { ink += 1u64 }
+        }
+        assert ink > 0u64
+    }
+}

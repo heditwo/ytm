@@ -1,0 +1,170 @@
+namespace ui.motion_shape_skip_tests
+
+@derive(Eq, Show, Copy)
+priv enum Msg { Noop, Move, Hot }
+
+@derive(Copy)
+priv struct App { moved: bool = false, hot: bool = false }
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    let spring = ui.motion.Spring { duration: 0.5, bounce: 0.0 }
+    let fill = if s.hot { ui.Color.srgb(220, 40, 40, 1.0) } else { ui.Color.srgb(40, 80, 200, 1.0) }
+    let radius = if s.hot { 12.0 } else { 4.0 }
+    let st = v.style(ui.Style {
+        animate: true
+        transition: .Curve(spring)
+        bg: .Some(fill)
+        radius
+    })
+    v.col("root", ui.Box { w: .Fixed(240.0), h: .Fixed(180.0) }, |mut v| {
+        if s.moved { v.spacer("lead", .Fixed(20.0), .Fixed(60.0)) }
+        v.col("card", ui.Box { style: st, w: .Fixed(40.0), h: .Fixed(20.0) }, |mut _v| {})
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Noop => {}
+        .Move => { s.moved = true }
+        .Hot => { s.hot = true }
+    }
+    cmds
+}
+
+const FRAME_NS: u64 = 16666667u64
+
+priv fn frame(mut w: ui.Scene<Msg>, mut app: App, mut sh: ui.FakeShell, t_ns: u64) -> ui.engine.FrameKind {
+    w.input_with(mut app, ui.Input.Tick { now_ns: t_ns }, draw, on)
+    w.step_with(app, mut sh, ui.OutlineText {}, draw)
+}
+
+test "motion_shape_sig tracks layout, snap, shares, and interned styles including private-tail replacement" {
+    let d = ui.engine.Decl.new(8u64)
+    let l = ui.engine.Laid.new(8u64)
+    let root = ui.key("root")
+    let card = root.child("card")
+    d.id.push(root)
+    d.parent.push(ui.NO_NODE)
+    d.end.push(2u32)
+    d.style.push(0u32)
+    d.snap.push(false)
+    l.target.push(ui.Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 })
+    d.id.push(card)
+    d.parent.push(0u32)
+    d.end.push(2u32)
+    d.style.push(0u32)
+    d.snap.push(false)
+    l.target.push(ui.Rect { x: 0.0, y: 20.0, w: 40.0, h: 20.0 })
+
+    let sig0 = ui.engine.motion_shape_sig(d, l)
+    assert sig0 != 0u64 && ui.engine.motion_shape_sig(d, l) == sig0
+
+    l.target[1u64].y = 40.0
+    let sig_move = ui.engine.motion_shape_sig(d, l)
+    assert sig_move != sig0
+    l.target[1u64].y = 20.0
+    assert ui.engine.motion_shape_sig(d, l) == sig0
+
+    d.snap[1u64] = true
+    assert ui.engine.motion_shape_sig(d, l) != sig0
+    d.snap[1u64] = false
+
+    let old_id = d.id[1u64]
+    d.id[1u64] = root.child("other")
+    assert ui.engine.motion_shape_sig(d, l) != sig0
+    d.id[1u64] = old_id
+
+    d.shares.push(ui.engine.Share { node: 1u32, tag: ui.key("pick") })
+    assert ui.engine.motion_shape_sig(d, l) != sig0
+    d.shares.clear()
+    assert ui.engine.motion_shape_sig(d, l) == sig0
+
+    let h0 = d.style_hash
+    assert h0 == ui.Style.plain().hash()
+    let red = ui.Style {
+        bg: .Some(ui.Color.srgb(220, 40, 40, 1.0))
+        radius: 8.0
+        opacity: 0.75
+    }
+    let blue = ui.Style {
+        bg: .Some(ui.Color.srgb(40, 80, 200, 1.0))
+        radius: 4.0
+        opacity: 0.5
+    }
+    let slot_red = d.intern_style(1u32, red)
+    assert slot_red == 1u32 && d.styles.len() == 2u64 && d.style_hash == (h0 ^ red.hash())
+    assert d.intern_style(1u32, red) == slot_red && d.style_hash == (h0 ^ red.hash())
+    d.style[1u64] = slot_red
+    let sig_red = ui.engine.motion_shape_sig(d, l)
+    assert sig_red != sig0
+
+    let slot_blue = d.intern_style(1u32, blue)
+    assert slot_blue == 1u32 && d.styles.len() == 2u64 && d.style_hash == (h0 ^ blue.hash())
+    d.style[1u64] = slot_blue
+    let sig_blue = ui.engine.motion_shape_sig(d, l)
+    assert sig_blue != sig0 && sig_blue != sig_red
+
+    let slot_plain = d.intern_style(1u32, ui.Style.plain())
+    assert slot_plain == 0u32 && d.styles.len() == 1u64 && d.style_hash == h0
+    d.style[1u64] = slot_plain
+    assert ui.engine.motion_shape_sig(d, l) == sig0
+
+    let emptied = ui.engine.Decl.new(4u64)
+    emptied.intern_style(ui.NO_NODE, red)
+    assert emptied.style_hash != h0
+    emptied.clear()
+    assert emptied.styles.len() == 1u64 && emptied.style_hash == h0
+
+    let sh = ui.engine.Shown.new(4u64)
+    sh.shape_sig = 123u64
+    sh.clear()
+    assert sh.shape_sig == 0u64
+}
+
+test "unchanged message rebuild keeps shape signature and starts no tracks while layout and style changes still animate" {
+    let card = ui.key("root").child("card")
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 300.0, 260.0)
+    let sh = ui.FakeShell {}
+    let _ = w.prefer(.Full)
+    let _ = frame(mut w, mut app, mut sh, FRAME_NS)
+    let sig0 = w.slab.shown.shape_sig
+    assert sig0 != 0u64 && sig0 == ui.engine.motion_shape_sig(w.slab.v.decl, w.slab.laid)
+    assert w.motion.items.len() == 0u64 && w.motion.dups.len() == 0u64
+
+    ui.dispatch_with(mut w, mut app, Msg.Noop, draw, on)
+    let noop_kind = frame(mut w, mut app, mut sh, FRAME_NS * 2u64)
+    assert noop_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert w.slab.shown.shape_sig == sig0 && w.motion.items.len() == 0u64
+    assert w.motion.dups.len() == 0u64
+
+    ui.dispatch_with(mut w, mut app, Msg.Move, draw, on)
+    let move_kind = frame(mut w, mut app, mut sh, FRAME_NS * 3u64)
+    assert move_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert w.slab.shown.shape_sig != sig0
+    assert w.motion.has_track(card, ui.Prop.Y)
+    let mid_move = FRAME_NS * 3u64 + 50_000_000u64
+    assert w.motion.at(card, ui.Prop.Y, mid_move).x < 0.0
+
+    let app2 = App {}
+    let w2 = ui.Scene.open<Msg>(64u64, 300.0, 260.0)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.prefer(.Full)
+    let _ = frame(mut w2, mut app2, mut sh2, FRAME_NS)
+    let sig_plain = w2.slab.shown.shape_sig
+    let ix = w2.slab.shown.find(card) ?? 0u64
+    let laid_before = w2.slab.laid.target[ix]
+
+    ui.dispatch_with(mut w2, mut app2, Msg.Hot, draw, on)
+    let hot_kind = frame(mut w2, mut app2, mut sh2, FRAME_NS * 2u64)
+    assert hot_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
+    assert w2.slab.shown.shape_sig != sig_plain
+    assert w2.slab.laid.target[ix] == laid_before
+    assert w2.motion.has_track(card, ui.Prop.Radius)
+    assert w2.motion.has_track(card, ui.Prop.Red)
+
+    let mid_hot = FRAME_NS * 2u64 + 100_000_000u64
+    let _ = frame(mut w2, mut app2, mut sh2, mid_hot)
+    let sty = w2.slab.shown.style[w2.slab.shown.find(card) ?? 0u64]
+    assert sty.radius > 4.0 && sty.radius < 12.0
+}

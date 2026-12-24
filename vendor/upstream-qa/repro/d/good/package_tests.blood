@@ -1,0 +1,5 @@
+namespace good
+
+test "good member test passes" {
+    assert 1u64 + 1u64 == 2u64
+}

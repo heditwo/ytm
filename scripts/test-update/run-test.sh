@@ -9,8 +9,8 @@
 #   With no arguments, runs a b c d in order.
 #
 # Env:
-#   OUTDIR        packages built by build-packages.sh (default ~/Work/worktrees/ytm/update-test-out)
-#   OLD_VERSION   default 0.0.9
+#   OUTDIR        packages from prepare-packages.sh (default ~/Work/worktrees/ytm/update-test-out)
+#   OLD_VERSION   default 0.1.2, the last Rust version
 #   NEW_VERSION   default 0.2.0
 #   PORT          good release server port (default 18080)
 #   BAD_PORT      bad checksum release server port (default 18081)
@@ -21,7 +21,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 vm="$root/scripts/test-update/vm.sh"
 vm_dir=/home/hedi/Work/vms/win11
 outdir=${OUTDIR:-$HOME/Work/worktrees/ytm/update-test-out}
-oldver=${OLD_VERSION:-0.0.9}
+oldver=${OLD_VERSION:-0.1.2}
 newver=${NEW_VERSION:-0.2.0}
 port=${PORT:-18080}
 badport=${BAD_PORT:-18081}
@@ -80,14 +80,24 @@ start_server() {
     fi
 }
 
-expected_hashes() {
+# Names in a package; `runtime` are the ones that `ytm install` copies.
+package_files() {
     local ver="$1" mode="${2:-full}" f
-    local files=(libmpv-2.dll qjs.exe yt-dlp.exe ytm.exe)
-    [[ $mode == full ]] && files+=(README.txt)
-    for f in "${files[@]}"; do
-        echo "$f=$(cat "$outdir/v$ver/$f.sha256")"
+    for f in "$outdir/v$ver"/*.sha256; do
+        f=${f##*/}; f=${f%.sha256}
+        [[ $f == zip || ($mode == runtime && $f == *.txt) ]] || echo "$f"
+    done
+}
+
+expected_hashes() {
+    local f
+    package_files "$@" | while read -r f; do
+        echo "$f=$(cat "$outdir/v$1/$f.sha256")"
     done | sort
 }
+
+# Compares two lists of names without regard to order.
+same_names() { [[ $(tr ' ' '\n' <<< "$1" | sed '/^$/d' | sort) == $(tr ' ' '\n' <<< "$2" | sed '/^$/d' | sort) ]]; }
 
 installed_hashes() {
     "$vm" ps '
@@ -156,8 +166,8 @@ $code = $LASTEXITCODE
     hash_check "deploy old $oldver" "$oldver" runtime
     local names
     names=$(installed_names | tr '\n' ' ')
-    if [[ $names == "libmpv-2.dll qjs.exe yt-dlp.exe ytm.exe " ]]; then
-        pass "install folder has exactly the 4 runtime files ytm install copies"
+    if same_names "$names" "$(package_files "$oldver" runtime)"; then
+        pass "install folder has exactly the runtime files ytm install copies"
     else
         fail "unexpected install folder contents: $names"
     fi
@@ -231,8 +241,8 @@ check_a() {
     hash_check "a after CLI update" "$newver" full
     local olds
     olds=$(installed_names | grep '\.old$' | tr '\n' ' ')
-    if [[ $olds == "libmpv-2.dll.old qjs.exe.old yt-dlp.exe.old ytm.exe.old " ]]; then
-        pass "a: all 4 installed runtime files kept as *.old"
+    if same_names "$olds" "$(package_files "$oldver" runtime | sed 's/$/.old/')"; then
+        pass "a: all installed runtime files kept as *.old"
     else
         fail "a: *.old files are [$olds]"
     fi
@@ -256,8 +266,8 @@ check_a() {
     [[ $left == 0 ]] && pass "a: no *.old files remain" || fail "a: $left *.old files remain"
     local final_names
     final_names=$(installed_names | tr '\n' ' ')
-    if [[ $final_names == "libmpv-2.dll qjs.exe README.txt yt-dlp.exe ytm.exe " ]]; then
-        pass "a: install folder has the 5 files from the new zip after cleanup"
+    if same_names "$final_names" "$(package_files "$newver")"; then
+        pass "a: install folder has the files from the new zip after cleanup"
     else
         fail "a: unexpected install folder contents after cleanup: $final_names"
     fi
@@ -413,7 +423,7 @@ check_c() {
     hash_check "c after refused update" "$oldver" runtime
     local names
     names=$(installed_names | tr '\n' ' ')
-    if [[ $names == "libmpv-2.dll qjs.exe yt-dlp.exe ytm.exe " ]]; then
+    if same_names "$names" "$(package_files "$oldver" runtime)"; then
         pass "c: no files added (no *.old or temp files)"
     else
         fail "c: unexpected install folder contents after refusal: $names"
@@ -437,6 +447,8 @@ if (Test-Path $exe) {
     $out = & $exe uninstall 2>&1 | Out-String
     $code = $LASTEXITCODE
     [IO.File]::WriteAllText("C:\t\uninstall-d.out", $out + "EXIT=$code`n")
+    # The delayed removal of the folder ends with this SSH session.
+    Start-Sleep 6
 } else {
     [IO.File]::WriteAllText("C:\t\uninstall-d.out", "NOT_INSTALLED`n")
 }
@@ -475,8 +487,8 @@ PSEOF
 }
 
 # Prepare release directories from the built packages.
-[[ -f "$outdir/v$oldver/ytm-windows-x86_64.zip" ]] || { echo "missing old package $outdir/v$oldver/ytm-windows-x86_64.zip; run build-packages.sh $oldver $newver" >&2; exit 2; }
-[[ -f "$outdir/v$newver/ytm-windows-x86_64.zip" ]] || { echo "missing new package $outdir/v$newver/ytm-windows-x86_64.zip; run build-packages.sh $oldver $newver" >&2; exit 2; }
+[[ -f "$outdir/v$oldver/ytm-windows-x86_64.zip" ]] || { echo "missing old package $outdir/v$oldver/ytm-windows-x86_64.zip; run prepare-packages.sh $oldver $newver" >&2; exit 2; }
+[[ -f "$outdir/v$newver/ytm-windows-x86_64.zip" ]] || { echo "missing new package $outdir/v$newver/ytm-windows-x86_64.zip; run prepare-packages.sh $oldver $newver" >&2; exit 2; }
 
 work="$logs/release"
 rel_good="$work/good"

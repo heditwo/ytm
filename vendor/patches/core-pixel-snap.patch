@@ -1,0 +1,102 @@
+diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+--- a/vendor/ui/linux/wgpu_linux.c	2026-12-23 11:58:44.804742848 -0500
++++ b/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.715439956 -0500
+@@ -1001,6 +1001,7 @@
+     }
+     FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
+     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
++    ui_snap_boxes(g->quads, qn, g->imgs, in_n, g->scale);
+     if (qn) wgpuQueueWriteBuffer(g->queue, g->quad_buf, 0, g->quads, (size_t)qn * sizeof(QuadInst));
+     if (in_n) wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->imgs, (size_t)in_n * sizeof(ImageInst));
+     if (sn) {
+diff -ruN a/vendor/ui/pixel_snap_tests.blood b/vendor/ui/pixel_snap_tests.blood
+--- a/vendor/ui/pixel_snap_tests.blood	1969-12-31 19:00:00.000000000 -0500
++++ b/vendor/ui/pixel_snap_tests.blood	2026-12-23 13:33:51.715472490 -0500
+@@ -0,0 +1,41 @@
++namespace ui.pixel_snap_tests
++
++@derive(Copy, Eq)
++enum Msg { Nop }
++
++@derive(Copy)
++struct App {}
++
++priv fn draw_box(_s: App, mut v: ui.View<Msg>) {
++    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)), pad: ui.Insets.all(10.0) })
++    let ink = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
++    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
++        v.rect("box", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fixed { pt: 21.0 }, style: ink })
++    })
++}
++
++test "at 125% a box between pixels moves onto them instead of blurring" {
++    provide { ui.WindowHost } {
++        let sh = ui.Window.open(80.0, 80.0, "snap", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
++        if !sh.is_open() { return }
++        defer sh.close()
++        assert sh.set_ui_scale(1250u64)
++        let sc = ui.Scene.new<Msg>(80.0, 80.0)
++        sc.invalidate()
++        let kind = ui.Scene.step_host_with(mut sc, App {}, mut sh, |s, mut v| draw_box(s, mut v))
++        let _ = ui.Window.present(mut sh, mut sc, kind, false)
++        let px: buf<u8> = std.buf.filled<u8>(100u64 * 100u64 * 4u64, 0u8)
++        let n = {
++            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 100u64 * 100u64 * 4u64)
++            sh.read_pixels(mut dst)
++        }
++        assert n == 100u64 * 100u64 * 4u64
++        let lit: u64 = 0u64
++        for x in 0..100u64 {
++            let value = px[(25u64 * 100u64 + x) * 4u64]
++            assert value < 8u8 || value > 247u8
++            if value > 247u8 { lit += 1u64 }
++        }
++        assert lit == 26u64
++    }
++}
+diff -ruN a/vendor/ui/ui_clips.h b/vendor/ui/ui_clips.h
+--- a/vendor/ui/ui_clips.h	2026-12-23 11:58:44.828670198 -0500
++++ b/vendor/ui/ui_clips.h	2026-12-23 13:33:51.715354974 -0500
+@@ -412,6 +412,31 @@
+     return out;
+ }
+ 
++// Moves a box in points onto whole device pixels, as text already is. At 125% or 150% a layout in
++// points falls between pixels and every edge would blur. Nothing gets thinner than one pixel.
++static inline void ui_snap_rect(blood_f32x4 *rect, float scale) {
++    float x = (*rect)[0] * scale, y = (*rect)[1] * scale;
++    float w = (*rect)[2] * scale, h = (*rect)[3] * scale;
++    if (!(w > 0.0f) || !(h > 0.0f) || !isfinite(x + y + w + h)) return;
++    // Dots and the steps of a drawn diagonal are smoother where they are.
++    if (w < 3.0f && h < 3.0f) return;
++    float x0 = roundf(x), y0 = roundf(y);
++    // Hairlines keep one thickness wherever they fall, rounded down as browsers round borders.
++    float x1 = w < 3.0f ? x0 + fmaxf(floorf(w + 0.01f), 1.0f) : roundf(x + w);
++    float y1 = h < 3.0f ? y0 + fmaxf(floorf(h + 0.01f), 1.0f) : roundf(y + h);
++    *rect = (blood_f32x4){ x0 / scale, y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale };
++}
++
++static inline bool ui_scale_is_fractional(float scale) {
++    return isfinite(scale) && scale > 0.0f && fabsf(scale - roundf(scale)) > 0.001f;
++}
++
++static inline void ui_snap_boxes(QuadInst *quads, uint32_t qn, ImageInst *images, uint32_t in, float scale) {
++    if (!ui_scale_is_fractional(scale)) return;
++    for (uint32_t i = 0; i < qn; i++) ui_snap_rect(&quads[i].rect, scale);
++    for (uint32_t i = 0; i < in; i++) ui_snap_rect(&images[i].rect, scale);
++}
++
+ // Whether strokes[0..sn] upload as they are: base strokes before overlay strokes, no overlay
+ // stroke cut off past cap, and every clip index in 0..fb_cn. When so, *base_n is the base count.
+ static inline bool strokes_direct(
+diff -ruN a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+--- a/vendor/ui/win/d3d12_win.c	2026-12-23 11:58:44.815360226 -0500
++++ b/vendor/ui/win/d3d12_win.c	2026-12-23 13:33:51.715399291 -0500
+@@ -1538,6 +1538,7 @@
+         .frame_ix = g->frame_ix++,
+     };
+     memcpy(slot_cpu + g->off_uni, &u, sizeof(u));
++    ui_snap_boxes(g->quads, qn, g->imgs, in_n, g->scale);
+     if (qn > 0u) memcpy(slot_cpu + g->off_quads, g->quads, (size_t)qn * sizeof(QuadInst));
+     if (tn > 0u) memcpy(slot_cpu + g->off_tris, g->tris, (size_t)tn * sizeof(TriInst));
+     if (gn > 0u) memcpy(slot_cpu + g->off_glyphs, g->glyphs, (size_t)gn * sizeof(GlyphInst));

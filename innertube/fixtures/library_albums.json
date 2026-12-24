@@ -1,0 +1,137 @@
+{
+  "contents": {
+    "singleColumnBrowseResultsRenderer": {
+      "tabs": [
+        {
+          "tabRenderer": {
+            "content": {
+              "sectionListRenderer": {
+                "contents": [
+                  {
+                    "itemSectionRenderer": {
+                      "contents": [
+                        {
+                          "gridRenderer": {
+                            "items": [
+                              {
+                                "musicTwoRowItemRenderer": {
+                                  "thumbnailRenderer": {
+                                    "musicThumbnailRenderer": {
+                                      "thumbnail": {
+                                        "thumbnails": [
+                                          {
+                                            "url": "https://yt3.googleusercontent.com/a=w226-h226-l90-rj",
+                                            "width": 226,
+                                            "height": 226
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "title": {
+                                    "runs": [
+                                      {
+                                        "text": "Discovery"
+                                      }
+                                    ]
+                                  },
+                                  "subtitle": {
+                                    "runs": [
+                                      {
+                                        "text": "Album"
+                                      },
+                                      {
+                                        "text": " • "
+                                      },
+                                      {
+                                        "text": "Daft Punk"
+                                      },
+                                      {
+                                        "text": " • "
+                                      },
+                                      {
+                                        "text": "2001"
+                                      }
+                                    ]
+                                  },
+                                  "navigationEndpoint": {
+                                    "browseEndpoint": {
+                                      "browseId": "VLMPREb_discovery",
+                                      "browseEndpointContextSupportedConfigs": {
+                                        "browseEndpointContextMusicConfig": {
+                                          "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "musicTwoRowItemRenderer": {
+                                  "thumbnailRenderer": {
+                                    "musicThumbnailRenderer": {
+                                      "thumbnail": {
+                                        "thumbnails": [
+                                          {
+                                            "url": "https://yt3.googleusercontent.com/p=w226-h226-l90-rj",
+                                            "width": 226,
+                                            "height": 226
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "title": {
+                                    "runs": [
+                                      {
+                                        "text": "Homework"
+                                      }
+                                    ]
+                                  },
+                                  "subtitle": {
+                                    "runs": [
+                                      {
+                                        "text": "Daft Punk"
+                                      },
+                                      {
+                                        "text": " • "
+                                      },
+                                      {
+                                        "text": "1997"
+                                      }
+                                    ]
+                                  },
+                                  "navigationEndpoint": {
+                                    "browseEndpoint": {
+                                      "browseId": "VLMPREb_homework",
+                                      "browseEndpointContextSupportedConfigs": {
+                                        "browseEndpointContextMusicConfig": {
+                                          "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ],
+                            "continuations": [
+                              {
+                                "continuationCommand": {
+                                  "token": "tok_albums_next"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

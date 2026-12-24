@@ -1,9 +1,11 @@
-name: Release
+name: CI
 
-# Push to main: build and publish v<version> if it is new.
-# Manual run: always build; publish only if the version is new.
+# Pull request: build and test.
+# Push to main: also publish v<version> if it is new.
+# Manual run: build both archives; publish only on main and only if the version is new.
 # Release: scripts/release.sh <version>.
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -12,11 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
@@ -25,7 +24,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
-      build: ${{ steps.version.outputs.build }}
     steps:
       - uses: actions/checkout@v7
       - name: Read the version and look for its release
@@ -33,107 +31,72 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\([^"]*\)"/\1/p' Cargo.toml)
-          if [ -z "$version" ]; then
-            echo "::error::No version in [workspace.package] in Cargo.toml"
-            exit 1
-          fi
+          version=$(tools/version.sh)
+          publish=false
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            publish=false
             echo "Release v$version exists already."
-          else
+          elif [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             publish=true
             echo "Release v$version does not exist yet: it will be published."
           fi
-          build=$publish
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then build=true; fi
           {
             echo "version=$version"
             echo "publish=$publish"
-            echo "build=$build"
           } >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain
+        run: tools/ci-setup.sh test
+      - name: Test
+        run: tools/test.sh
 
   linux:
     name: Linux x86_64
-    needs: version
-    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install libmpv and OpenSSL headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv-dev libssl-dev pkg-config
-      - name: Build
-        run: cargo build --release --locked -p ytm
-      - name: Package
-        run: |
-          stage=ytm-linux-x86_64
-          mkdir "$stage"
-          cp target/release/ytm README.md LICENSE "$stage/"
-          tar -czf "$stage.tar.gz" "$stage"
+      - name: Install the toolchain
+        run: tools/ci-setup.sh linux
+      - name: Build and package
+        run: tools/build-linux.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ytm-linux-x86_64
-          path: ytm-linux-x86_64.tar.gz
+          path: out/ytm-linux-x86_64.tar.gz
           if-no-files-found: error
 
   windows:
     name: Windows x86_64
-    # Same build as scripts/package-windows.sh.
-    needs: version
-    if: needs.version.outputs.build == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-xwin
-      - name: Install LLVM, bsdtar and zip
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld llvm libarchive-tools zip
-          llvm-config --bindir >> "$GITHUB_PATH"
       - name: Cache the Windows SDK
         uses: actions/cache@v6
         with:
-          path: ~/.cache/cargo-xwin
-          key: cargo-xwin-${{ runner.os }}
+          path: ~/.cache/cargo-xwin/xwin
+          key: xwin-${{ hashFiles('tools/ci-setup.sh') }}
+      - name: Install the toolchain
+        run: tools/ci-setup.sh windows
       - name: Build and package
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/package-windows.sh
+        run: tools/build-windows.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ytm-windows-x86_64
-          path: dist/ytm-windows-x86_64.zip
-          if-no-files-found: error
-
-  checksums:
-    name: SHA256SUMS
-    needs: [linux, windows]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-      - name: Write SHA256SUMS
-        run: sha256sum ytm-linux-x86_64.tar.gz ytm-windows-x86_64.zip > SHA256SUMS
-      - uses: actions/upload-artifact@v7
-        with:
-          name: SHA256SUMS
-          path: SHA256SUMS
+          path: out/ytm-windows-x86_64.zip
           if-no-files-found: error
 
   release:
     name: Publish v${{ needs.version.outputs.version }}
-    needs: [version, checksums]
+    needs: [version, test, linux, windows]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -142,6 +105,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Write SHA256SUMS
+        run: sha256sum ytm-linux-x86_64.tar.gz ytm-windows-x86_64.zip > SHA256SUMS
       - name: Create the release and its tag
         env:
           GH_TOKEN: ${{ github.token }}

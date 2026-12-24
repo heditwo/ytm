@@ -1,35 +1,33 @@
 # ytm
 
-A native YouTube Music client for Linux and Windows.
+A native YouTube Music client for Linux and Windows, written in [Blood](https://blood-lang.org).
+
+![Search](docs/screenshots/search.png)
+
+More: [home](docs/screenshots/home.png), [album](docs/screenshots/album.png), [explore](docs/screenshots/explore.png), [artist](docs/screenshots/artist.png), [library](docs/screenshots/library.png), [lyrics](docs/screenshots/lyrics.png), [downloads](docs/screenshots/downloads.png), [settings](docs/screenshots/settings.png).
 
 - Home, search, Explore, library and artist pages.
 - Liked songs, playlists, albums, podcasts and uploads.
 - Offline downloads, synced lyrics, crossfade and sleep timer.
 - Media keys and now-playing widgets while unfocused.
 - Opus 256 kbps audio with Premium.
-- Resumes your last phone track, paused.
 - Optional Discord status.
-- Tracks start in about 0.15 s.
 
 ## Install
 
 ### Linux
 
-Needs `mpv` (`libmpv`), OpenSSL 3, a Chromium browser for sign-in, and one of Deno, Node, Bun or QuickJS (`qjs`) on `PATH`.
+Needs a Vulkan driver, `libmpv` (the `mpv` or `libmpv2` package), and a Chromium browser for sign-in.
 
-Download `ytm-linux-x86_64.tar.gz` from the [latest release](https://github.com/heditwo/ytm/releases/latest), extract and run `./ytm install`. Installs to `~/.local/bin` with a desktop entry and icons. `ytm uninstall` removes them; `--purge` also removes your data.
-
-To build, install Rust 1.88+ and run `scripts/install-linux.sh`.
+Download `ytm-linux-x86_64.tar.gz` from the [latest release](https://github.com/heditwo/ytm/releases/latest), extract it and run `./ytm install`. This installs to `~/.local/bin` with a desktop entry and an icon.
 
 ### Windows
 
-Download `ytm-windows-x86_64.zip` from the [latest release](https://github.com/heditwo/ytm/releases/latest), extract and run `ytm.exe`. The zip includes `libmpv`, `yt-dlp` and QuickJS.
+Download `ytm-windows-x86_64.zip` from the [latest release](https://github.com/heditwo/ytm/releases/latest), extract it and run `ytm.exe install`. This installs to `%LOCALAPPDATA%\Programs\ytm` with a Start menu entry. `ytm.exe` also runs without an install.
 
-`ytm.exe install` copies ytm to `%LOCALAPPDATA%\Programs\ytm` and adds a Start menu entry. `ytm.exe uninstall` removes it; `--purge` also removes your data. Sign-in uses Microsoft Edge, Chrome or Brave.
+### Remove
 
-### Playback
-
-ytm uses YouTube's player API, with `yt-dlp` fallback. If playback breaks after a YouTube change, run `yt-dlp -U`.
+`ytm uninstall` keeps your data. `ytm uninstall --purge` removes it too.
 
 ## Use
 
@@ -55,52 +53,63 @@ ytm login cookies.txt   # Netscape cookies.txt file, for machines without a brow
 ytm logout
 ```
 
-See [docs/architecture.md](docs/architecture.md#sign-in).
+### Updates
 
-## Build
+ytm looks for a new release at start and every 6 hours, checks it against `SHA256SUMS`, installs it and shows **Restart**. Turn this off in Settings, or run `ytm update`.
 
-```sh
-cargo build --release
-cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo test --workspace
-```
+If the ytm folder is not writable, ytm only links to the release.
 
-Headless UI snapshot: `cargo run -- --snap target/demo.png --scene demo` (debug builds also accept `--tree`, `--script` and `--realtime`). Core probe without UI: `cargo run -p ytm-core --example probe -- "daft punk"`.
+**From v0.1.x on Linux:** those versions cannot replace themselves. Install the new version by hand once. Your data stays.
 
-### Cross-compile for Windows
+### If playback breaks
 
-```sh
-rustup target add x86_64-pc-windows-msvc
-cargo install cargo-xwin
-scripts/package-windows.sh
-```
-
-Writes `dist/ytm-windows-x86_64.zip`. Needs `gh`, `bsdtar`, `llvm-readobj`, `llvm-dlltool` and `zip`, and downloads libmpv, yt-dlp and QuickJS.
-
-For a native MSVC build, put `mpv.lib` and `libmpv-2.dll` in a folder, set `MPV_LIB_DIR`, run `cargo build --release`, then copy `libmpv-2.dll` next to `ytm.exe`.
-
-## Releases
-
-`scripts/release.sh 0.2.0` sets the version, commits and pushes. GitHub Actions builds both platforms and publishes `v<version>` when new. A manual run always builds and publishes only a new version.
-
-## Updates
-
-ytm checks for updates at start and every 6 hours, installs them after a `SHA256SUMS` check, and shows **Restart to update**. Turn it off in Settings.
-
-Self-update needs a user-writable install (`~/.local/bin`, an extracted archive, or `%LOCALAPPDATA%\Programs\ytm`). Otherwise ytm links to the release.
+Update ytm. If that does not help, install or update `yt-dlp`: ytm uses it when YouTube's player API fails. Settings > Open log shows what happened. The log has no cookie values.
 
 ## Files
 
 | Linux | Windows | Contents |
 | --- | --- | --- |
-| `~/.local/share/ytm/library.db` | `%LOCALAPPDATA%\ytm\library.db` | Play history (SQLite) |
-| `~/.local/share/ytm/cookies.txt`, `rustypipe_cache.json` | `%LOCALAPPDATA%\ytm\…` | Session (owner-only) |
-| `~/.cache/ytm/players/` | `%LOCALAPPDATA%\ytm\cache\players\` | Prepared players (up to three) |
-| `~/.local/share/ytm/sign-in-browser/` | `%LOCALAPPDATA%\ytm\sign-in-browser\` | Sign-in browser profile |
-| `~/.cache/ytm/audio/` | `%LOCALAPPDATA%\ytm\cache\audio\` | Played tracks, up to 2 GiB |
-| `~/.local/share/ytm/downloads/` | `%LOCALAPPDATA%\ytm\downloads\` | Downloaded tracks and covers |
-| `~/.local/share/ytm/settings.json` | `%LOCALAPPDATA%\ytm\settings.json` | Settings |
+| `~/.local/share/ytm/` | `%LOCALAPPDATA%\ytm\` | Your data (owner-only) |
+| `… cookies.txt`, `account.json` | | Session |
+| `… settings.json` | | Settings |
+| `… library.db` | | Play history and liked songs (SQLite) |
+| `… downloads/` | | Downloaded tracks |
+| `… ytm.log` | | Log |
+| `~/.cache/ytm/` | `%LOCALAPPDATA%\ytm\cache\` | Played audio (2 GiB by default), covers, stream URLs, prepared players |
+
+v0.1.x uses the same files, so you can go back to it.
+
+## Build
+
+Needs Blood 0.0.19, clang 19+, lld, wgpu-native v29 and the development files of libmpv, D-Bus, Wayland, xkbcommon, XCB, FreeType, HarfBuzz and Fontconfig. `tools/ci-setup.sh test` installs all of this on Ubuntu 24.04.
+
+```sh
+tools/build-linux.sh      # out/ytm and out/ytm-linux-x86_64.tar.gz
+tools/build-windows.sh    # out/ytm-windows-x86_64.zip, cross-compiled from Linux
+tools/test.sh             # all tests; or: tools/test.sh auth -k cookies
+scripts/install-linux.sh  # build and install
+```
+
+Before you run `blood` yourself: `. tools/env.sh`.
+
+Runs without a window:
+
+```sh
+out/ytm --snap out.png --scene demo --size 1120x740          # fixtures
+out/ytm --live --snap out.png --query "daft punk"            # real data
+out/ytm --smoke-play KzLlVKXKnyU                             # playback, silent
+out/ytm --bench switch                                       # see bench/latency.md
+```
+
+These use your data folder. Set `HOME` to a temporary folder for tests.
+
+## Release
+
+`scripts/release.sh 0.2.0` on `main` sets the version in `model/version.blood`, commits and pushes. CI tests, builds and publishes `v0.2.0`. Installed copies then update to it by themselves.
+
+To take a release back, publish a higher version. Installed copies never go to a lower one.
+
+See [docs/architecture.md](docs/architecture.md).
 
 ## License
 

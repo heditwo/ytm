@@ -1,0 +1,88 @@
+namespace ytm.theme
+
+// Opened by hand so on_click lands on the group, not its last child (pkg/ui workaround).
+pub fn click_row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+pub fn click_row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_row_ix(ix, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+pub fn click_col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_col(key, b)
+    defer v.end(move g)
+    v.on_click(move msg)
+    body(mut v)
+}
+
+/// Fades the right edge of the strip under it into the page, as Rune's scroll_edge_fade does.
+pub fn edge_fade<Msg>(mut v: ui.View<Msg>) {
+    v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+        let bg = palette().bg
+        let fade = v.style(ui.Style {
+            gradient: .Some(ui.Gradient { from: bg.with_alpha(0.0), to: bg, vertical: false })
+        })
+        v.rect("fade", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, style: fade })
+        v.decorative()
+    })
+    v.decorative()
+}
+
+priv fn mix_channel(a: u32, b: u32, shift: u32, k: f32) -> u32 {
+    let x = ((a >> shift) & 255u32).to_f32()
+    let y = ((b >> shift) & 255u32).to_f32()
+    std.f32.round(x + (y - x) * k).to_u32() << shift
+}
+
+priv fn brand_ink(t: f32) -> ui.Color {
+    let (a, b, k) = if t < 0.55 { (0xFF3D5Eu32, 0xD0186Eu32, t / 0.55) } else { (0xD0186Eu32, 0x6A1BD6u32, (t - 0.55) / 0.45) }
+    ui.Color.from_rgb(mix_channel(a, b, 16u32, k) | mix_channel(a, b, 8u32, k) | mix_channel(a, b, 0u32, k), 1.0)
+}
+
+/// The logo's rounded square with its three-stop gradient from corner to corner, which
+/// ui.Gradient (two stops, along an edge) can't draw.
+pub fn brand_tile<Msg>(mut v: ui.View<Msg>, key: str, size: f32, radius: f32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        // Half the outline, from the top left corner's middle over the top right corner to the
+        // bottom right one's. The other half mirrors it on the diagonal.
+        let far = size - radius
+        for i in 1..BRAND_STEPS + 1u64 {
+            // Strips overlap: cuts that only touch leave pixels between them undrawn.
+            let start = (i - 1u64).to_f32() - 0.25
+            let prev = brand_point(if start > 0.0 { start } else { 0.0 }, radius, far)
+            let p = brand_point(i.to_f32(), radius, far)
+            let ink0 = brand_ink((prev.x + prev.y) / (2.0 * size))
+            let ink1 = brand_ink((p.x + p.y) / (2.0 * size))
+            let prev_m = ui.canvas.Pt.new(prev.y, prev.x)
+            let p_m = ui.canvas.Pt.new(p.y, p.x)
+            let inner = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC
+            c.tri(p, prev_m, prev, ink1, ink0, ink0, inner)
+            c.tri(prev_m, p, p_m, ink0, ink1, ink1, inner)
+        }
+    })
+}
+
+priv const BRAND_STEPS: u64 = 24u64
+
+priv fn brand_point(at: f32, radius: f32, far: f32) -> ui.canvas.Pt {
+    let quarter: f32 = 1.5707963267948966
+    if at < 4.0 {
+        let a = quarter * (0.5 + at / 8.0)
+        return ui.canvas.Pt.new(radius - radius * std.f32.cos(a), radius - radius * std.f32.sin(a))
+    }
+    if at < 8.0 { return ui.canvas.Pt.new(radius + (far - radius) * (at - 4.0) / 4.0, 0.0) }
+    if at < 16.0 {
+        let a = quarter * (at - 8.0) / 8.0
+        return ui.canvas.Pt.new(far + radius * std.f32.sin(a), radius - radius * std.f32.cos(a))
+    }
+    if at < 20.0 { return ui.canvas.Pt.new(far + radius, radius + (far - radius) * (at - 16.0) / 4.0) }
+    let a = quarter * (at - 20.0) / 8.0
+    ui.canvas.Pt.new(far + radius * std.f32.cos(a), far + radius * std.f32.sin(a))
+}

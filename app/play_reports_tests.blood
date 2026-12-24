@@ -1,0 +1,182 @@
+/// History reports against a stub server and a temporary library. Nothing here reaches YouTube.
+namespace ytm
+
+const TRACKING: ytm.innertube.Tracking = ytm.innertube.Tracking {
+    playback_url: "https://www.youtube.com/api/stats/playback?docid=a&len=200"
+    watchtime_url: "https://www.youtube.com/api/stats/watchtime?docid=a&len=200"
+}
+
+priv fn listener() -> AppState {
+    let s = AppState { live: true, signed_in: true, now_ms: 10_000u64 }
+    s.session = .Some(ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("fake"), auth_user: .Some("0"), page_id: .None })
+    let tracks: Vec<ytm.model.Track> = []
+    for id in ["a", "b", "c"] { tracks.push(ytm.model.Track { id: id.clone(), title: id.clone(), artists: "Artist", duration: .Some(200u32) }) }
+    play_queue_from(mut s, move tracks, 0u64)
+    s
+}
+
+/// The player has the current song open and sends its position.
+priv fn hear(mut s: AppState, pos: f32) {
+    let cmds = ui.Cmds.new<Msg>()
+    if s.playback.index() is .Some(i) {
+        s.player_loaded_id = s.playback.queue[i].id.clone()
+        s.player_loaded_gen = s.play_gen
+    }
+    on(mut s, Msg.PlayerTick { pos: pos, duration: 200.0, paused: false }, mut cmds)
+}
+
+/// Report jobs since the last call: "+a" for a start, "-a 40" for a stop after 40 seconds.
+priv fn reports(mut s: AppState) -> str {
+    let out = ""
+    let jobs = std.mem.replace(mut s.jobs, [])
+    for job in jobs {
+        if job is .ReportStarted { id, .. } { out.push("+$id ") }
+        if job is .ReportStopped { play, .. } { out.push("-${play.id} ${ytm.innertube.fmt_seconds(play.seconds)} ") }
+    }
+    out
+}
+
+test "a play is reported once when it starts and once when it is skipped" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    assert reports(mut s) == ""
+    hear(mut s, 0.0)
+    hear(mut s, 1.0)
+    hear(mut s, 42.0)
+    assert reports(mut s) == "+a "
+    on(mut s, Msg.NextTrack, mut cmds)
+    hear(mut s, 0.5)
+    assert reports(mut s) == "-a 42 +b "
+    hear(mut s, 5.0)
+    on(mut s, Msg.StopPlayback, mut cmds)
+    on(mut s, Msg.StopPlayback, mut cmds)
+    assert reports(mut s) == "-b 5 "
+}
+
+test "a song that ends reports its whole length, and repeat one reports each round" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    s.playback.repeat = .One
+    hear(mut s, 199.0)
+    on(mut s, Msg.TrackEnded, mut cmds)
+    hear(mut s, 0.1)
+    assert reports(mut s) == "+a -a 200 +a "
+}
+
+test "late ticks of a finished queue do not count as another play" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayAt { index: 2u64 }, mut cmds)
+    hear(mut s, 199.0)
+    on(mut s, Msg.TrackEnded, mut cmds)
+    hear(mut s, 200.0)
+    assert reports(mut s) == "+c -c 200 "
+}
+
+test "a retry of a failed stream stays one play" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    hear(mut s, 10.0)
+    on(mut s, Msg.PlaybackError, mut cmds)
+    hear(mut s, 11.0)
+    assert reports(mut s) == "+a "
+    on(mut s, Msg.PlaybackError, mut cmds)
+    hear(mut s, 0.1)
+    assert reports(mut s) == "-a 11 +b "
+}
+
+test "a crossfade ends one play and starts the next" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    hear(mut s, 195.0)
+    s.crossfading = true
+    s.crossfade_next_index = 1u64
+    s.crossfade_next_id = "b"
+    on(mut s, Msg.CrossfadeSwitched, mut cmds)
+    hear(mut s, 3.0)
+    assert reports(mut s) == "+a -a 200 +b "
+}
+
+test "nothing is reported when the setting is off, signed out or without a window" {
+    for mode in 0u64..3u64 {
+        let s = listener()
+        let cmds = ui.Cmds.new<Msg>()
+        if mode == 0u64 { s.report_history = false }
+        if mode == 1u64 { s.signed_in = false }
+        if mode == 2u64 { s.headless = true }
+        hear(mut s, 40.0)
+        on(mut s, Msg.NextTrack, mut cmds)
+        assert reports(mut s) == ""
+    }
+}
+
+test "the stop report carries the token, the real time and the known links of its play" {
+    let s = listener()
+    let cmds = ui.Cmds.new<Msg>()
+    hear(mut s, 0.1)
+    on(mut s, Msg.PlayReportOpened { seq: s.report.seq, id: "a", cpn: "TOKEN", tracking: TRACKING }, mut cmds)
+    s.jobs.clear()
+    s.now_ms += 90_000u64
+    hear(mut s, 60.0)
+    on(mut s, Msg.NextTrack, mut cmds)
+    let found = false
+    for job in s.jobs {
+        if job is .ReportStopped { play, .. } {
+            found = true
+            assert play.cpn == "TOKEN"
+            assert play.real_time == 90.0
+            assert play.tracking is .Some(_)
+        }
+    }
+    assert found
+    // A token that arrives after its song ended is not used for the next song.
+    let old = s.report.seq
+    hear(mut s, 0.1)
+    on(mut s, Msg.PlayReportOpened { seq: old, id: "a", cpn: "LATE", tracking: TRACKING }, mut cmds)
+    assert s.report.cpn.is_empty()
+}
+
+/// Sends one start and one stop to a stub that answers `status`; returns the requests, then how many
+/// own plays the library has.
+priv fn deliver(status: u16, seconds: f64) -> (Vec<str>, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsqlite.Error, std.sys.IoError, std.Malformed } {
+    let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-report")?
+    defer { std.r#test.TempDir.close_quiet(move td) }
+    let root = std.r#test.TempDir.path(td)
+    let env = std.sys.EnvMap.empty().set("XDG_DATA_HOME", root)?
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Get, http.StubMatch.Any, status, ""))
+    provide { std.sys.Env.Fixed(move env) } {
+        let sent: Vec<str> = []
+        provide { http.Client.Stub(move cfg) } {
+            let session = ytm.auth.Session { cookie_header: "SID=fake", sapisid: .None, auth_user: .Some("0"), page_id: .None }
+            let _ = send_play_started(session, "a", TRACKING, "TOKEN")
+            let play = StoppedPlay { id: "a", seconds: seconds, real_time: seconds + 5.0, cpn: "TOKEN", tracking: .None }
+            let _ = send_play_stopped(session, play, TRACKING, "TOKEN")
+            for req in http.ClientStubCtrl.requests() {
+                let cookie = req.headers.get("cookie") is .Some("SID=fake")
+                sent.push(if cookie { req.url.clone() } else { "no cookie" })
+            }
+        }
+        let lib = ytm.offline.Library.open_default()?
+        defer ytm.offline.Library.close(move lib)
+        let own = if lib.reported_since(0i64)?.contains("a") { 1u64 } else { 0u64 }
+        (sent, own)
+    }
+}
+
+test "accepted reports go to the stats links and are kept as own plays" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let (sent, own) = deliver(204u16, 42.0)?
+        assert sent.len() == 2u64
+        assert sent[0] == "https://www.youtube.com/api/stats/playback?docid=a&len=200&ver=2&c=WEB_REMIX&cpn=TOKEN&cmt=199&el=detailpage"
+        assert sent[1] == "https://www.youtube.com/api/stats/watchtime?docid=a&len=200&ver=2&c=WEB_REMIX&cpn=TOKEN&cmt=42&el=detailpage&st=0&et=42&rt=47"
+        assert own == 1u64
+    }
+}
+
+test "short listens send no time and refused reports are not kept" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let (sent, own) = deliver(403u16, 12.0)?
+        assert sent.len() == 1u64
+        assert own == 0u64
+    }
+}

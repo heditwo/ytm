@@ -1,0 +1,76 @@
+namespace ui.pixel_snap_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+@derive(Copy)
+struct App {}
+
+priv fn draw_box(_s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)), pad: ui.Insets.all(10.0) })
+    let ink = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
+        v.rect("box", ui.Box { w: .Fixed { pt: 21.0 }, h: .Fixed { pt: 21.0 }, style: ink })
+    })
+}
+
+test "at 125% a box between pixels moves onto them instead of blurring" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(80.0, 80.0, "snap", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        if !sh.is_open() { return }
+        defer sh.close()
+        assert sh.set_ui_scale(1250u64)
+        let sc = ui.Scene.new<Msg>(80.0, 80.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, App {}, mut sh, |s, mut v| draw_box(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        let px: buf<u8> = std.buf.filled<u8>(100u64 * 100u64 * 4u64, 0u8)
+        let n = {
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 100u64 * 100u64 * 4u64)
+            sh.read_pixels(mut dst)
+        }
+        assert n == 100u64 * 100u64 * 4u64
+        let lit: u64 = 0u64
+        for x in 0..100u64 {
+            let value = px[(25u64 * 100u64 + x) * 4u64]
+            assert value < 8u8 || value > 247u8
+            if value > 247u8 { lit += 1u64 }
+        }
+        assert lit == 26u64
+    }
+}
+
+priv fn draw_pause(_s: App, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
+        v.svg_icon("bar", 40.0, ui.SvgIcon { name: "bar", view: 24.0, body: r#"<rect x="4" y="4" width="12" height="16" rx="1"/>"# }, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+    })
+}
+
+test "triangles of one filled shape leave no gap between them" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64] {
+            let sh = ui.Window.open(40.0, 40.0, "seam", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+            if !sh.is_open() { return }
+            defer sh.close()
+            if scale != 1000u64 { assert sh.set_ui_scale(scale) }
+            let sc = ui.Scene.new<Msg>(40.0, 40.0)
+            sc.invalidate()
+            let kind = ui.Scene.step_host_with(mut sc, App {}, mut sh, |s, mut v| draw_pause(s, mut v))
+            let _ = ui.Window.present(mut sh, mut sc, kind, false)
+            let w = 40u64 * scale / 1000u64
+            let px: buf<u8> = std.buf.filled<u8>(w * w * 4u64, 0u8)
+            let n = {
+                let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, w * w * 4u64)
+                sh.read_pixels(mut dst)
+            }
+            assert n == w * w * 4u64
+            // The bar spans x 6.7..26.7 and y 6.7..33.3 in points.
+            for y in (9u64 * scale / 1000u64)..(31u64 * scale / 1000u64) {
+                for x in (9u64 * scale / 1000u64)..(24u64 * scale / 1000u64) {
+                    assert px[(y * w + x) * 4u64] > 247u8
+                }
+            }
+        }
+    }
+}

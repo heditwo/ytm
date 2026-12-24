@@ -1,0 +1,6 @@
+namespace app_tests
+
+test "closure literal passed to generic helper from another package" {
+    let x: u64 = lib.call_generic(41u64, { v => v + 1u64 })
+    assert x == 42u64
+}

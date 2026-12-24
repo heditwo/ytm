@@ -1,0 +1,433 @@
+namespace ytm.innertube
+
+@derive(Copy, Eq)
+pub enum Rating {
+    Like
+    Dislike
+    Unrated
+}
+
+@derive(Eq)
+pub enum WriteCheck {
+    Ok
+    Rejected { detail: str }
+}
+
+@derive(Eq)
+pub enum RateTarget {
+    Video { id: str }
+    Playlist { id: str }
+}
+
+pub fn rating_endpoint(rating: Rating) -> str {
+    match rating {
+        .Like => "like/like"
+        .Dislike => "like/dislike"
+        .Unrated => "like/removelike"
+    }
+}
+
+pub fn rate_body(target: RateTarget) -> str {
+    let body = "{\"target\":{"
+    match target {
+        .Video { id } => {
+            body.push("\"videoId\":")
+            body.push(std.json.encode(id))
+        }
+        .Playlist { id } => {
+            body.push("\"playlistId\":")
+            body.push(std.json.encode(id))
+        }
+    }
+    body.push("}}")
+    body
+}
+
+pub fn rate_video_body(video_id: str) -> str {
+    rate_body(.Video { id: video_id.clone() })
+}
+
+pub fn rate_playlist_body(playlist_id: str) -> str {
+    rate_body(.Playlist { id: playlist_id.clone() })
+}
+
+pub fn feedback_body(tokens: Vec<str>) -> str {
+    let body = "{\"feedbackTokens\":["
+    let first = true
+    for token in tokens {
+        if !first { body.push(",") }
+        body.push(std.json.encode(token))
+        first = false
+    }
+    body.push("]}")
+    body
+}
+
+pub fn channel_ids_body(channel_ids: Vec<str>) -> str {
+    let body = "{\"channelIds\":["
+    let first = true
+    for id in channel_ids {
+        if !first { body.push(",") }
+        body.push(std.json.encode(id))
+        first = false
+    }
+    body.push("]}")
+    body
+}
+
+pub fn subscribe_body(channel_id: str) -> str {
+    let body = "{\"channelIds\":["
+    body.push(std.json.encode(channel_id))
+    body.push("]}")
+    body
+}
+
+pub fn unsubscribe_body(channel_id: str) -> str {
+    let body = "{\"channelIds\":["
+    body.push(std.json.encode(channel_id))
+    body.push("]}")
+    body
+}
+
+pub fn add_to_playlist_body(playlist_id: str, video_id: str) -> str {
+    let body = "{\"playlistId\":"
+    body.push(std.json.encode(playlist_id))
+    body.push(",\"actions\":[{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":")
+    body.push(std.json.encode(video_id))
+    body.push("}]}")
+    body
+}
+
+pub fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id: str) -> str {
+    let body = "{\"playlistId\":"
+    body.push(std.json.encode(playlist_id))
+    body.push(",\"actions\":[{\"action\":\"ACTION_REMOVE_VIDEO\",\"removedVideoId\":")
+    body.push(std.json.encode(video_id))
+    body.push(",\"setVideoId\":")
+    body.push(std.json.encode(set_video_id))
+    body.push("}]}")
+    body
+}
+
+pub fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_video_id: Option<str>) -> str {
+    let body = "{\"playlistId\":"
+    body.push(std.json.encode(playlist_id))
+    body.push(",\"actions\":[{\"action\":\"ACTION_MOVE_VIDEO_BEFORE\",\"setVideoId\":")
+    body.push(std.json.encode(set_video_id))
+    if before_set_video_id is .Some(before) {
+        body.push(",\"movedSetVideoIdSuccessor\":")
+        body.push(std.json.encode(before))
+    }
+    body.push("}]}")
+    body
+}
+
+pub fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str>) -> str {
+    let body = "{\"title\":"
+    body.push(std.json.encode(title))
+    body.push(",\"description\":\"\",\"privacyStatus\":")
+    body.push(std.json.encode(privacy_status))
+    if video_ids.len() > 0 {
+        body.push(",\"videoIds\":[")
+        let first = true
+        for id in video_ids {
+            if !first { body.push(",") }
+            body.push(std.json.encode(id))
+            first = false
+        }
+        body.push("]")
+    }
+    body.push("}")
+    body
+}
+
+pub fn rename_playlist_body(playlist_id: str, title: str) -> str {
+    let body = "{\"playlistId\":"
+    body.push(std.json.encode(playlist_id))
+    body.push(",\"actions\":[{\"action\":\"ACTION_SET_PLAYLIST_NAME\",\"playlistName\":")
+    body.push(std.json.encode(title))
+    body.push("}]}")
+    body
+}
+
+pub fn delete_playlist_body(playlist_id: str) -> str {
+    let body = "{\"playlistId\":"
+    body.push(std.json.encode(playlist_id))
+    body.push("}")
+    body
+}
+
+pub fn validate_playlist_title(title: str) -> Option<str> {
+    let trimmed = title.trim()
+    if trimmed.len() == 0 { return .None }
+    if trimmed.contains("<") || trimmed.contains(">") { return .None }
+    .Some(trimmed.clone())
+}
+
+pub fn check_write_response(endpoint: str, text: str) -> WriteCheck {
+    let root = parse_json(text) catch {
+        Error.Transport { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Status { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Parse { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Io { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Process { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Challenge { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.NotPlayable { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.NoStream { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+        Error.Action { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+    }
+    if field(root, "error") is .Some(err) {
+        if field(err, "message") is .Some(msg) {
+            let detail = str_of(msg)
+            return WriteCheck.Rejected { detail: detail }
+        }
+    }
+    if field(root, "actions") is .Some(actions) {
+        if element(actions, 0) is .Some(first) {
+            if field(first, "showEngagementPanelEndpoint") is .Some(_) {
+                return WriteCheck.Rejected { detail: "confirmation required by YouTube" }
+            }
+        }
+    }
+    if field_str(root, "status") is .Some(status) {
+        if status != "STATUS_SUCCEEDED" {
+            return WriteCheck.Rejected { detail: "${endpoint} failed: ${status}" }
+        }
+    }
+    WriteCheck.Ok
+}
+
+priv fn feedback_token_from_endpoint(ep: std.json.Value) -> Option<str> {
+    if field(ep, "feedbackEndpoint") is .Some(fb) {
+        if field_str(fb, "feedbackToken") is .Some(token) {
+            if token.len() > 0 { return .Some(token) }
+        }
+    }
+    .None
+}
+
+priv fn toggle_token_from_renderer(ri: std.json.Value, save: bool) -> Option<str> {
+    if field(ri, "menu") is .Some(menu) {
+        if field(menu, "menuRenderer") is .Some(renderer) {
+            if field(renderer, "items") is .Some(items) {
+                for i in 0..std.json.Value.len(items) {
+                    if element(items, i) is .Some(item) {
+                        if field(item, "toggleMenuServiceItemRenderer") is .Some(toggle) {
+                            let default_text = if field(toggle, "defaultText") is .Some(tv) { text_runs(tv) } else { "" }
+                            let toggled_text = if field(toggle, "toggledText") is .Some(tv) { text_runs(tv) } else { "" }
+                            let dl = std.text.lower(default_text)
+                            let tl = std.text.lower(toggled_text)
+                            let default_lib = dl.contains("library")
+                            let toggled_lib = tl.contains("library")
+                            if !default_lib && !toggled_lib { continue }
+                            if save {
+                                if default_lib && (dl.contains("save") || dl.contains("add")) {
+                                    if field(toggle, "defaultServiceEndpoint") is .Some(ep) {
+                                        if feedback_token_from_endpoint(ep) is .Some(token) {
+                                            return .Some(token)
+                                        }
+                                    }
+                                }
+                                if toggled_lib && (tl.contains("save") || tl.contains("add")) {
+                                    if field(toggle, "toggledServiceEndpoint") is .Some(ep) {
+                                        if feedback_token_from_endpoint(ep) is .Some(token) {
+                                            return .Some(token)
+                                        }
+                                    }
+                                }
+                            } else {
+                                if toggled_lib && tl.contains("remove") {
+                                    if field(toggle, "toggledServiceEndpoint") is .Some(ep) {
+                                        if feedback_token_from_endpoint(ep) is .Some(token) {
+                                            return .Some(token)
+                                        }
+                                    }
+                                }
+                                if default_lib && dl.contains("remove") {
+                                    if field(toggle, "defaultServiceEndpoint") is .Some(ep) {
+                                        if feedback_token_from_endpoint(ep) is .Some(token) {
+                                            return .Some(token)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_item_feedback_token(v: std.json.Value, video_id: str, save: bool) -> Option<str> {
+    match v {
+        .Object { values, .. } => {
+            if field(v, "musicResponsiveListItemRenderer") is .Some(ri) {
+                if responsive_video_id(ri) is .Some(id) {
+                    if id == video_id {
+                        if toggle_token_from_renderer(ri, save) is .Some(token) {
+                            return .Some(token)
+                        }
+                    }
+                }
+            }
+            for i in 0..std.buf.len(values) {
+                let child = std.buf.get(values, i)
+                if find_item_feedback_token(child, video_id, save) is .Some(token) {
+                    return .Some(token)
+                }
+            }
+            .None
+        }
+        .List { items } => {
+            for i in 0..std.buf.len(items) {
+                let child = std.buf.get(items, i)
+                if find_item_feedback_token(child, video_id, save) is .Some(token) {
+                    return .Some(token)
+                }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+pub fn library_feedback_token(text: str, video_id: str, save: bool) -> Option<str> {
+    let root = parse_json(text) catch {
+        Error.Transport { .. } => return .None,
+        Error.Status { .. } => return .None,
+        Error.Parse { .. } => return .None,
+        Error.Io { .. } => return .None,
+        Error.Process { .. } => return .None,
+        Error.Challenge { .. } => return .None,
+        Error.NotPlayable { .. } => return .None,
+        Error.NoStream { .. } => return .None,
+        Error.Action { .. } => return .None,
+    }
+    find_item_feedback_token(root, video_id, save)
+}
+
+priv fn send_edit(session: ytm.auth.Session, endpoint: str, body: str) -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    let text = request(endpoint, body, .Some(session.clone()))?
+    match check_write_response(endpoint, text) {
+        .Ok => text,
+        .Rejected { detail } => fail Error.Action { detail: detail },
+    }
+}
+
+pub fn set_rating(session: ytm.auth.Session, target: RateTarget, rating: Rating) needs { http.Client, std.sys.Clock } fails { Error } {
+    let endpoint = rating_endpoint(rating)
+    let body = rate_body(target)
+    let _ = send_edit(session, endpoint, body)?
+}
+
+pub fn like(session: ytm.auth.Session, video_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = set_rating(session, .Video { id: video_id.clone() }, .Like)?
+}
+
+pub fn dislike(session: ytm.auth.Session, video_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = set_rating(session, .Video { id: video_id.clone() }, .Dislike)?
+}
+
+pub fn remove_like(session: ytm.auth.Session, video_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = set_rating(session, .Video { id: video_id.clone() }, .Unrated)?
+}
+
+pub fn rate_playlist(session: ytm.auth.Session, playlist_id: str, rating: Rating) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = set_rating(session, .Playlist { id: playlist_id.clone() }, rating)?
+}
+
+pub fn add_playlist_to_library(session: ytm.auth.Session, playlist_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = rate_playlist(session, playlist_id, .Like)?
+}
+
+pub fn remove_playlist_from_library(session: ytm.auth.Session, playlist_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = rate_playlist(session, playlist_id, .Unrated)?
+}
+
+pub fn add_album_to_library(session: ytm.auth.Session, playlist_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = rate_playlist(session, playlist_id, .Like)?
+}
+
+pub fn remove_album_from_library(session: ytm.auth.Session, playlist_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let _ = rate_playlist(session, playlist_id, .Unrated)?
+}
+
+pub fn edit_library_feedback(session: ytm.auth.Session, tokens: Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = feedback_body(tokens)
+    let _ = send_edit(session, "feedback", body)?
+}
+
+pub fn create_playlist(
+    session: ytm.auth.Session,
+    title: str,
+    privacy_status: str,
+    video_ids: Vec<str>,
+) -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    let title_ok = match validate_playlist_title(title) {
+        .Some(t) => t,
+        .None => fail Error.Parse { detail: "invalid playlist name" },
+    }
+    let body = create_playlist_body(title_ok, privacy_status, video_ids)
+    let text = send_edit(session, "playlist/create", body)?
+    let root = parse_json(text)?
+    match field_str(root, "playlistId") {
+        .Some(id) => id,
+        .None => fail Error.Parse { detail: "no playlist id in reply" },
+    }
+}
+
+pub fn rename_playlist(session: ytm.auth.Session, playlist_id: str, title: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let title_ok = match validate_playlist_title(title) {
+        .Some(t) => t,
+        .None => fail Error.Parse { detail: "invalid playlist name" },
+    }
+    let body = rename_playlist_body(playlist_id, title_ok)
+    let _ = send_edit(session, "browse/edit_playlist", body)?
+}
+
+pub fn delete_playlist(session: ytm.auth.Session, playlist_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = delete_playlist_body(playlist_id)
+    let _ = send_edit(session, "playlist/delete", body)?
+}
+
+pub fn add_to_playlist(session: ytm.auth.Session, playlist_id: str, video_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = add_to_playlist_body(playlist_id, video_id)
+    let _ = send_edit(session, "browse/edit_playlist", body)?
+}
+
+pub fn remove_from_playlist(
+    session: ytm.auth.Session,
+    playlist_id: str,
+    video_id: str,
+    set_video_id: str,
+) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = remove_from_playlist_body(playlist_id, video_id, set_video_id)
+    let _ = send_edit(session, "browse/edit_playlist", body)?
+}
+
+pub fn move_playlist_item(
+    session: ytm.auth.Session,
+    playlist_id: str,
+    set_video_id: str,
+    before_set_video_id: Option<str>,
+) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = move_playlist_item_body(playlist_id, set_video_id, before_set_video_id)
+    let _ = send_edit(session, "browse/edit_playlist", body)?
+}
+
+pub fn subscribe(session: ytm.auth.Session, channel_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = subscribe_body(channel_id)
+    let _ = send_edit(session, "subscription/subscribe", body)?
+}
+
+pub fn unsubscribe(session: ytm.auth.Session, channel_id: str) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = unsubscribe_body(channel_id)
+    let _ = send_edit(session, "subscription/unsubscribe", body)?
+}
+
+pub fn unsubscribe_artists(session: ytm.auth.Session, channel_ids: Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = channel_ids_body(channel_ids)
+    let _ = send_edit(session, "subscription/unsubscribe", body)?
+}

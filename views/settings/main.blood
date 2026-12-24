@@ -1,0 +1,474 @@
+namespace ytm.views.settings
+
+priv fn cover_sq(mut v: ui.View<Msg>, key: str, seed: str, size: f32, radius: f32) {
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.placeholder_color(seed)), radius: radius, corners: .Rounded })
+    v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+}
+
+priv fn fake_header(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let sep_st = v.style(ui.Style { bg: .Some(separator_color()) })
+    let bar_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.col("fake-header", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, style: bar_st }, |mut v| {
+        v.row("fake-header-row", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 51.0 }
+            pad: ui.Insets { left: 30.0, top: 0.0, right: 16.0, bottom: 0.0 }
+            gap: 12.0
+            align: .Center
+        }, |mut v| {
+            v.row("fake-brand", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                let logo_st = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: ui.Color.from_rgb(0xFF3D5Eu32, 1.0)
+                        to: ui.Color.from_rgb(0x7A1BD6u32, 1.0)
+                        vertical: false
+                    })
+                    radius: 7.0
+                    corners: .Rounded
+                })
+                v.col("brand-logo", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: logo_st, align: .Center, justify: .Center }, |mut _v| {})
+                let brand_st = v.style(ui.Style { font: ytm.theme.font(15.5, 650u16), color: .Some(pal.text) })
+                v.label_styled("YouTube Music", brand_st)
+            })
+            let back_st = v.style(ui.Style {
+                bg: .Some(pal.card)
+                border_w: 1.0
+                border: .Some(card_border_color())
+                corners: .Circle
+                radius: 16.0
+            })
+            v.col("fake-back", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: back_st, align: .Center, justify: .Center }, |mut v| {
+                ytm.icons.draw(mut v, "glyph", .Back, 18.0, pal.text)
+            })
+            v.row("fake-center", ui.Box { w: .Fill, h: .Fill, min_w: 0.0, align: .Center, justify: .Center }, |mut v| {
+                let search_st = v.style(ui.Style {
+                    bg: .Some(pal.card)
+                    border_w: 1.0
+                    border: .Some(card_border_color())
+                    radius: 18.0
+                })
+                v.row("fake-search", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 36.0 }
+                    max_w: 500.0
+                    min_w: 0.0
+                    pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                    gap: 8.0
+                    align: .Center
+                    style: search_st
+                }, |mut v| {
+                    ytm.icons.draw(mut v, "glyph", .Search, 16.0, pal.text_secondary)
+                    let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
+                    v.label_styled("Search songs", st)
+                })
+            })
+            v.row("fake-trailing", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                let status_st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                v.label_styled("Starting…  Sleep in 18:42", status_st)
+                let set_st = v.style(ui.Style {
+                    bg: .Some(pal.card)
+                    border_w: 1.0
+                    border: .Some(card_border_color())
+                    corners: .Circle
+                    radius: 16.0
+                })
+                v.col("fake-settings", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: set_st, align: .Center, justify: .Center }, |mut v| {
+                    ytm.icons.draw(mut v, "glyph", .Settings, 17.0, pal.text)
+                })
+                let acc_st = v.style(ui.Style {
+                    bg: .Some(pal.card)
+                    border_w: 1.0
+                    border: .Some(card_border_color())
+                    radius: 16.0
+                })
+                v.row("fake-account", ui.Box {
+                    w: .Hug
+                    h: .Fixed { pt: 32.0 }
+                    pad: ui.Insets.xy(16.0, 0.0)
+                    align: .Center
+                    justify: .Center
+                    style: acc_st
+                }, |mut v| {
+                    let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text) })
+                    v.label_styled("Sign out", st)
+                })
+            })
+        })
+        v.rect("header-sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st })
+    })
+}
+
+priv fn fake_nav_item(mut v: ui.View<Msg>, label: str, icon: ytm.icons.Icon, active: bool) {
+    let pal = ytm.theme.palette()
+    let ink = if active { pal.text } else { pal.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { active_fill() } else { ui.Color.clear() })
+        radius: 8.0
+    })
+    v.row("nav", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 40.0 }
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+        gap: 12.0
+        align: .Center
+        style: st
+    }, |mut v| {
+        ytm.icons.draw(mut v, "glyph", icon, 18.0, ink)
+        let txt_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(ink) })
+        v.label_styled(label, txt_st)
+    })
+}
+
+priv fn fake_sidebar(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0 })
+    let names = ["Home", "Explore", "Recently played", "Liked songs", "Library", "Downloads"]
+    let glyphs = [
+        ytm.icons.Icon.Home,
+        ytm.icons.Icon.Explore,
+        ytm.icons.Icon.Recent,
+        ytm.icons.Icon.Heart,
+        ytm.icons.Icon.Library,
+        ytm.icons.Icon.Download,
+    ]
+    let saved_titles = ["Late Night Drive", "Deep Focus", "Discovery", "Random Access Me...", "Road Trip Classics"]
+    let saved_seeds = ["PL_late_night", "PL_focus", "MPREb_discovery", "MPREb_ram", "PL_roadtrip"]
+    v.col("fake-sidebar-wrap", ui.Box {
+        w: .Fixed { pt: 236.0 }
+        h: .Fill
+        min_h: 0.0
+        pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 12.0 }
+    }, |mut v| {
+        v.col("fake-sidebar", ui.Box {
+            w: .Fill
+            h: .Fill
+            min_h: 0.0
+            pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 }
+            style: card_st
+        }, |mut v| {
+            v.col("fake-nav", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                gap: 2.0
+            }, |mut v| {
+                for i in 0..6u64 {
+                    fake_nav_item(mut v, names[i], glyphs[i], false)
+                }
+            })
+            v.col("fake-sidebar-div", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 }
+            }, |mut v| {
+                let line = v.style(ui.Style { bg: .Some(separator_color()) })
+                v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+            })
+            v.col("fake-playlists-title", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 6.0 }
+            }, |mut v| {
+                let st = v.style(ui.Style { font: ytm.theme.font(11.5, 600u16), color: .Some(pal.text_secondary) })
+                v.label_styled("Playlists", st)
+            })
+            v.scroll("fake-saved-scroll", ui.Box {
+                w: .Fill
+                h: .Fill
+                min_h: 0.0
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+            }, |mut v| {
+                for i in 0..5u64 {
+                    v.row("saved", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 44.0 }
+                        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+                        gap: 10.0
+                        align: .Center
+                    }, |mut v| {
+                        cover_sq(mut v, "cover", saved_seeds[i], 34.0, 5.0)
+                        let f = ytm.theme.font(13.0, 400u16)
+                        let label = ytm.theme.fit_text(mut v, saved_titles[i], f, 144.0)
+                        let st = v.style(ui.Style { font: f, color: .Some(pal.text_secondary) })
+                        v.label_styled(label, st)
+                    })
+                }
+            })
+            v.col("fake-sidebar-footer-div", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 }
+            }, |mut v| {
+                let line = v.style(ui.Style { bg: .Some(separator_color()) })
+                v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+            })
+            v.col("fake-sidebar-footer", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+            }, |mut v| {
+                fake_nav_item(mut v, "Settings", .Settings, true)
+            })
+        })
+    })
+}
+
+priv fn fake_right_panel(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let titles = [
+        "One More Time",
+        "Harder, Better, Faster, Stronger",
+        "Instant Crush (feat. Julian Casablancas)",
+        "Around the World",
+        "Digital Love",
+        "Veridis Quo",
+        "Something About Us",
+        "Get Lucky (feat. Pharrell Williams)",
+    ]
+    let subs = [
+        "Daft Punk • Discovery",
+        "Daft Punk • Discovery",
+        "Daft Punk, Julian Casablancas • Random Access Memories",
+        "Daft Punk • Homework",
+        "Daft Punk • Discovery",
+        "Daft Punk • Discovery",
+        "Daft Punk • Discovery",
+        "Daft Punk, Pharrell Williams, Nile Rodgers • Random Access Memories",
+    ]
+    let secs: [u32; 8] = [320u32, 224u32, 337u32, 429u32, 301u32, 345u32, 232u32, 369u32]
+    let seeds = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    v.col("fake-right-wrap", ui.Box {
+        w: .Fixed { pt: 352.0 }
+        h: .Fill
+        min_h: 0.0
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 }
+    }, |mut v| {
+        let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0 })
+        v.col("fake-right-card", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: card_st }, |mut v| {
+            v.row("fake-queue-head", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 48.0 }
+                pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
+                gap: 8.0
+                align: .Center
+            }, |mut v| {
+                v.row("fake-queue-tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                    let on_st = v.style(ui.Style { bg: .Some(active_fill()), radius: 7.0 })
+                    v.row("tab-on", ui.Box {
+                        w: .Hug
+                        h: .Fixed { pt: 26.0 }
+                        pad: ui.Insets.xy(12.0, 0.0)
+                        align: .Center
+                        style: on_st
+                    }, |mut v| {
+                        let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text) })
+                        v.label_styled("Up next", st)
+                    })
+                    v.row("tab-off", ui.Box {
+                        w: .Hug
+                        h: .Fixed { pt: 26.0 }
+                        pad: ui.Insets.xy(12.0, 0.0)
+                        align: .Center
+                    }, |mut v| {
+                        let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                        v.label_styled("Lyrics", st)
+                    })
+                })
+                v.spacer("grow", .Fill, .Fixed { pt: 1.0 })
+                let clr_st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+                v.label_styled("Clear", clr_st)
+            })
+            v.col("fake-queue-rows", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
+                gap: 2.0
+            }, |mut v| {
+                for i in 0..8u64 {
+                    v.row("queue-row", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 44.0 }
+                        pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                        gap: 10.0
+                        align: .Center
+                    }, |mut v| {
+                        cover_sq(mut v, "queue-cover", seeds[i], 34.0, 5.0)
+                        v.col("queue-text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                            let f1 = ytm.theme.font(13.0, 400u16)
+                            let title = ytm.theme.fit_text(mut v, titles[i], f1, 174.0)
+                            let st1 = v.style(ui.Style { font: f1, color: .Some(if i == 1u64 { pal.accent } else { pal.text }) })
+                            v.label_styled(title, st1)
+                            let f2 = ytm.theme.font(12.0, 500u16)
+                            let sub = ytm.theme.fit_text(mut v, subs[i], f2, 174.0)
+                            let st2 = v.style(ui.Style { font: f2, color: .Some(pal.text_secondary) })
+                            v.label_styled(sub, st2)
+                        })
+                        let f3 = ytm.theme.font(12.0, 500u16)
+                        let dur = ytm.theme.duration_text(secs[i])
+                        let st3 = v.style(ui.Style { font: f3, color: .Some(pal.text_secondary) })
+                        v.label_styled(dur, st3)
+                    })
+                }
+            })
+        })
+    })
+}
+
+priv fn fake_player(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { bg: .Some(pal.card) })
+    v.row("fake-player", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 84.0 }
+        pad: ui.Insets.xy(16.0, 0.0)
+        gap: 24.0
+        align: .Center
+        style: st
+    }, |mut v| {
+        v.row("fake-now", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+            cover_sq(mut v, "now-cover", "b", 52.0, 5.0)
+            v.col("now-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                let f1 = ytm.theme.font(13.0, 400u16)
+                let title = ytm.theme.fit_text(mut v, "Harder, Better, Faster, Stronger", f1, 172.0)
+                let st1 = v.style(ui.Style { font: f1, color: .Some(pal.text) })
+                v.label_styled(title, st1)
+                let f2 = ytm.theme.font(12.0, 500u16)
+                let st2 = v.style(ui.Style { font: f2, color: .Some(pal.text_secondary) })
+                v.label_styled("Daft Punk", st2)
+            })
+            v.col("now-heart", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                ytm.icons.draw(mut v, "glyph", .Heart, 18.0, pal.text_secondary)
+            })
+        })
+        v.col("fake-center-player", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 6.0, align: .Center }, |mut v| {
+            v.row("fake-controls", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                ytm.icons.draw(mut v, "shuffle", .Shuffle, 18.0, pal.text)
+                ytm.icons.draw(mut v, "prev", .Prev, 18.0, pal.text)
+                let play_st = v.style(ui.Style { bg: .Some(pal.text), corners: .Circle, radius: 22.0 })
+                v.col("play", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: play_st }, |mut v| {
+                    ytm.icons.draw(mut v, "glyph", .Pause, 22.0, pal.bg)
+                })
+                ytm.icons.draw(mut v, "next", .Next, 18.0, pal.text)
+                ytm.icons.draw(mut v, "repeat", .Repeat, 18.0, pal.text)
+            })
+            let bar_w = 316.0
+            v.row("fake-progress", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .Center }, |mut v| {
+                let mono_r = ytm.theme.mono_aligned(12.0, .Right)
+                let st1 = v.style(ui.Style { font: mono_r, color: .Some(pal.text_secondary) })
+                v.text_box("elapsed", "1:29", .Fixed { pt: 52.0 }, .Hug, st1)
+                let root = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                v.stack("fake-bar", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 22.0 }, style: root }, |mut v| {
+                    v.row("bar-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                        let tr_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x27282Cu32, 1.0)), corners: .Capsule, clip_children: true })
+                        v.row("bar-track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: tr_st }, |mut v| {
+                            let fl_st = v.style(ui.Style { bg: .Some(pal.accent), corners: .Capsule })
+                            v.rect("bar-fill", ui.Box { w: .Fixed { pt: 126.4 }, h: .Fill, style: fl_st })
+                        })
+                    })
+                })
+                let mono_l = ytm.theme.mono(12.0)
+                let st2 = v.style(ui.Style { font: mono_l, color: .Some(pal.text_secondary) })
+                v.text_box("total", "3:44", .Fixed { pt: 52.0 }, .Hug, st2)
+            })
+        })
+        v.row("fake-volume", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 8.0, align: .Center, justify: .End }, |mut v| {
+            ytm.icons.draw(mut v, "vol", .VolumeHigh, 18.0, pal.text)
+            let root = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.stack("fake-vol-slider", ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 22.0 }, style: root }, |mut v| {
+                v.row("vol-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                    let tr_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x27282Cu32, 1.0)), corners: .Capsule, clip_children: true })
+                    v.row("vol-track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: tr_st }, |mut v| {
+                        let fl_st = v.style(ui.Style { bg: .Some(pal.accent), corners: .Capsule })
+                        v.rect("vol-fill", ui.Box { w: .Fixed { pt: 154.0 }, h: .Fill, style: fl_st })
+                    })
+                })
+                v.row("knob-row", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    style: v.style(ui.Style { pad: ui.Insets { left: 148.0, top: 5.0, right: 0.0, bottom: 5.0 } })
+                }, |mut v| {
+                    let kr = v.style(ui.Style { bg: .Some(pal.knob), corners: .Circle, radius: 6.0, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.24 })
+                    v.rect("knob", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: kr })
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_frame(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.col("frame-root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        fake_header(mut v)
+        v.row("frame-body", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            fake_sidebar(mut v)
+            v.col("frame-content", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+                view(s, mut v, v.vp().w)
+            })
+            fake_right_panel(mut v)
+        })
+        fake_player(mut v)
+    })
+}
+
+priv fn draw_content(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.col("content-root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        view(s, mut v, v.vp().w)
+    })
+}
+
+priv fn state_for_dev(pick_quality: i64) -> State {
+    let s = fixture_settings()
+    if pick_quality >= 0i64 {
+        let _ = update(mut s, Msg.PickAudioQuality { index: pick_quality.to_u64() })
+    }
+    s
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let snap_path = ""
+    let content_path = ""
+    let page_path = ""
+    let pick_quality = -1i64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--snap" && i + 1u64 < args.len() {
+            snap_path = args[i + 1u64]
+            i += 2u64
+        } else if arg == "--content" && i + 1u64 < args.len() {
+            content_path = args[i + 1u64]
+            i += 2u64
+        } else if arg == "--page" && i + 1u64 < args.len() {
+            page_path = args[i + 1u64]
+            i += 2u64
+        } else if arg == "--pick-quality" && i + 1u64 < args.len() {
+            pick_quality = std.num.parse_i64(args[i + 1u64].trim()) ?? -1i64
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    if snap_path.is_empty() && content_path.is_empty() && page_path.is_empty() { return 2u8 }
+    provide { ui.WindowHost } {
+        let ok = true
+        if !snap_path.is_empty() {
+            let s = state_for_dev(pick_quality)
+            if !ytm.theme.snapshot(snap_path, 1120.0, 740.0, s, draw_frame) { ok = false }
+        }
+        if !content_path.is_empty() {
+            let s = state_for_dev(pick_quality)
+            if !ytm.theme.snapshot(content_path, 900.0, 650.0, s, draw_content) { ok = false }
+        }
+        if !page_path.is_empty() {
+            let s = state_for_dev(pick_quality)
+            if !ytm.theme.snapshot(page_path, 900.0, 1900.0, s, draw_content) { ok = false }
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

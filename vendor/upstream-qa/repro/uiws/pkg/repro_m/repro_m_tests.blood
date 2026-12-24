@@ -1,0 +1,6 @@
+namespace repro.m_tests
+
+test "ui.Font exposes a line height control" {
+    let f = ui.Font { scale: 1.0, line_height: 1.25 }
+    assert f.scale == 1.0
+}

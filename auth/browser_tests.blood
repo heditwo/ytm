@@ -1,0 +1,286 @@
+namespace ytm.auth
+
+test "devtools active port parses port and path" {
+    let parsed = parse_devtools_active_port("9222\n/devtools/browser/abc-123\n")
+    assert parsed == Option.Some((9222u16, "/devtools/browser/abc-123"))
+    assert parse_devtools_active_port("") is Option.None
+    assert parse_devtools_active_port("9222") is Option.None
+    assert parse_devtools_active_port("0\n/x\n") is Option.None
+    assert parse_devtools_active_port("70000\n/x\n") is Option.None
+    assert parse_devtools_active_port("nope\n/x\n") is Option.None
+    assert parse_devtools_active_port("9222\n\n") is Option.None
+    assert devtools_ws_url(9222u16, "/devtools/browser/abc") == "ws://127.0.0.1:9222/devtools/browser/abc"
+}
+
+test "the sign-in window has no DevTools port" {
+    let flags = window_args("/data/profile", "https://accounts.google.com/signin", ["--headless=new"])
+    assert flags.contains("--user-data-dir=/data/profile")
+    assert flags.contains("--app=https://accounts.google.com/signin")
+    assert flags.contains("--headless=new")
+    for f in flags {
+        assert !f.contains("remote-debugging")
+        assert !f.contains("enable-automation")
+        assert !f.contains("--no-startup-window")
+    }
+    for f in COMMON_FLAGS { assert flags.contains(f) }
+}
+
+test "the cookie reader is headless, on the same profile, and opens no website" {
+    let flags = cookie_reader_args("/data/profile")
+    assert flags.contains("--user-data-dir=/data/profile")
+    assert flags.contains("--headless=new")
+    assert flags.contains("--remote-debugging-port=0")
+    assert flags[flags.len() - 1u64] == "about:blank"
+    for f in flags { assert !f.contains("https://") }
+}
+
+test "History shows a YouTube Music visit only after the window opened" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-history-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Fs.make_dir_all(root)?
+        let db = bsqlite.Database.open_rw("$root/History")?
+        // 1_000_000_000 s after the Unix epoch, in Chromium time.
+        let made = try {
+            let _ = db.exec("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER); INSERT INTO urls VALUES (1, 'https://music.youtube.com/'), (2, 'https://accounts.google.com/?continue=https://music.youtube.com/'); INSERT INTO visits VALUES (1, 1, 12644473600000000), (2, 2, 13644473600000000);")?
+            true
+        } catch { _ => false }
+        bsqlite.Database.close(move db)
+        assert made
+        let image = std.sys.Fs.read("$root/History")?
+        assert history_has_visit(image.view_of(), SIGNED_IN_URL, 999_999_999_000_000i64)
+        assert !history_has_visit(image.view_of(), SIGNED_IN_URL, 1_000_000_001_000_000i64)
+        assert !history_has_visit(std.bytes.of_str("not a database"), SIGNED_IN_URL, 0i64)
+        assert !history_has_visit(image.view_of()[0u64..100u64], SIGNED_IN_URL, 0i64)
+    }
+}
+
+test "the Windows title watcher looks at one process" {
+    assert title_watch_script(42u32) == r"while ($p = Get-Process -Id 42 -ErrorAction SilentlyContinue) { if ($p.MainWindowTitle -like 'YouTube Music*') { exit 0 }; Start-Sleep -Seconds 1 }; exit 1"
+}
+
+test "find_browser searches PATH in order" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-browser-path-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let dir1 = "${root}/one"
+        let dir2 = "${root}/two"
+        std.sys.Fs.make_dir_all(dir1)?
+        std.sys.Fs.make_dir_all(dir2)?
+        std.sys.Fs.write("${dir1}/brave", std.bytes.of_str(""))?
+        std.sys.Fs.write("${dir2}/chromium", std.bytes.of_str(""))?
+        std.sys.Env.Test.set("PATH", "${dir1}:${dir2}")
+        assert find_browser() == Option.Some("${dir2}/chromium")
+        std.sys.Fs.write("${dir1}/chromium", std.bytes.of_str(""))?
+        assert find_browser() == Option.Some("${dir1}/chromium")
+        std.sys.Env.Test.set("PATH", "${root}/empty")
+        assert find_browser() is Option.None
+    }
+}
+
+test "parses youtube cookies from a DevTools Storage.getCookies result" {
+    let json = r#"{"cookies":[{"name":"LOGIN_INFO","value":"v1","domain":".youtube.com","path":"/","secure":true,"expires":1900000000},{"name":"SAPISID","value":"s","domain":".youtube.com","path":"/","secure":false,"expires":-1},{"name":"NOPE","value":"x","domain":".google.com","path":"/","secure":true,"expires":1900000000},{"name":"VPATH","value":"v","domain":".youtube.com","path":"/tv","secure":true,"expires":1900000000}]}"#
+    let cookies = parse_devtools_cookies(json)
+    assert cookies.len() == 3u64
+    let login = cookies[0u64]
+    assert login.name == "LOGIN_INFO" && login.value == "v1" && login.domain == ".youtube.com"
+    assert login.secure && login.expires == 1900000000i64
+    assert cookies[1u64].expires == 0i64
+    assert has_login_cookie(cookies)
+    let no_login = parse_devtools_cookies(r#"[{"name":"SAPISID","value":"s","domain":".youtube.com"}]"#)
+    assert !has_login_cookie(no_login)
+    assert parse_devtools_cookies("not json").is_empty()
+}
+
+test "persists browser cookies private and filters non-youtube cookies" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-browser-persist-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        let cookies: Vec<Cookie> = [
+            Cookie { domain: ".youtube.com", path: "/", secure: true, expires: 0, name: "LOGIN_INFO", value: "v" },
+            Cookie { domain: ".youtube.com", path: "/", secure: true, expires: 0, name: "SAPISID", value: "s" },
+            Cookie { domain: ".google.com", path: "/", secure: true, expires: 0, name: "SID", value: "g" },
+        ]
+        let session = persist_session_from_cookies(cookies)?
+        assert session.cookie_header == "LOGIN_INFO=v; SAPISID=s"
+        assert session.sapisid == Option.Some("s")
+        let path = cookies_path()
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("LOGIN_INFO\tv") && !text.contains("google.com") && !text.contains("SID\tg")
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.stat(data_dir())?.mode & 0o777 == 0o700
+    }
+}
+
+priv const TEST_LOGIN_URL: str = "https://accounts.google.com/ServiceLogin"
+
+/// Sends Google's and YouTube's addresses to the test server, so URLs look like the real ones.
+priv fn test_flags(port: u16) -> Vec<str> {
+    [
+        "--headless=new",
+        "--disable-gpu",
+        "--ignore-certificate-errors",
+        "--host-resolver-rules=MAP accounts.google.com:443 127.0.0.1:${port},MAP music.youtube.com:443 127.0.0.1:${port},MAP * ~NOTFOUND",
+    ]
+}
+
+priv fn try_sign_in(browser: str, root: str, app_url: str, timeout_ms: u64) -> Result<Vec<Cookie>, str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Fs } {
+    let port = read_port_file("$root/port") catch { SignInError { message } => return Result.Err(message) }
+    try {
+        Result<Vec<Cookie>, str>.Ok(collect_youtube_cookies(BrowserLaunch {
+            browser: browser.clone(),
+            profile: "$root/profile",
+            app_url: app_url.clone(),
+            extra_flags: test_flags(port),
+            timeout_ms,
+        })?)
+    } catch {
+        SignInError { message } => Result<Vec<Cookie>, str>.Err(message),
+        std.sys.IoError { kind, path } => Result<Vec<Cookie>, str>.Err("${path}: ${kind.message()}"),
+    }
+}
+
+priv fn write_script(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, 0o755)?
+    std.sys.AtomicFile.write_all(f, std.bytes.of_str(text)) catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.AtomicFile.abort(move f)
+            fail std.sys.IoError { kind, path: p }
+        },
+    }
+    std.sys.AtomicFile.commit(move f)?
+}
+
+test "sign-in runs without DevTools, reads the cookies afterwards and removes the profile" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        http.LiteralLookup,
+    } {
+        // Opens real browser windows for fixed times, which shared CI machines do not keep up with.
+        if std.sys.Env.var_non_empty("CI") is .Some(_) { return }
+        let browser = match find_browser() { Option.Some(b) => b, Option.None => fail SignInError { message: "chromium not found" } }
+        let root = "/tmp/opencode/ytm-browser-live-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        let server = start_test_server(root)?
+        defer { std.sys.IoChild.abort(move server) }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+
+        let cookies = match try_sign_in(browser, root, TEST_LOGIN_URL, 60_000u64) {
+            Result.Ok(c) => c,
+            Result.Err(message) => fail SignInError { message },
+        }
+        let login = ""
+        for c in cookies { if c.name == LOGIN_COOKIE { login = c.value.clone() } }
+        assert login == "test-login"
+        let log = std.sys.Fs.read_text("$root/log")?
+        assert log.contains("accounts.google.com /webdriver=false")
+        assert !log.contains("webdriver=true")
+        assert log.contains("music.youtube.com /\n")
+        assert !(std.sys.Fs.exists("$root/profile")?)
+        assert profile_processes("$root/profile").is_empty()
+
+        let late = try_sign_in(browser, root, "https://accounts.google.com/stay", 3_000u64)
+        assert late is Result.Err(m) && m == "sign-in timed out"
+        assert !(std.sys.Fs.exists("$root/profile")?)
+
+        // A window that the user closes after 4 s.
+        let closing = "$root/closing-browser"
+        write_script(closing, "#!/bin/sh\ncase \" $* \" in *remote-debugging-port*) exec $browser \"$@\" ;; esac\nexec timeout 4 $browser \"$@\"\n")?
+        let closed = try_sign_in(closing, root, "https://accounts.google.com/stay", 60_000u64)
+        assert closed is Result.Err(m) && m == "window closed before finishing"
+        assert profile_processes("$root/profile").is_empty()
+    }
+}
+
+priv fn start_test_server(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    let cert = "${root}/cert.pem"
+    let key = "${root}/key.pem"
+    let openssl = std.sys.command("openssl")
+    std.sys.arg(mut openssl, "req")
+    std.sys.arg(mut openssl, "-x509")
+    std.sys.arg(mut openssl, "-newkey")
+    std.sys.arg(mut openssl, "rsa:2048")
+    std.sys.arg(mut openssl, "-nodes")
+    std.sys.arg(mut openssl, "-keyout")
+    std.sys.arg(mut openssl, key)
+    std.sys.arg(mut openssl, "-out")
+    std.sys.arg(mut openssl, cert)
+    std.sys.arg(mut openssl, "-days")
+    std.sys.arg(mut openssl, "1")
+    std.sys.arg(mut openssl, "-subj")
+    std.sys.arg(mut openssl, "/CN=music.youtube.com")
+    let _ = std.sys.Process.run_status(openssl)?
+    let script = """
+import http.server, ssl, sys
+log = open(sys.argv[4], "a", buffering=1)
+LOGIN = b"<title>Sign in - Google Accounts</title><script>fetch('/webdriver='+navigator.webdriver)</script>"
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        host = self.headers.get("Host", "")
+        log.write(host + " " + self.path + chr(10))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        body = b"ok"
+        if host.startswith("music."):
+            for name, value in (("LOGIN_INFO", "test-login"), ("SAPISID", "test-sapisid")):
+                self.send_header("Set-Cookie", name + "=" + value + "; Path=/; Domain=.youtube.com; Secure; Max-Age=86400")
+            body = b"<title>YouTube Music</title>ok"
+        elif self.path == "/ServiceLogin":
+            body = LOGIN + b"<script>setTimeout(()=>location='https://music.youtube.com/',1500)</script>"
+        elif self.path == "/stay":
+            body = LOGIN
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+open(sys.argv[1], "w").write(str(srv.server_port))
+srv.serve_forever()
+"""
+    let script_path = "${root}/server.py"
+    std.sys.Fs.write(script_path, std.bytes.of_str(script))?
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, script_path)
+    std.sys.arg(mut cmd, "${root}/port")
+    std.sys.arg(mut cmd, cert)
+    std.sys.arg(mut cmd, key)
+    std.sys.arg(mut cmd, "${root}/log")
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+priv fn read_port_file(path: str) -> u16 needs { std.sys.Fs, std.sys.Clock } fails { SignInError } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    loop {
+        if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
+            let text = std.sys.Fs.read_text(path) ?? ""
+            let parsed: Option<u64> = try {
+                Option.Some(std.num.parse_u64(text.trim().clone())?)
+            } catch {
+                std.Malformed { .. } => Option.None,
+                std.Overflow { .. } => Option.None,
+            }
+            if parsed is Option.Some(v) && v > 0u64 && v <= 65535u64 {
+                return v.to_u16()
+            }
+        }
+        if std.sys.Clock.now() >= deadline { fail SignInError { message: "test server did not start" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    0u16
+}

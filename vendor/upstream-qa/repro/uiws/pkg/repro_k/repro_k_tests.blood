@@ -1,0 +1,17 @@
+namespace repro.k_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+test "Runner uploads an image for an open window" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>()
+        let rgba: Vec<u8> = []
+        rgba.push(255u8)
+        rgba.push(0u8)
+        rgba.push(0u8)
+        rgba.push(255u8)
+        let img = r.upload_image(ui.app.MAIN, rgba.view_of(), 1u64, 1u64)
+        assert !img.is_none()
+    }
+}
