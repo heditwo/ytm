@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Performance measurements for the Blood ytm prototype (frames, profiles, startup, build flags).
+"""Performance measurements (frames, profiles, startup, build flags). Writes results.md.
 
-Invoked by run.sh; with run.sh --perf-only it runs just this part and merges its section into
-results.md without rerunning the long Blood-vs-Rust build benchmark.
+Run after `. tools/env.sh` and tools/build-linux.sh: bench/perf.py
 """
 import json
 import os
@@ -14,8 +13,8 @@ import subprocess
 import sys
 import time
 
-ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-BLOOD = os.path.join(ROOT, "blood")
+ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BLOOD = ROOT
 BENCH = os.path.join(BLOOD, "bench")
 OUT = os.path.join(BLOOD, "out")
 TMP = "/tmp/opencode/bench"
@@ -434,7 +433,7 @@ def build_section(frames, parse_stats, startup, variants, profiles, old):
     md = []
     md.append("## Performance measurements (frames, profiles, startup, build flags)")
     md.append("")
-    md.append("Added by `blood/bench/perf.py` (run by `run.sh`, or `run.sh --perf-only`). Frame harness: `blood/bench/frames`; parse CLI: `blood/bench/parse`. Frames rendered headless at 1120x740 Retina2x (2240x1480) with the app's fixture state.")
+    md.append("Written by `bench/perf.py`. Frame harness: `bench/frames`; parse CLI: `bench/parse`. Frames rendered headless at 1120x740 Retina2x (2240x1480) with the app's fixture state.")
     la = os.getloadavg()
     md.append("")
     md.append(f"Host load average at end of measurements: {la[0]:.2f} / {la[1]:.2f} / {la[2]:.2f} (1/5/15 min; startup and wall times vary with shared host load).")
@@ -482,9 +481,7 @@ def build_section(frames, parse_stats, startup, variants, profiles, old):
     md.append("|---|---|---|")
     if startup:
         md.append(f"| Exec -> first presented frame (`bench.frames --case startup`) | {fmt_ms(startup.get('first_ms_median'))} ms p50 (min {fmt_ms(startup.get('first_ms_min'))}, max {fmt_ms(startup.get('first_ms_max'))}, n={startup.get('first_n')}) | Same Window.open/fonts/fixtures/step/present path as `ytm --snap`; CLOCK_MONOTONIC timestamp right after first `Window.present`, minus Python clock just before Popen. Sandbox HOME/XDG reused across runs; first cold run {fmt_ms(startup.get('first_ms_first'))} ms (fontconfig/Vulkan cache). |")
-        md.append(f"| `blood/out/ytm --snap --scene demo --size 1120x740` | {fmt_ms(startup.get('ytm_snap_ms_median'))} ms p50 wall; {startup.get('ytm_snap_rss_mib_median', 0):.1f} MiB peak RSS | Exec -> exit, includes PNG screenshot write. Runs: {', '.join(f'{x:.1f}' for x in startup.get('ytm_snap_ms_runs', []))} ms; first cold run {fmt_ms(startup.get('ytm_snap_ms_first'))} ms. |")
-    if old:
-        md.append(f"| Rust snapshot reference (from main table) | wall {old.get('snap_rust_old', 'n/a')}, peak RSS {old.get('rss_rust_old', 'n/a')} | Blood old snapshot: wall {old.get('snap_blood_old', 'n/a')}, peak RSS {old.get('rss_blood_old', 'n/a')}; Rust Rune gpu init {old.get('rust_gpu_init_ms', 'n/a')} ms, first frame {old.get('rust_first_frame_ms', 'n/a')} ms |")
+        md.append(f"| `out/ytm --snap --scene demo --size 1120x740` | {fmt_ms(startup.get('ytm_snap_ms_median'))} ms p50 wall; {startup.get('ytm_snap_rss_mib_median', 0):.1f} MiB peak RSS | Exec -> exit, includes PNG screenshot write. Runs: {', '.join(f'{x:.1f}' for x in startup.get('ytm_snap_ms_runs', []))} ms; first cold run {fmt_ms(startup.get('ytm_snap_ms_first'))} ms. |")
     if startup:
         md.append(f"| Headless `ui.app.Runner` idle 5 s (`bench.frames --case runner-idle`) | RSS median {startup.get('runner_idle_rss_mib_median', 0):.1f} MiB, max {startup.get('runner_idle_rss_mib_max', 0):.1f} MiB | {startup.get('runner_idle_out', '')}; sampled VmRSS {startup.get('runner_idle_samples', 0)} times; rc={startup.get('runner_idle_rc')} |")
     md.append("")
@@ -561,7 +558,7 @@ def build_section(frames, parse_stats, startup, variants, profiles, old):
     if parse_stats:
         md.append(f"3. **236 KiB search response parse (streaming).** Streaming parse (`ytm.innertube.parse_search_response`, `innertube/parse.blood`) takes {parse_stats['ms_p50']:.2f} ms p50 and {parse_stats['allocs']:,.0f} heap allocs per parse (file `innertube/fixtures/search.json`, {parse_stats['bytes']:,} bytes), down from the previous DOM parse's 0.81 ms / 12,975 allocs. Remaining PGO block counts: `std.skip_value_ok_with` 100%, `drop<Str>` 51.5%, `std.pull_stop_mask` 46.7%, `stop_at_slow` 46.0%, `json_raw_key_eq_escaped` 35.8%, `Pull.next_key_start/after_key` 22.4% each, `json_raw_key_eq_long` 17.0%; profile PMU 62.97M insns over 30 iterations (~2.1M/parse), IPC 3.08, regime COMPUTE_BOUND. Remaining cost is in std.json cursor scanning/key compares, not DOM allocs; e.g. intern repeated key compares or specialize field lookup.")
     md.append(f"4. **Search 200 rows / steady paint frames.** Cold 200-row search frame: p50 {s_search.get('cold', {}).get('p50', 0):.2f} ms (step {s_search.get('cold_step', {}).get('p50', 0):.2f} ms, present {s_search.get('cold_present', {}).get('p50', 0):.2f} ms), {s_search.get('cold_allocs', 0):.0f} heap allocs, {s_search.get('cold_nodes', 0)} nodes vs {s_idle.get('cold_nodes', 0)} nodes / {s_idle.get('cold_allocs', 0):.0f} allocs for demo; steady search200 idle frames are 0 allocs. Hover/scroll steady paint p50 {s_hover.get('total', {}).get('p50', 0):.2f}/{s_scroll.get('total', {}).get('p50', 0):.2f} ms (present {s_hover.get('present', {}).get('p50', 0):.2f}/{s_scroll.get('present', {}).get('p50', 0):.2f} ms vs host GPU submit p50 {s_hover.get('gpu_p50', 0)}/{s_scroll.get('gpu_p50', 0)} us).")
-    md.append(f"5. **Startup/snapshot and idle memory are dominated by GPU/shell setup, not app code.** Exec -> first frame is {fmt_ms(startup.get('first_ms_median') if startup else None)} ms, `ytm --snap` total {fmt_ms(startup.get('ytm_snap_ms_median') if startup else None)} ms, and a headless idle Runner loop uses {startup.get('runner_idle_rss_mib_median', 0) if startup else 0:.1f} MiB median RSS. Cold app step is {s_idle.get('cold_step', {}).get('p50', 0):.2f} ms (search200 {s_search.get('cold_step', {}).get('p50', 0):.2f} ms) while cold present is {s_idle.get('cold_present', {}).get('p50', 0):.2f} ms; host first GPU submit alone is {s_idle.get('gpu_max', 0)} us. Compare Rust snapshot: wall {old.get('snap_rust_old', 'n/a')} and RSS {old.get('rss_rust_old', 'n/a')} (main table).")
+    md.append(f"5. **Startup/snapshot and idle memory are dominated by GPU/shell setup, not app code.** Exec -> first frame is {fmt_ms(startup.get('first_ms_median') if startup else None)} ms, `ytm --snap` total {fmt_ms(startup.get('ytm_snap_ms_median') if startup else None)} ms, and a headless idle Runner loop uses {startup.get('runner_idle_rss_mib_median', 0) if startup else 0:.1f} MiB median RSS. Cold app step is {s_idle.get('cold_step', {}).get('p50', 0):.2f} ms (search200 {s_search.get('cold_step', {}).get('p50', 0):.2f} ms) while cold present is {s_idle.get('cold_present', {}).get('p50', 0):.2f} ms; host first GPU submit alone is {s_idle.get('gpu_max', 0)} us.")
     md.append("")
     return "\n".join(md)
 

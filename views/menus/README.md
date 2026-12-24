@@ -1,6 +1,6 @@
 # ytm.views.menus
 
-Overlay components and update banner for the Blood rewrite of ytm. One package namespace, prefixed types per overlay.
+Overlay components and update banner. One package namespace, prefixed types per overlay.
 
 ## Track context menu
 - State `TrackMenuState`, messages `TrackMenuMsg`, intents `TrackMenuIntent`.
@@ -40,5 +40,4 @@ Overlay components and update banner for the Blood rewrite of ytm. One package n
 
 ## Integration notes
 - View/update signatures for overlays take explicit viewport dimensions or anchor rect because pkg/ui has no view-level anchored-popup placement.
-- Screen snapshots in `blood/docs/`: blood-menu.png, blood-suggestions.png, blood-seek-hover.png, blood-update-{available,downloading,ready,notify}.png.
 - pkg/ui overlay/popup limits observed: no point/rect anchoring on View (manual placement below); `ui.kit.popover` outside-dismiss paints a dark scrim (no transparent click-outside); `ui.kit.menu_with` has flat entries only (no submenus); no public linear-RGB color mix helper (palette colors use linear RGB, `Color.mix_srgb` is encoded).

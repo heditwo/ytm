@@ -1,4 +1,4 @@
-/// Plain data shared by the client, player and UI. Mirrors crates/ytm-core model types.
+/// Plain data shared by the client, player and UI.
 namespace ytm.model
 
 @derive(Eq)

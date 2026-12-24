@@ -29,7 +29,6 @@ export YTM_TRACE=$HOME/trace.log                                                
 
 - "VM" is a Windows 11 VM with 4 cores, a software GPU and other work running. Its frames block the player poll, so its numbers are upper limits.
 - A first click still depends on Google's audio server: a cold first range took 0.1 to 1.8 s.
-- Rust v0.1.2 (`cargo run --example play_latency`), Linux: resolve 51–150, then first audio 50–654; prefetched 50–63, one of 1 s.
 
 ## What to keep
 
