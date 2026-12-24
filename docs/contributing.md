@@ -28,13 +28,13 @@ Each build checks which system libraries the program needs. If you add one, you 
 ## Test
 
 ```sh
-CI=1 tools/test.sh                    # all tests
-CI=1 tools/test.sh auth -k cookies    # one package, tests with this name
-tools/check.sh                        # all packages compile; vendor/ is upstream with our patches
-tools/check.sh windows                # the Windows C code has no warnings
+tools/test.sh                    # all tests
+tools/test.sh auth -k cookies    # one package, tests with this name
+tools/check.sh                   # all packages compile; vendor/ is upstream with our patches
+tools/check.sh windows           # the Windows C code has no warnings
 ```
 
-- **Set `CI=1`.** Without it, the sign-in test opens browser windows, and some tests need real time.
+- **If you run `blood test` yourself, set `CI=1`.** Without it, the sign-in test opens browser windows, and some tests fail on a busy PC. `tools/test.sh` sets it; `CI= tools/test.sh` runs those tests too.
 - `tools/test.sh` gives the tests an empty home folder. If you run `out/ytm` yourself, set `HOME` to a temporary folder, or it uses your ytm data.
 - Tests are in `NAME_tests.blood` next to `NAME.blood`.
 

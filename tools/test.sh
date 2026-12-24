@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs the tests of every package, or of the packages in the arguments: tools/test.sh [blood test arguments]
-# With CI set, tests that depend on real-time speed are skipped.
+# CI=1 is the default: it skips the tests that open browser windows or need real-time speed. To run them: CI= tools/test.sh
 # The tests get a home folder of their own, so none can reach the user's ytm data.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$root/tools/env.sh"
+export CI=${CI-1}
 export BLOOD_DB=${BLOOD_DB:-$root/.blood/db}
 real_home=$HOME
 export WGPU_NATIVE_DIR=${WGPU_NATIVE_DIR:-$HOME/.local/opt/wgpu-native}
