@@ -36,6 +36,8 @@ pub struct InstallPaths {
     pub bin: str
     pub desktop: str
     pub icon_svg: str
+    /// Rust versions installed this one too; it goes with an uninstall.
+    pub icon_png: str
     pub data_dir: str
     pub cache_dir: str
     pub desktop_dir: str
@@ -58,6 +60,7 @@ pub fn paths_for(home: str, data_home: Option<str>, cache_home: Option<str>) -> 
         bin: std.path.join(std.path.join(std.path.join(home, ".local"), "bin"), "ytm"),
         desktop: std.path.join(desktop_dir, "${APP_ID}.desktop"),
         icon_svg: std.path.join(std.path.join(std.path.join(hicolor_dir, "scalable"), "apps"), "${APP_ID}.svg"),
+        icon_png: std.path.join(hicolor_dir, "256x256/apps/${APP_ID}.png"),
         data_dir: std.path.join(data, "ytm"),
         cache_dir: std.path.join(cache, "ytm"),
         desktop_dir,
@@ -134,6 +137,7 @@ pub fn uninstall_at(paths: InstallPaths, purge: bool) needs { std.sys.Fs, std.sy
     remove_quiet(paths.bin)?
     remove_quiet(paths.desktop)?
     remove_quiet(paths.icon_svg)?
+    remove_quiet(paths.icon_png)?
     if purge {
         remove_quiet(paths.data_dir)?
         remove_quiet(paths.cache_dir)?

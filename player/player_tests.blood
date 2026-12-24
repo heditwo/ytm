@@ -134,7 +134,7 @@ test "stop ends with stop reason, stream user agent applies and volume stays zer
 
         let stream = ytm.model.Stream {
             url: "av://lavfi:sine=frequency=440:duration=3",
-            user_agent: .Some("ytm-blood-player-test"),
+            user_agent: .Some("ytm-player-test"),
             gain_db: 0.0,
         }
         assert Player.load(h, stream)
@@ -693,12 +693,12 @@ test "mpv options and per-stream user agent and gain apply" {
 
         let stream = ytm.model.Stream {
             url: "av://lavfi:sine=frequency=440:duration=1"
-            user_agent: .Some("ytm-blood-test-ua")
+            user_agent: .Some("ytm-test-ua")
             gain_db: -4.5
         }
         assert Player.load(h, stream)
         assert wait_loaded(h)
-        assert Player.property(h, "user-agent") == "ytm-blood-test-ua"
+        assert Player.property(h, "user-agent") == "ytm-test-ua"
         assert (std.num.parse_f64(Player.property(h, "volume-gain")) ?? 0.0) == -4.5
         assert (std.num.parse_f64(Player.property(h, "volume")) ?? -1.0) == 0.0
         let info = audio_info(h)
