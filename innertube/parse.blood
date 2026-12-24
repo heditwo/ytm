@@ -59,14 +59,6 @@ priv fn field_f64(v: std.json.Value, key: str) -> Option<f64> {
     }
 }
 
-priv fn nested(v: std.json.Value, a: str, b: str) -> Option<view std.json.Value> {
-    if field(v, a) is .Some(x) {
-        field(x, b)
-    } else {
-        .None
-    }
-}
-
 priv fn get_u64(v: std.json.Value, key: str) -> Option<u64> {
     field_u64(v, key)
 }
@@ -114,10 +106,6 @@ priv fn resize_cover_px(url: str, px: u64) -> str {
     "${base}=w${px}-h${px}-l90-rj"
 }
 
-priv fn resize_cover(url: str) -> str {
-    resize_cover_px(url, COVER_PX)
-}
-
 priv fn pick_cover_thumbs_px(thumbs: std.json.Value, px: u64) -> Option<str> {
     let has_best = false
     let best_url = ""
@@ -149,10 +137,6 @@ priv fn pick_cover_thumbs_px(thumbs: std.json.Value, px: u64) -> Option<str> {
     } else {
         .None
     }
-}
-
-priv fn pick_cover_thumbs(thumbs: std.json.Value) -> Option<str> {
-    pick_cover_thumbs_px(thumbs, COVER_PX)
 }
 
 priv fn cover_from_item_px(item: std.json.Value, px: u64) -> Option<str> {
@@ -338,14 +322,6 @@ priv fn fixed_texts(item: std.json.Value) -> Vec<str> {
         out.push(text)
     }
     out
-}
-
-priv fn column_text_at(item: std.json.Value, index: u64) -> str {
-    let .Some(cols) = field(item, "flexColumns") else { return "" }
-    let .Some(col) = element(cols, index) else { return "" }
-    let .Some(renderer) = field(col, "musicResponsiveListItemFlexColumnRenderer") else { return "" }
-    let .Some(tv) = field(renderer, "text") else { return "" }
-    text_runs(tv)
 }
 
 priv fn artist_links_from_columns(item: std.json.Value) -> Vec<ytm.model.ArtistLink> {
@@ -771,10 +747,6 @@ pub fn parse_home_page(text: str) -> HomePage fails { Error } {
     }
 }
 
-pub fn parse_home(text: str) -> Vec<ytm.model.Shelf> fails { Error } {
-    parse_home_page(text)?.shelves
-}
-
 priv fn metadata_parts(text: str) -> Vec<str> {
     let out = []
     for p in text.split("•") {
@@ -786,19 +758,6 @@ priv fn metadata_parts(text: str) -> Vec<str> {
 
 priv fn is_collection_label(s: str) -> bool {
     is_type_label(s) || s == "Album" || s == "Single" || s == "EP" || s == "Artist" || s == "Playlist" || s == "Profile" || s == "Podcast" || s == "Podcast episode"
-}
-
-priv fn strip_collection_label(text: str) -> str {
-    let parts = metadata_parts(text)
-    if parts.len() == 0 { return "" }
-    let out = ""
-    let skip_first = is_collection_label(parts[0])
-    for i in 0..parts.len() {
-        if i == 0 && skip_first { continue }
-        if out.len() > 0 { out.push(" • ") }
-        out.push(parts[i].clone())
-    }
-    out
 }
 
 priv fn parts_after_label(text: str) -> Vec<str> {

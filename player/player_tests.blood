@@ -252,7 +252,6 @@ test "memory layer simulates playback without mpv" {
     }
 }
 
-
 struct RecState {
     next: u64 = 1u64
     volumes: [f64; 2] = [0.0, 0.0]
@@ -440,7 +439,7 @@ pub layer Player.Recording(move state: std.sync.Shared<std.sync.Mutex<RecState>>
     }
 }
 
-test "crossfade curves, clamps and sleep fade match the Rust core" {
+test "crossfade curves and volume limits" {
     assert equal_power_gains(0.0) == (1.0, 0.0)
     assert equal_power_gains(1.0) == (0.0, 1.0)
     assert equal_power_gains(std.f64.NAN) == (1.0, 0.0)
@@ -452,18 +451,9 @@ test "crossfade curves, clamps and sleep fade match the Rust core" {
         let (o, i) = equal_power_gains(p)
         assert std.f64.abs(o * o + i * i - 1.0) < 1e-12
     }
-    assert update_interval_ms() == 33u64
-    assert crossfade_start(200.0, 5.0) == .Some(195.0)
-    assert crossfade_start(3.0, 5.0) == .Some(0.0)
-    assert crossfade_start(200.0, 0.0) == .None
-    assert crossfade_start(0.0, 5.0) == .None
-    assert crossfade_start(std.f64.NAN, 5.0) == .None
     assert manual_fade_gain(0.0) == 1.0
     assert manual_fade_gain(1.0) == 0.0
     assert manual_fade_gain(0.5) > 0.65 && manual_fade_gain(0.5) < 0.75
-    assert clamp_crossfade(20.0) == 12.0
-    assert clamp_crossfade(-4.0) == 0.0
-    assert clamp_crossfade(std.f64.NAN) == 0.0
     assert mpv_volume(35.0) == 35.0
     assert mpv_volume(150.0) == 100.0
     assert mpv_volume(-2.0) == 0.0
@@ -471,55 +461,11 @@ test "crossfade curves, clamps and sleep fade match the Rust core" {
     assert clamp_gain_db(-3.5) == -3.5
     assert clamp_gain_db(3.5) == 0.0
     assert clamp_gain_db(std.f64.NAN) == 0.0
-    assert normalize_gain(-4.5, true) == -4.5
-    assert normalize_gain(-4.5, false) == 0.0
-    assert normalize_gain(4.5, true) == 0.0
-    assert fade_volume(100.0, 0.0) == 100.0
-    assert fade_volume(100.0, 5.0) == 50.0
-    assert fade_volume(100.0, 10.0) == 0.0
-    assert fade_volume(80.0, 20.0) == 0.0
-    assert fade_volume(80.0, std.f64.NAN) == 80.0
 }
 
-test "same album skips crossfade only with matching album and artists" {
-    let base = ytm.model.Track {
-        id: "a"
-        title: "A"
-        artists: "Daft Punk"
-        album: .Some("Discovery")
-    }
-    let same = ytm.model.Track {
-        id: "b"
-        title: "B"
-        artists: " daft punk "
-        album: .Some(" discovery ")
-    }
-    let other_album = ytm.model.Track { id: "c", title: "C", artists: "Daft Punk", album: .Some("Homework") }
-    let other_artist = ytm.model.Track { id: "d", title: "D", artists: "Justice", album: .Some("Discovery") }
-    let no_album = ytm.model.Track { id: "e", title: "E", artists: "Daft Punk" }
-    assert same_album(base, same)
-    assert !same_album(base, other_album)
-    assert !same_album(base, other_artist)
-    assert !same_album(base, no_album)
-    assert !same_album(no_album, ytm.model.Track { id: "f", title: "F", artists: "Daft Punk" })
-}
-
-test "failure classification maps expiry and network to a re-resolve signal" {
-    let expired = classify_failure(1000u64, 0i32, -13i32, true, 1000u64)
-    assert expired == FailureKind.Expired
-    assert should_reresolve(expired)
-    let forbidden = classify_failure(0u64, 403i32, -13i32, true, 500u64)
-    assert forbidden == FailureKind.Expired
-    assert should_reresolve(forbidden)
-    let http_err = classify_failure(0u64, 502i32, -13i32, true, 500u64)
-    assert http_err == FailureKind.Network
-    assert should_reresolve(http_err)
-    let net = classify_failure(0u64, 0i32, -13i32, true, 500u64)
-    assert net == FailureKind.Network
-    assert should_reresolve(net)
-    let local = classify_failure(0u64, 0i32, -13i32, false, 500u64)
-    assert local == FailureKind.Other
-    assert !should_reresolve(local)
+test "expired and network failures ask for a new URL" {
+    assert should_reresolve(FailureKind.Expired) && should_reresolve(FailureKind.Network)
+    assert !should_reresolve(FailureKind.Other)
     assert !should_reresolve(FailureKind.None)
     assert failure_kind_from_code(0i32) == FailureKind.None
     assert failure_kind_from_code(1i32) == FailureKind.Expired
@@ -544,7 +490,7 @@ test "crossfade engine ramps, manual fades, seeks and clamps with a recording pl
         assert engine_active_slot(e) == 0u64
         assert !Player.status(s0).idle
         assert (std.num.parse_f64(Player.property(s0, "volume")) ?? 0.0) == 80.0
-        assert engine_toggle_pause(mut e)
+        assert engine_set_paused(mut e, !e.paused)
         assert Player.status(s0).paused
         assert engine_set_paused(mut e, false)
         assert !Player.status(s0).paused
@@ -603,8 +549,6 @@ test "crossfade engine ramps, manual fades, seeks and clamps with a recording pl
         assert engine_crossfade_snapshot(e, 5_500_000_000u64) is .None
         assert engine_active_slot(e) == 0u64
         assert Player.status(s0).position == 12.5
-        assert engine_seek_relative(mut e, 2.5)
-        assert Player.status(s0).position == 15.0
 
         let bad = ytm.model.Stream { url: "av://bad", gain_db: 0.0 }
         std.sync.Shared.with_mutex<RecState, ()>(peek, |mut st: RecState| { st.fail_url = bad.url.clone() })
@@ -622,14 +566,8 @@ test "crossfade engine ramps, manual fades, seeks and clamps with a recording pl
         }
         assert saw_early
         assert !e.has_track[0]
-        // reload before mute/volume checks
         let reloaded = ytm.model.Stream { url: "av://reloaded", gain_db: 0.0 }
         assert engine_load(mut e, reloaded, 7_000_000_000u64)
-
-        assert engine_set_muted(mut e, true, 7_000_000_000u64)
-        assert Player.status(s0).volume == 0.0
-        assert engine_set_muted(mut e, false, 7_000_000_000u64)
-        assert Player.status(s0).volume == 80.0
 
         engine_stop(mut e)
         assert Player.status(s0).idle
@@ -701,8 +639,7 @@ test "mpv options and per-stream user agent and gain apply" {
         assert Player.property(h, "user-agent") == "ytm-test-ua"
         assert (std.num.parse_f64(Player.property(h, "volume-gain")) ?? 0.0) == -4.5
         assert (std.num.parse_f64(Player.property(h, "volume")) ?? -1.0) == 0.0
-        let info = audio_info(h)
-        assert !info.codec.is_empty()
+        assert !Player.property(h, "audio-codec-name").is_empty()
 
         let loud = ytm.model.Stream {
             url: "av://lavfi:sine=frequency=440:duration=1"
@@ -795,9 +732,9 @@ test "real dual mpv crossfade switches at volume zero" {
         assert Player.status(s1).volume == 0.0
         let d = wait_duration_greater(s1, 3.9)
         assert d >= 3.9
-        assert engine_toggle_pause(mut e)
+        assert engine_set_paused(mut e, !e.paused)
         assert wait_paused(s1, true)
-        assert engine_toggle_pause(mut e)
+        assert engine_set_paused(mut e, !e.paused)
         assert wait_paused(s1, false)
         engine_stop(mut e)
         assert Player.status(s0).idle
@@ -856,7 +793,6 @@ test "failed stream maps to failure info and re-resolve signal" {
         assert !fresh.reresolve
     }
 }
-
 
 priv fn shell_run(line: str) -> bool needs { std.sys.Process } {
     let sh = std.sys.command("sh")
@@ -939,7 +875,6 @@ srv.serve_forever()
         assert info.reresolve
     }
 }
-
 
 priv fn proc_rss_kb() -> u64 needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text("/proc/self/status")? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
@@ -1085,8 +1020,7 @@ test "measure one versus two mpv handles and wakeup latency" {
     }
 }
 
-
-test "ended_early and audio quality helpers match the Rust core" {
+test "early ends and audio quality names" {
     assert ended_early(10.0, 200.0)
     assert ended_early(-1.0, 200.0)
     assert !ended_early(197.5, 200.0)
@@ -1100,11 +1034,7 @@ test "ended_early and audio quality helpers match the Rust core" {
     assert audio_quality_from_name("bogus") == ytm.model.AudioQuality.Auto
     assert audio_quality_name(.DataSaver) == "data_saver"
     assert audio_quality_name(.Auto) == "auto"
-    assert audio_quality_from_index(1u64) == ytm.model.AudioQuality.High
-    assert audio_quality_from_index(99u64) == ytm.model.AudioQuality.Auto
     assert audio_quality_index(.Normal) == 2u64
-    assert audio_quality_label(.Auto) == "Auto"
-    assert audio_quality_label(.DataSaver) == "Data saver"
 }
 
 test "normalize volume and audio quality options reach the player" {
@@ -1182,3 +1112,36 @@ test "repeated open and close does not leak file descriptors" {
     }
 }
 
+@derive(Copy)
+pub struct CrossfadeSnapshot {
+    pub active_slot: u64 = 0u64
+    pub progress: f64 = 0.0
+    /// Outgoing gain, 1 to 0.
+    pub outgoing_gain: f64 = 0.0
+    /// Incoming gain, 0 to 1.
+    pub incoming_gain: f64 = 0.0
+    /// Volume sent to the outgoing mpv, in percent.
+    pub outgoing_volume: f64 = 0.0
+    /// Volume sent to the incoming mpv, in percent.
+    pub incoming_volume: f64 = 0.0
+}
+
+pub fn engine_crossfade_snapshot(e: Engine, now_ns: u64) -> Option<CrossfadeSnapshot> {
+    let phase = e.phase
+    match phase {
+        .Crossfade { start_ns, duration, .. } => {
+            let progress = progress_at(now_ns, start_ns, duration)
+            let (outgoing_gain, incoming_gain) = equal_power_gains(progress)
+            let base = base_volume(e)
+            .Some(CrossfadeSnapshot {
+                active_slot: e.active
+                progress: progress
+                outgoing_gain: outgoing_gain
+                incoming_gain: incoming_gain
+                outgoing_volume: base * outgoing_gain
+                incoming_volume: base * incoming_gain
+            })
+        }
+        _ => .None
+    }
+}

@@ -226,35 +226,6 @@ priv fn lyrics_by_id_full(
     (plain, meta)
 }
 
-priv fn lyrics_by_id_impl(
-    lyrics_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> Option<ytm.model.Lyrics> needs { http.Client, std.sys.Clock } fails { Error } {
-    lyrics_by_id_full(lyrics_id, session, mut prof)?.0
-}
-
-pub fn lyrics_by_id(lyrics_id: str, session: Option<ytm.auth.Session>) -> Option<ytm.model.Lyrics> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    lyrics_by_id_impl(lyrics_id, session, mut prof)?
-}
-
-pub fn lyrics_by_id_meta(
-    lyrics_id: str,
-    session: Option<ytm.auth.Session>,
-) -> (Option<ytm.model.Lyrics>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    lyrics_by_id_full(lyrics_id, session, mut prof)?
-}
-
-pub fn lyrics_by_id_cookies(
-    lyrics_id: str,
-    session: Option<ytm.auth.Session>,
-) -> (Option<ytm.model.Lyrics>, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (lyrics, meta) = lyrics_by_id_meta(lyrics_id, session)?
-    (lyrics, meta.set_cookies)
-}
-
 priv fn lyrics_full(
     video_id: str,
     session: Option<ytm.auth.Session>,
@@ -281,23 +252,10 @@ pub fn lyrics(video_id: str) -> Option<ytm.model.Lyrics> needs { http.Client, st
     lyrics_impl(video_id, .None, mut prof)?
 }
 
-pub fn lyrics_signed_in(session: ytm.auth.Session, video_id: str) -> Option<ytm.model.Lyrics> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    lyrics_impl(video_id, .Some(session.clone()), mut prof)?
-}
-
 pub fn lyrics_signed_in_meta(
     session: ytm.auth.Session,
     video_id: str,
 ) -> (Option<ytm.model.Lyrics>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     lyrics_full(video_id, .Some(session.clone()), mut prof)?
-}
-
-pub fn lyrics_signed_in_cookies(
-    session: ytm.auth.Session,
-    video_id: str,
-) -> (Option<ytm.model.Lyrics>, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (lyrics, meta) = lyrics_signed_in_meta(session, video_id)?
-    (lyrics, meta.set_cookies)
 }

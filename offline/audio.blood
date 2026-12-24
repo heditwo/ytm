@@ -28,10 +28,6 @@ pub fn unix_ms() -> u64 needs { std.sys.Clock } {
     if ns > 0i64 { (ns / 1_000_000i64).to_u64() } else { 0u64 }
 }
 
-pub fn now_ms() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() / 1000000u64
-}
-
 /// YouTube video IDs are exactly 11 characters from [A-Za-z0-9_-]; reject anything else before using it in a file name.
 pub fn is_valid_video_id(id: str) -> bool {
     if id.len() != 11u64 { return false }
@@ -88,10 +84,6 @@ pub fn ext_from_mime(mime: str) -> str {
     } else {
         "webm"
     }
-}
-
-pub fn mime_for_ext(ext: str) -> str {
-    if ext == "m4a" { "audio/mp4" } else { "audio/webm" }
 }
 
 pub fn mime_for_path(path: str) -> str {
@@ -299,18 +291,6 @@ pub fn evict_lru(root: str, limit: u64) needs { std.sys.Fs } {
     }
 }
 
-/// Removes all leftover `.part` files (and sidecars with no finished audio).
-pub fn cleanup_parts(root: str) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(root) catch {
-        std.sys.IoError { .. } => return,
-    }
-    for e in entries {
-        if e.name.ends_with(".part") {
-            remove_with_sidecar(root, e.name.clone())
-        }
-    }
-}
-
 pub struct AudioWriter {
     root: str
     track_id: str
@@ -440,8 +420,6 @@ pub fn writer_fail(mut w: AudioWriter) needs { std.sys.Fs } {
     w.active = false
     w.done = true
 }
-
-pub fn writer_written(w: AudioWriter) -> u64 { w.written }
 
 pub fn substr(s: str, from: u64, to: u64) -> str {
     let n = if to > from { to - from } else { 0u64 }

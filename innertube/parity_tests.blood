@@ -49,10 +49,10 @@ test "a mix without a playlist page plays from its radio, page after page" {
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, "{\"responseContext\":{}}"))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/next" }, 200u16, "{\"responseContext\":{\"visitorData\":\"VIS\"},${next_json("${queue_json("a")},${queue_json("b")}", "tok")[1..next_json("${queue_json("a")},${queue_json("b")}", "tok").len()]}"))
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
-        let first = collection_page("RDAMVMx", .None)?
+        let first = collection_page_meta("RDAMVMx", .None)?.0
         assert first.page.tracks.len() == 2
         let .Some(token) = first.continuation else { assert false; return }
-        let second = collection_more(token, .None)?
+        let second = collection_more_meta(token, .None)?.0
         assert second.page.tracks.len() == 2
         assert second.continuation is .Some(_)
         let sent = http.ClientStubCtrl.requests()
@@ -154,7 +154,7 @@ priv fn channel_session() -> ytm.auth.Session {
 priv fn open_as_channel(id: str, reply: str) -> (CollectionResult, str) needs { std.sys.Fs } fails { Error } {
     let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, reply))
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
-        let page = collection_page(id, .Some(channel_session()))?
+        let page = collection_page_meta(id, .Some(channel_session()))?.0
         let sent = http.ClientStubCtrl.requests()
         let asked = if sent[0].headers.get("x-goog-pageid") is .Some("1234567890") {
             match sent[0].body { http.ClientBody.Json { data } => data.clone(), _ => "" }

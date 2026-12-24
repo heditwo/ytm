@@ -96,3 +96,38 @@ test "active line takes the last of equal start times" {
     assert active_line(lines, 1999u32) == .Some(2u64)
     assert active_line(lines, 2000u32) == .Some(3u64)
 }
+
+pub fn fixture_lyrics() -> State {
+    let lines: Vec<ytm.model.LyricLine> = [
+        ytm.model.LyricLine { start_ms: 0u32, text: "♪" },
+        ytm.model.LyricLine { start_ms: 31_650u32, text: "Like the legend of the phoenix" },
+        ytm.model.LyricLine { start_ms: 35_840u32, text: "All ends with beginnings" },
+        ytm.model.LyricLine { start_ms: 40_200u32, text: "What keeps the planet spinning" },
+        ytm.model.LyricLine { start_ms: 44_240u32, text: "The force from the beginning (huh, look)" },
+        ytm.model.LyricLine { start_ms: 52_000u32, text: "" },
+        ytm.model.LyricLine { start_ms: 58_000u32, text: "We've come too far" },
+        ytm.model.LyricLine { start_ms: 62_000u32, text: "To give up who we are" },
+        ytm.model.LyricLine { start_ms: 66_000u32, text: "So let's raise the bar" },
+        ytm.model.LyricLine { start_ms: 70_000u32, text: "And our cups to the stars" },
+        ytm.model.LyricLine { start_ms: 78_000u32, text: "" },
+        ytm.model.LyricLine { start_ms: 84_000u32, text: "She's up all night 'til the sun" },
+        ytm.model.LyricLine { start_ms: 88_000u32, text: "I'm up all night to get some" },
+        ytm.model.LyricLine { start_ms: 92_000u32, text: "She's up all night for good fun" },
+        ytm.model.LyricLine { start_ms: 96_000u32, text: "I'm up all night to get lucky" },
+        ytm.model.LyricLine { start_ms: 100_000u32, text: "We're up all night 'til the sun" },
+        ytm.model.LyricLine { start_ms: 104_000u32, text: "We're up all night to get some" },
+        ytm.model.LyricLine { start_ms: 108_000u32, text: "We're up all night for good fun" },
+        ytm.model.LyricLine { start_ms: 112_000u32, text: "We're up all night to get lucky" }
+    ]
+    State {
+        track: .Some(ytm.model.Track {
+            id: "h"
+            title: "Get Lucky (feat. Pharrell Williams)"
+            artists: "Daft Punk, Pharrell Williams, Nile Rodgers"
+            duration: .Some(369u32)
+        })
+        lyrics: .Some(ytm.model.Lyrics { lines, synced: true, source: "Source: Musixmatch" })
+        error: .None
+        position_ms: 46_000u32
+    }
+}

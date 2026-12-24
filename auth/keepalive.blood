@@ -50,48 +50,6 @@ priv fn parse_i64_opt(s: str) -> Option<i64> {
     if neg { .Some(-value) } else { .Some(value) }
 }
 
-priv fn parse_netscape_core(cookies_txt: str, now_secs: Option<i64>) -> Vec<Cookie> {
-    let cookies: Vec<Cookie> = []
-    for raw in cookies_txt.lines() {
-        let line = if raw.ends_with("\r") { raw[0u64..raw.len() - 1u64].clone() } else { raw.clone() }
-        let body = if line.starts_with("#HttpOnly_") { line[10u64..line.len()].clone() } else { line.clone() }
-        if body.is_empty() || body.starts_with("#") { continue }
-        let fields = body.split("\t")
-        if fields.len() != 7u64 { continue }
-        let domain = fields.get_cloned(0u64) ?? ""
-        if !is_youtube_domain(domain) { continue }
-        let name = fields.get_cloned(5u64) ?? ""
-        let value = fields.get_cloned(6u64) ?? ""
-        if value.is_empty() { continue }
-        let expires = match parse_i64_opt(fields.get_cloned(4u64) ?? "") {
-            Option.Some(v) => v,
-            Option.None => continue,
-        }
-        let secure = ci_eq(fields.get_cloned(3u64) ?? "", "true")
-        let cookie = Cookie {
-            domain,
-            path: fields.get_cloned(2u64) ?? "",
-            secure,
-            expires,
-            name,
-            value,
-        }
-        if cookie_expired(cookie.clone(), now_secs) { continue }
-        cookies.push(cookie)
-    }
-    cookies
-}
-
-/// Parses Netscape cookies.txt youtube lines into structured cookies.
-pub fn parse_netscape(cookies_txt: str) -> Vec<Cookie> {
-    parse_netscape_core(cookies_txt, Option.None)
-}
-
-/// Parses Netscape cookies.txt youtube lines, dropping cookies expired at `now_secs`.
-pub fn parse_netscape_at(cookies_txt: str, now_secs: i64) -> Vec<Cookie> {
-    parse_netscape_core(cookies_txt, Option.Some(now_secs))
-}
-
 pub fn prune_expired(cookies: Vec<Cookie>, now_secs: i64) -> Vec<Cookie> {
     let kept: Vec<Cookie> = []
     for i in 0..cookies.len() {
@@ -100,19 +58,6 @@ pub fn prune_expired(cookies: Vec<Cookie>, now_secs: i64) -> Vec<Cookie> {
         kept.push(c)
     }
     kept
-}
-
-/// The Cookie header rustypipe builds from these cookies.
-pub fn request_cookie(cookies: Vec<Cookie>) -> str {
-    let out = ""
-    for c in cookies {
-        if !cookie_in_request_scope(c) { continue }
-        if !out.is_empty() { out.push("; ") }
-        out.push(c.name)
-        out.push("=")
-        out.push(c.value)
-    }
-    out
 }
 
 priv fn session_from_jar(move cookies: Vec<Cookie>, now_secs: Option<i64>) -> Session {

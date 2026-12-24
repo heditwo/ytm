@@ -17,13 +17,13 @@ Package {
         Dep { name: "ytm.player", allow_ffi: true }
         Dep { name: "ytm.offline", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.mpris", allow_ffi: true }
-        Dep { name: "ytm.views.explore", caps: [.Env] }
+        Dep { name: "ytm.views.explore" }
         Dep { name: "ytm.views.downloads" }
-        Dep { name: "ytm.views.artist", caps: [.Env] }
-        Dep { name: "ytm.views.library", caps: [.Env] }
-        Dep { name: "ytm.views.settings", caps: [.Env] }
-        Dep { name: "ytm.views.lyrics", caps: [.Env, .Stdio] }
-        Dep { name: "ytm.views.menus", caps: [.Env, .Clock, .Stdio] }
+        Dep { name: "ytm.views.artist" }
+        Dep { name: "ytm.views.library" }
+        Dep { name: "ytm.views.settings" }
+        Dep { name: "ytm.views.lyrics" }
+        Dep { name: "ytm.views.menus" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "image", source: .Blood }

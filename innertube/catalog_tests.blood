@@ -12,7 +12,7 @@ priv fn read_fixture(name: str) -> str needs { std.sys.Fs } fails { Error } {
 test "parses artist page fixture" {
     provide { std.sys.SystemFs } {
         let text = read_fixture("artist.json")?
-        let page = parse_artist_page(text)?
+        let page = parse_artist_data(text)?.0
         assert page.name == "Daft Punk"
         assert page.subscribers is .Some("7.24M subscribers")
         assert page.description is .Some(d) && d.starts_with("Daft Punk were a French electronic music duo")
@@ -177,7 +177,7 @@ test "parses collection page and modern continuation" {
     }
 }
 
-test "parses watch next, radio and related fixtures" {
+test "parses watch next and radio fixtures" {
     provide { std.sys.SystemFs } {
         let next_page = parse_next_response(read_fixture("next.json")?)?
         assert next_page.tracks.len() == 1
@@ -200,22 +200,6 @@ test "parses watch next, radio and related fixtures" {
         assert radio_page.tracks[0].duration is .Some(230)
         assert radio_page.continuation is .Some(_)
         assert radio_page.lyrics_id is .Some(_)
-
-        let related = parse_related_page(read_fixture("related.json")?)?
-        assert related.len() == 5
-        assert related[0].title == "You might also like"
-        assert related[4].title == "Daft Punk"
-        if related[0].items[0] is .Song { track } {
-            assert track.id.len() > 0
-        } else {
-            assert false
-        }
-        assert related[3].title == "Similar artists"
-        if related[3].items[0] is .Coll { collection } {
-            assert collection.kind == .Artist
-        } else {
-            assert false
-        }
     }
 }
 
@@ -258,9 +242,6 @@ test "parses filtered searches and continuations" {
         assert more.results.videos[0].id == "_JPa3BNi6l4"
         assert more.continuation is .Some(_)
 
-        let page = parse_search_page("daft punk", read_fixture("search.json")?)?
-        assert page.results.songs.len() == 5
-        assert page.results.playlists.len() == 6
     }
 }
 

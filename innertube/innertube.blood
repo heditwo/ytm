@@ -36,7 +36,6 @@ priv fn meta_absorb(mut meta: SignedInMeta, next: SignedInMeta) {
     }
 }
 
-
 priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
     try {
         r.with_header(name, value)?
@@ -164,15 +163,6 @@ priv fn request_with_visitor_full(
     Reply { text: text, set_cookies: set_cookies, logged_in: logged_in }
 }
 
-priv fn request_with_visitor(
-    endpoint: str,
-    body: str,
-    session: Option<ytm.auth.Session>,
-    visitor: Option<str>,
-) -> str needs { http.Client, std.sys.Clock } fails { Error } {
-    request_with_visitor_full(endpoint, body, session, visitor)?.text
-}
-
 priv fn request_full(
     endpoint: str,
     body: str,
@@ -212,13 +202,6 @@ fn search_body(query: str) -> str {
     body.push(",\"query\":")
     body.push(std.json.encode(query))
     body.push("}")
-    body
-}
-
-fn home_body() -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"browseId\":\"FEmusic_home\"}")
     body
 }
 
@@ -282,68 +265,12 @@ pub fn search(query: str) -> ytm.model.SearchResults needs { http.Client, std.sy
     search_impl(query, .None, mut prof)?
 }
 
-pub fn search_signed_in(
-    session: ytm.auth.Session,
-    query: str,
-) -> ytm.model.SearchResults needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    search_impl(query, .Some(session.clone()), mut prof)?
-}
-
 pub fn search_signed_in_meta(
     session: ytm.auth.Session,
     query: str,
 ) -> (ytm.model.SearchResults, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     search_full(query, .Some(session.clone()), mut prof)?
-}
-
-pub fn search_signed_in_cookies(
-    session: ytm.auth.Session,
-    query: str,
-) -> (ytm.model.SearchResults, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (results, meta) = search_signed_in_meta(session, query)?
-    (results, meta.set_cookies)
-}
-
-priv fn home_full(
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (Vec<ytm.model.Shelf>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("browse", home_body(), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let shelves = parse_home(reply.text)?
-    prof_mark(mut prof, "parse")
-    (shelves, meta)
-}
-
-priv fn home_impl(
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
-    let (shelves, _) = home_full(session, mut prof)?
-    shelves
-}
-
-pub fn home() -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    home_impl(.None, mut prof)?
-}
-
-pub fn home_signed_in(session: ytm.auth.Session) -> Vec<ytm.model.Shelf> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    home_impl(.Some(session.clone()), mut prof)?
-}
-
-pub fn home_signed_in_meta(session: ytm.auth.Session) -> (Vec<ytm.model.Shelf>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    home_full(.Some(session.clone()), mut prof)?
-}
-
-pub fn home_signed_in_cookies(session: ytm.auth.Session) -> (Vec<ytm.model.Shelf>, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (shelves, meta) = home_signed_in_meta(session)?
-    (shelves, meta.set_cookies)
 }
 
 priv fn get_response(url: str, ua: str, range: Option<str>) -> http.ClientResponse needs { http.Client } fails { Error } {
@@ -417,15 +344,6 @@ pub fn home_page_with_meta(
     home_page_full(session, continuation, visitor, mut prof)?
 }
 
-pub fn home_page_with_cookies(
-    session: Option<ytm.auth.Session>,
-    continuation: Option<str>,
-    visitor: Option<str>,
-) -> (HomePage, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (page, meta) = home_page_with_meta(session, continuation, visitor)?
-    (page, meta.set_cookies)
-}
-
 priv fn home_page_impl(
     session: Option<ytm.auth.Session>,
     continuation: Option<str>,
@@ -434,11 +352,6 @@ priv fn home_page_impl(
 ) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
     let (page, _) = home_page_full(session, continuation, visitor, mut prof)?
     page
-}
-
-pub fn home_page(session: Option<ytm.auth.Session>) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    home_page_impl(session, .None, .None, mut prof)?
 }
 
 pub fn home_more(

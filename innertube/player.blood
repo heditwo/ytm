@@ -1175,21 +1175,6 @@ pub fn stream_detailed(
     stream_detailed_with_quality(video_id, session, .Auto)?
 }
 
-pub fn stream_with_quality(
-    video_id: str,
-    quality: ytm.model.AudioQuality,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    stream_detailed_with_quality(video_id, Option.None, quality)?.stream
-}
-
-pub fn stream_signed_in_with_quality(
-    session: ytm.auth.Session,
-    video_id: str,
-    quality: ytm.model.AudioQuality,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    stream_detailed_with_quality(video_id, .Some(session.clone()), quality)?.stream
-}
-
 pub fn stream_fresh_with_quality(
     video_id: str,
     session: Option<ytm.auth.Session>,
@@ -1206,23 +1191,4 @@ pub fn stream_fresh(
     session: Option<ytm.auth.Session>,
 ) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     stream_fresh_with_quality(video_id, session, .Auto)?
-}
-
-pub fn stream_fresh_signed_in(session: ytm.auth.Session, video_id: str) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    stream_fresh(video_id, .Some(session.clone()))?
-}
-
-pub fn stream(video_id: str) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    let prof = prof_start()
-    let result = stream_detailed_impl(video_id, Option.None, .Auto, false, false, mut prof)?
-    result.stream
-}
-
-pub fn stream_signed_in(
-    session: ytm.auth.Session,
-    video_id: str,
-) -> ytm.model.Stream needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    let prof = prof_start()
-    let result = stream_detailed_impl(video_id, .Some(session.clone()), .Auto, false, false, mut prof)?
-    result.stream
 }

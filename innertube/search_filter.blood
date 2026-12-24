@@ -10,17 +10,6 @@ pub enum SearchFilter {
     CommunityPlaylists,
 }
 
-pub fn filter_label(f: SearchFilter) -> str {
-    match f {
-        .Top => "Top results",
-        .Songs => "Songs",
-        .Videos => "Videos",
-        .Albums => "Albums",
-        .Artists => "Artists",
-        .CommunityPlaylists => "Community playlists",
-    }
-}
-
 pub fn filter_params(f: SearchFilter) -> Option<str> {
     match f {
         .Top => Option.None,
@@ -168,12 +157,6 @@ priv fn search_continuation_from_root(root: std.json.Value) -> Option<str> {
         }
     }
     .None
-}
-
-pub fn parse_search_page(query: str, text: str) -> SearchPage fails { Error } {
-    let results = parse_search_response(query, text)?
-    let root = parse_json(text)?
-    SearchPage { results: results, continuation: search_continuation_from_root(root) }
 }
 
 priv fn filtered_collection_from_responsive(ri: std.json.Value, filter: SearchFilter, mut results: ytm.model.SearchResults) -> bool {
@@ -449,16 +432,6 @@ priv fn fetch_filtered_full(
     (page, meta)
 }
 
-priv fn fetch_filtered_page(
-    query: str,
-    filter: SearchFilter,
-    continuation: Option<str>,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> SearchPage needs { http.Client, std.sys.Clock } fails { Error } {
-    fetch_filtered_full(query, filter, continuation, session, mut prof)?.0
-}
-
 priv fn append_filtered(
     mut results: ytm.model.SearchResults,
     filter: SearchFilter,
@@ -573,24 +546,4 @@ pub fn search_filter_signed_in(
 ) -> SearchPage needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     search_filter_impl(.Some(session.clone()), query, filter, continuation, mut prof)?
-}
-
-pub fn search_filter_signed_in_meta(
-    session: ytm.auth.Session,
-    query: str,
-    filter: SearchFilter,
-    continuation: Option<str>,
-) -> (SearchPage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    search_filter_full(.Some(session.clone()), query, filter, continuation, mut prof)?
-}
-
-pub fn search_filter_signed_in_cookies(
-    session: ytm.auth.Session,
-    query: str,
-    filter: SearchFilter,
-    continuation: Option<str>,
-) -> (SearchPage, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (page, meta) = search_filter_signed_in_meta(session, query, filter, continuation)?
-    (page, meta.set_cookies)
 }

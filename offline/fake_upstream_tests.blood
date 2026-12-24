@@ -304,3 +304,34 @@ pub fn fake_requests(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> u64 {
 pub fn fake_starts(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Vec<u64> {
     std.sync.Shared.with_mutex<FakeState, Vec<u64>>(state, { st => st.starts.clone() })
 }
+
+pub fn Proxy.source_url(p: Proxy, track_id: str) -> Option<str> {
+    match get_source(p, track_id) {
+        .Some(src) => .Some(src.url),
+        .None => .None,
+    }
+}
+
+/// Serves exactly `count` connections (one HTTP request each) and returns.
+pub fn Proxy.serve_n(
+    p: Proxy,
+    count: u64,
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let done = 0u64
+    while done < count {
+        if serve_one(p) {
+            done += 1u64
+        }
+    }
+}
+
+/// Test layer: resolves to the URL stored in a file (for fake upstreams on ephemeral ports).
+pub layer RefreshFromFile(move path: str): StreamRefresher needs { std.sys.Fs } {
+    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
+        let url = std.sys.Fs.read_text(path.clone()) catch {
+            std.sys.IoError { .. } => return .None,
+            std.Malformed { .. } => return .None,
+        }
+        Option.Some(ytm.model.Stream { url, user_agent: Option.Some("agent"), gain_db: -2.5, expires_at: 0u64 })
+    }
+}

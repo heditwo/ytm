@@ -3,21 +3,6 @@ namespace ytm.mpris
 @derive(Copy, Eq)
 pub enum LoopStatus { None, Playlist, Track }
 
-pub fn LoopStatus.as_str(s: LoopStatus) -> str {
-    match s {
-        .None => "None"
-        .Playlist => "Playlist"
-        .Track => "Track"
-    }
-}
-
-pub fn LoopStatus.from_str(value: str) -> Option<LoopStatus> {
-    if value == "None" { return .Some(LoopStatus.None) }
-    if value == "Playlist" { return .Some(LoopStatus.Playlist) }
-    if value == "Track" { return .Some(LoopStatus.Track) }
-    .None
-}
-
 @derive(Eq)
 pub enum Command {
     Play

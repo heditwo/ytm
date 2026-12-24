@@ -186,14 +186,3 @@ pub struct DownloadsSnapshot {
 
 @derive(Copy, Eq)
 pub enum AudioQuality { Auto, High, Normal, DataSaver }
-pub fn format_duration(secs: u32) -> str {
-    let m = secs / 60
-    let s = secs % 60
-    if s < 10 { "$m:0$s" } else { "$m:$s" }
-}
-
-test "formats durations" {
-    assert format_duration(224) == "3:44"
-    assert format_duration(65) == "1:05"
-    assert format_duration(0) == "0:00"
-}

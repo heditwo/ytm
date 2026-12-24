@@ -764,12 +764,6 @@ priv fn clear_search_state(mut s: AppState) {
     s.pending_query = ""
 }
 
-pub fn art_key(url: str, round: bool) -> str {
-    let k = if round { "r:" } else { "s:" }
-    k.push(url)
-    k
-}
-
 pub fn current_track_id(s: AppState) -> Option<str> {
     match s.playback.index() {
         .Some(i) => .Some(s.playback.queue[i].id.clone())
@@ -928,7 +922,6 @@ pub fn begin_stream(mut s: AppState) {
         }
     }
 }
-
 
 pub fn can_go_back(s: AppState) -> bool {
     !s.history.is_empty() || has_query(s)

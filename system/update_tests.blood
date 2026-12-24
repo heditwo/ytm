@@ -66,16 +66,12 @@ test "only vX.Y.Z tags with this system's archive are an update" {
     assert parse_release_json(fixture_release("v0.10.0", LINUX_ASSET_NAME), "0.9.0", WINDOWS_ASSET_NAME)? is Option.None
 }
 
-test "checksum parser, hex validation, percent and sha256 verification" {
+test "checksum lists and files are checked" {
     let sums = "# comment\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ytm-linux-x86_64.tar.gz\ndeadbeef  *other.bin\n"
     assert checksum_for(sums, "ytm-linux-x86_64.tar.gz") == Option.Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert checksum_for("ABC  ./file\n", "file") == Option.None
     assert checksum_for("ABCDEF  file\n", "file") == Option.None
     assert checksum_for(sums, "missing") == Option.None
-    assert download_percent(50u64, Option.Some(100u64)) == Option.Some(50u8)
-    assert download_percent(200u64, Option.Some(100u64)) == Option.Some(100u8)
-    assert download_percent(1u64, Option.None) == Option.None
-    assert download_percent(1u64, Option.Some(0u64)) == Option.None
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = "/tmp/opencode/ytm-update-sha-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
@@ -128,14 +124,6 @@ test "check and download verified archive from an offline stub into a temp dir" 
         assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
         let entries = std.sys.Fs.list(dir)?
         assert entries.len() == 1u64 && entries[0u64].name == "ytm-linux-x86_64.tar.gz"
-        let downloading = state_downloading(42u64, Option.Some(100u64))
-        assert downloading is UpdateState.Downloading { pct: 42u8 }
-        let ready = state_ready(release.clone())
-        assert ready is UpdateState.Ready { .. }
-        let available = state_for_release(release.clone(), InstallMode.InPlace)
-        assert available is UpdateState.Available { .. }
-        let notify = state_for_release(release.clone(), InstallMode.NotifyOnly)
-        assert notify is UpdateState.NotifyOnly { .. }
     }
 }
 

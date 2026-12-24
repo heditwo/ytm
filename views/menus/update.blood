@@ -76,37 +76,6 @@ pub fn update_banner_update(mut s: UpdateBannerState, move m: UpdateBannerMsg) -
     }
 }
 
-pub fn update_available_fixture() -> UpdateBannerState {
-    UpdateBannerState {
-        status: .Available {
-            version: "0.3.0"
-            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
-        }
-    }
-}
-
-pub fn update_downloading_fixture() -> UpdateBannerState {
-    UpdateBannerState { status: .Downloading { pct: 42u8 } }
-}
-
-pub fn update_ready_fixture() -> UpdateBannerState {
-    UpdateBannerState {
-        status: .Ready {
-            version: "0.3.0"
-            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
-        }
-    }
-}
-
-pub fn update_notify_fixture() -> UpdateBannerState {
-    UpdateBannerState {
-        status: .NotifyOnly {
-            version: "0.3.0"
-            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
-        }
-    }
-}
-
 pub fn update_banner_view(s: UpdateBannerState, mut v: ui.View<UpdateBannerMsg>) {
     update_banner_render<UpdateBannerMsg>(s, mut v, UpdateBannerMsg.Activate)
 }

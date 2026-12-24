@@ -10,26 +10,6 @@ priv fn ids_of(tracks: Vec<ytm.model.Track>) -> Vec<str> {
     out
 }
 
-test "reported plays keep latest time per track and filter by since" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
-        defer { std.r#test.TempDir.close_quiet(move td) }
-        let lib = Library.open_in(std.r#test.TempDir.path(td))?
-        defer Library.close(move lib)
-        lib.mark_reported("a", 1_000)?
-        lib.mark_reported("a", 2_000)?
-        lib.mark_reported("b", 500)?
-        let reports = lib.reported_since(900)?
-        assert reports.len() == 1
-        assert reports.lookup("a") == Option.Some(2_000)
-        let reports2 = lib.reported_since(500)?
-        assert reports2.len() == 2
-        assert reports2.lookup("a") == Option.Some(2_000)
-        assert reports2.lookup("b") == Option.Some(500)
-        assert lib.reported_since(2_001)?.len() == 0
-    }
-}
-
 test "recent lists each track once newest first" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
@@ -119,35 +99,6 @@ test "set_liked_track toggles one track" {
     }
 }
 
-test "unreported plays compare against latest report time" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
-        defer { std.r#test.TempDir.close_quiet(move td) }
-        let lib = Library.open_in(std.r#test.TempDir.path(td))?
-        defer Library.close(move lib)
-        lib.record_play(test_track("a"), 1_000)?
-        lib.record_play(test_track("b"), 2_000)?
-        assert lib.unreported_plays(10)?.len() == 2
-        lib.mark_reported("b", 2_500)?
-        let pending = lib.unreported_plays(10)?
-        assert pending.len() == 1
-        assert pending[0].track.id == "a"
-        assert pending[0].played_at == 1_000
-        lib.record_play(test_track("b"), 3_000)?
-        let pending2 = lib.unreported_plays(1)?
-        assert pending2.len() == 1
-        assert pending2[0].track.id == "b"
-        assert pending2[0].played_at == 3_000
-        lib.mark_reported("a", 1_500)?
-        let pending3 = lib.unreported_plays(10)?
-        assert pending3.len() == 1
-        assert pending3[0].track.id == "b"
-        assert pending3[0].played_at == 3_000
-        lib.mark_reported("b", 3_500)?
-        assert lib.unreported_plays(10)?.len() == 0
-    }
-}
-
 test "data persists across reopen" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
@@ -164,8 +115,6 @@ test "data persists across reopen" {
         defer Library.close(move lib2)
         assert ids_of(lib2.recently_played(5)?) == ["a"]
         assert ids_of(lib2.liked_tracks()?) == ["b"]
-        assert lib2.reported_since(0)?.lookup("a") == Option.Some(45)
-        assert lib2.unreported_plays(5)?.len() == 0
     }
 }
 
@@ -269,6 +218,13 @@ test "now helpers record unix wall seconds" {
         assert at >= 1_600_000_000
         let reported = lib.mark_reported_now("now")?
         assert reported >= at
-        assert lib.unreported_plays(5)?.len() == 0
     }
+}
+
+pub fn Library.open_in(root: str) -> Library needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    Library.open(std.path.join(root, "library.db"))?
+}
+
+pub fn Library.is_liked(mut lib: Library, track_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    liked_contains(mut lib.db, track_id)?
 }

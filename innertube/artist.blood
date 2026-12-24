@@ -12,23 +12,6 @@ priv fn browse_body_artist(id: str) -> str {
     body
 }
 
-priv fn artist_section_list(root: std.json.Value) -> Option<view std.json.Value> {
-    if field(root, "contents") is .Some(contents) {
-        if field(contents, "singleColumnBrowseResultsRenderer") is .Some(single) {
-            if field(single, "tabs") is .Some(tabs) {
-                if element(tabs, 0) is .Some(tab) {
-                    if field(tab, "tabRenderer") is .Some(tr) {
-                        if field(tr, "content") is .Some(content) {
-                            return field(content, "sectionListRenderer")
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
 priv fn artist_header(root: std.json.Value) -> Option<view std.json.Value> {
     if field(root, "header") is .Some(header) {
         if field(header, "musicImmersiveHeaderRenderer") is .Some(h) {
@@ -39,45 +22,6 @@ priv fn artist_header(root: std.json.Value) -> Option<view std.json.Value> {
         }
         if field(header, "musicResponsiveHeaderRenderer") is .Some(h) {
             return .Some(h)
-        }
-    }
-    .None
-}
-
-priv fn artist_header_title(header: std.json.Value) -> str {
-    if field(header, "title") is .Some(tv) {
-        return text_runs(tv).trim()
-    }
-    ""
-}
-
-priv fn artist_header_description(header: std.json.Value) -> Option<str> {
-    if field(header, "description") is .Some(d) {
-        let s = text_runs(d).trim()
-        if s.len() > 0 { return .Some(s) }
-    }
-    if field(header, "descriptionShelf") is .Some(shelf) {
-        if field(shelf, "description") is .Some(d) {
-            let s = text_runs(d).trim()
-            if s.len() > 0 { return .Some(s) }
-        }
-    }
-    .None
-}
-
-priv fn artist_header_subscribers(header: std.json.Value) -> Option<str> {
-    if field(header, "subscriptionButton") is .Some(sb) {
-        if field(sb, "subscribeButtonRenderer") is .Some(r) {
-            if field(r, "subscriberCountText") is .Some(txt) {
-                let count = text_runs(txt).trim()
-                if count.len() > 0 {
-                    let lower = std.text.lower(count)
-                    if lower.ends_with("subscriber") || lower.ends_with("subscribers") {
-                        return .Some(count)
-                    }
-                    return .Some("${count} subscribers")
-                }
-            }
         }
     }
     .None
@@ -163,118 +107,6 @@ priv fn parse_artist_collection(item: std.json.Value, artist_name: str) -> Optio
     .Some(coll)
 }
 
-priv fn parse_artist_summary(item: std.json.Value) -> Option<ytm.model.ArtistSummary> {
-    let name = if field(item, "title") is .Some(tv) { text_runs(tv).trim() } else { "" }
-    if name.len() == 0 { return .None }
-    let .Some(be) = two_row_browse(item) else { return .None }
-    let id = field_str(be, "browseId") ?? ""
-    if id.len() == 0 { return .None }
-    let raw = item_raw_subtitle(item).trim()
-    let subscribers: Option<str> = if raw.len() > 0 { .Some(raw) } else { .None }
-    .Some(ytm.model.ArtistSummary {
-        id: id,
-        name: name,
-        subscribers: subscribers,
-        cover: cover_from_item(item),
-    })
-}
-
-priv fn videos_playlist_from_header(header: std.json.Value) -> Option<str> {
-    if field(header, "musicCarouselShelfBasicHeaderRenderer") is .Some(h) {
-        if field(h, "moreContentButton") is .Some(btn) {
-            if field(btn, "buttonRenderer") is .Some(br) {
-                if field(br, "navigationEndpoint") is .Some(ne) {
-                    if field(ne, "browseEndpoint") is .Some(be) {
-                        let page_type = page_type_of_browse(be) ?? ""
-                        let id = field_str(be, "browseId") ?? ""
-                        if id.len() > 0 && (page_type == "MUSIC_PAGE_TYPE_PLAYLIST" || page_type.len() == 0) {
-                            return .Some(id.clone())
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn parse_artist_shelf(mut page: ytm.model.ArtistPage, artist_name: str, shelf: std.json.Value) {
-    if field(shelf, "musicShelfRenderer") is .Some(shelf_body) {
-        if field(shelf_body, "contents") is .Some(contents) {
-            for i in 0..std.json.Value.len(contents) {
-                let .Some(item) = element(contents, i) else { continue }
-                if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
-                    if parse_responsive_track(ri) is .Some(track) {
-                        page.tracks.push(track)
-                    }
-                }
-            }
-        }
-        return
-    }
-    let .Some(body) = field(shelf, "musicCarouselShelfRenderer") else { return }
-    let .Some(contents) = field(body, "contents") else { return }
-    let title = shelf_title(body)
-    let lower_title = std.text.lower(title)
-    if lower_title == "videos" {
-        collect_video_items(mut page, contents)
-        return
-    }
-    let is_singles = lower_title.contains("single")
-    let is_similar = lower_title.contains("fans") || lower_title.contains("similar")
-    let is_featured = lower_title.contains("featured") || lower_title.contains("playlist")
-    if is_similar {
-        for i in 0..std.json.Value.len(contents) {
-            let .Some(item) = element(contents, i) else { continue }
-            let .Some(two) = field(item, "musicTwoRowItemRenderer") else { continue }
-            if parse_artist_summary(two) is .Some(artist) {
-                page.similar.push(artist)
-            }
-        }
-        return
-    }
-    if is_featured {
-        for i in 0..std.json.Value.len(contents) {
-            let .Some(item) = element(contents, i) else { continue }
-            let .Some(two) = field(item, "musicTwoRowItemRenderer") else { continue }
-            if parse_artist_collection(two, artist_name) is .Some(coll) {
-                page.featured.push(coll)
-            }
-        }
-        return
-    }
-    // Albums, Singles & EPs and other release shelves
-    for i in 0..std.json.Value.len(contents) {
-        let .Some(item) = element(contents, i) else { continue }
-        let .Some(two) = field(item, "musicTwoRowItemRenderer") else { continue }
-        let raw = item_raw_subtitle(two)
-        if parse_artist_collection(two, artist_name) is .Some(coll) {
-            if subtitle_is_single(raw) || (is_singles && !subtitle_is_ep(raw)) {
-                page.singles.push(coll)
-            } else if coll.kind == .Artist {
-                if parse_artist_summary(two) is .Some(artist) {
-                    page.similar.push(artist)
-                }
-            } else if coll.kind == .Playlist || coll.kind == .Mix {
-                page.featured.push(coll)
-            } else {
-                page.albums.push(coll)
-            }
-        }
-    }
-}
-
-priv fn collect_video_items(mut page: ytm.model.ArtistPage, contents: std.json.Value) {
-    for i in 0..std.json.Value.len(contents) {
-        let .Some(item) = element(contents, i) else { continue }
-        if parse_shelf_item(item) is .Some(.Song { track }) {
-            if page.videos.len() < ARTIST_VIDEO_LIMIT {
-                page.videos.push(track)
-            }
-        }
-    }
-}
-
 priv fn parse_artist_data(text: str) -> (ytm.model.ArtistPage, Option<str>) fails { Error } {
     let parsed = try {
         sp_parse_artist_data(text)?
@@ -283,11 +115,6 @@ priv fn parse_artist_data(text: str) -> (ytm.model.ArtistPage, Option<str>) fail
     }
     let .Some(v) = parsed else { fail Error.Parse { detail: "no artist header" } }
     v
-}
-
-pub fn parse_artist_page(text: str) -> ytm.model.ArtistPage fails { Error } {
-    let (page, _) = parse_artist_data(text)?
-    page
 }
 
 priv fn read_subscription(mut page: ytm.model.ArtistPage, root: std.json.Value) {
@@ -438,12 +265,4 @@ pub fn artist_meta(
 ) -> (ytm.model.ArtistPage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     artist_full(id, session, mut prof)?
-}
-
-pub fn artist_cookies(
-    id: str,
-    session: Option<ytm.auth.Session>,
-) -> (ytm.model.ArtistPage, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (page, meta) = artist_meta(id, session)?
-    (page, meta.set_cookies)
 }

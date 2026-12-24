@@ -1,11 +1,5 @@
 namespace ytm.offline
 
-@derive(Eq)
-pub struct Play {
-    pub track: ytm.model.Track
-    pub played_at: i64
-}
-
 pub linear struct Library {
     priv db: bsqlite.Database
 }
@@ -66,18 +60,6 @@ JOIN tracks t ON t.id = l.track_id
 ORDER BY l.position
 """
 
-const UNREPORTED_SQL: str = """
-SELECT t.id, t.title, t.artists, t.artist_links, t.album, t.album_id, t.duration, t.cover, p.played_at
-FROM plays p
-JOIN tracks t ON t.id = p.track_id
-LEFT JOIN (
-    SELECT track_id, MAX(reported_at) AS last FROM reported_plays GROUP BY track_id
-) r ON r.track_id = p.track_id
-WHERE r.last IS NULL OR p.played_at > r.last
-ORDER BY p.played_at DESC, t.id
-LIMIT ?1
-"""
-
 /// Default database path: `$XDG_DATA_HOME/ytm/library.db` or `~/.local/share/ytm/library.db`.
 pub fn library_path() -> str needs { std.sys.Env } {
     std.path.join(ytm.auth.data_dir(), "library.db")
@@ -85,10 +67,6 @@ pub fn library_path() -> str needs { std.sys.Env } {
 
 pub fn Library.open_default() -> Library needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     Library.open(library_path())?
-}
-
-pub fn Library.open_in(root: str) -> Library needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    Library.open(std.path.join(root, "library.db"))?
 }
 
 pub fn Library.open(path: str) -> Library needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -151,7 +129,6 @@ pub fn Library.record_play(mut lib: Library, track: ytm.model.Track, at: i64) ne
     })?
 }
 
-
 /// Unix seconds from the host clock, clamped to i64.
 pub fn now_seconds() -> i64 needs { std.sys.Clock } {
     std.time.wall_ns() / 1_000_000_000i64
@@ -202,10 +179,6 @@ pub fn Library.set_liked_track(mut lib: Library, track: ytm.model.Track, liked: 
     })?
 }
 
-pub fn Library.is_liked(mut lib: Library, track_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    liked_contains(mut lib.db, track_id)?
-}
-
 pub fn Library.liked_tracks(mut lib: Library) -> Vec<ytm.model.Track> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = lib.db.query(LIKED_SQL)?
     tracks_from_rows(rows)
@@ -227,17 +200,6 @@ pub fn Library.reported_since(mut lib: Library, since: i64) -> Map<str, i64> nee
         let id = row_text(rows, i, 0)
         let at = row_int(rows, i, 1) ?? 0
         out.insert(move id, at)
-    }
-    out
-}
-
-/// Plays newer than the latest report for their track, newest first.
-pub fn Library.unreported_plays(mut lib: Library, limit: u64) -> Vec<Play> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64())]
-    let rows = lib.db.query_params(UNREPORTED_SQL, params.view_of())?
-    let out: Vec<Play> = []
-    for i in 0..rows.len() {
-        out.push(Play { track: track_from_row(rows, i), played_at: row_int(rows, i, 8) ?? 0 })
     }
     out
 }

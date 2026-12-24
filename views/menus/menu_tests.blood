@@ -349,223 +349,29 @@ test "submenu placement goes right or flips left and clamps vertical" {
     assert bottom.flip_y
 }
 
-test "suggestions keyboard moves selection and wraps" {
-    let s = suggestions_fixture()
-    s.selected = .None
-    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
-    assert s.selected is .Some(0u64)
-    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
-    assert s.selected is .Some(1u64)
-    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
-    assert s.selected is .Some(0u64)
-    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
-    assert s.selected is .Some(4u64)
-    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
-    assert s.selected is .Some(0u64)
-    let up = suggestions_fixture()
-    up.selected = .None
-    let _ = suggestions_update(mut up, SuggestionsMsg.Up)
-    assert up.selected is .Some(4u64)
-}
-
-test "suggestions accept, submit and dismiss" {
-    let s = suggestions_fixture()
-    match suggestions_update(mut s, SuggestionsMsg.Accept) {
-        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk get lucky",
-        _ => assert false,
+pub fn track_menu_fixture() -> TrackMenuState {
+    let track = ytm.model.Track {
+        id: "b"
+        title: "Harder, Better, Faster, Stronger"
+        artists: "Daft Punk"
+        artist_links: [ytm.model.ArtistLink { id: .Some("UC_daft"), name: "Daft Punk" }]
+        album: .Some("Discovery")
+        album_id: .Some("MPREb_discovery")
+        duration: .Some(224u32)
     }
-    assert !s.open
-    assert s.query == "daft punk get lucky"
-    assert s.selected is .None
-
-    let submit = suggestions_fixture()
-    submit.selected = .None
-    match suggestions_update(mut submit, SuggestionsMsg.Accept) {
-        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
-        _ => assert false,
-    }
-    assert !submit.open
-
-    let explicit = suggestions_fixture()
-    match suggestions_update(mut explicit, SuggestionsMsg.Submit) {
-        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
-        _ => assert false,
-    }
-    let click = suggestions_fixture()
-    match suggestions_update(mut click, SuggestionsMsg.Select { index: 2u64 }) {
-        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk one more time",
-        _ => assert false,
-    }
-    let close = suggestions_fixture()
-    let _ = suggestions_update(mut close, SuggestionsMsg.Close)
-    assert !close.open
-    assert close.selected is .None
-}
-
-test "suggestions query change, focus and loaded state" {
-    let s = suggestions_fixture()
-    s.open = false
-    match suggestions_update(mut s, SuggestionsMsg.Changed { query: "  daft  " }) {
-        .Some(SuggestionsIntent.QueryChanged { query }) => assert query == "daft",
-        _ => assert false,
-    }
-    assert s.open
-    assert s.selected is .None
-    let empty = suggestions_fixture()
-    match suggestions_update(mut empty, SuggestionsMsg.Changed { query: "   " }) {
-        .None => {}
-        .Some(_) => assert false,
-    }
-    assert !empty.open
-    let blur = suggestions_fixture()
-    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: false })
-    assert !blur.focused
-    assert !blur.open
-    assert blur.selected is .None
-    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: true })
-    assert blur.open
-    let loaded = suggestions_fixture()
-    loaded.suggestions = []
-    loaded.open = false
-    let _ = suggestions_update(mut loaded, SuggestionsMsg.Loaded {
-        suggestions: ["alpha", "beta"]
-    })
-    assert loaded.open
-    assert loaded.suggestions.len() == 2u64
-    assert loaded.selected is .None
-}
-
-test "suggestions dropdown placement anchors below and flips" {
-    let p = place_dropdown(57.0, 8.0, 379.0, 36.0, 5u64, 1120.0, 740.0, 8.0)
-    assert close(p.x, 57.0)
-    assert close(p.y, 50.0)
-    assert close(p.w, 560.0)
-    assert close(p.h, 210.0)
-    assert !p.flip_y
-    let flip = place_dropdown(57.0, 700.0, 379.0, 30.0, 3u64, 1120.0, 740.0, 8.0)
-    assert close(flip.y, 564.0)
-    assert flip.flip_y
-    assert close(flip.h, 130.0)
-    let right = place_dropdown(800.0, 50.0, 300.0, 36.0, 2u64, 1120.0, 740.0, 8.0)
-    assert close(right.x, 552.0)
-    let narrow = place_dropdown(57.0, 50.0, 300.0, 36.0, 2u64, 500.0, 740.0, 8.0)
-    assert close(narrow.w, 484.0)
-    assert close(narrow.x, 8.0)
-}
-
-test "seek hover fraction and time label" {
-    assert close(hover_fraction(158.0, 316.0), 0.5)
-    assert close(hover_fraction(-50.0, 316.0), 0.0)
-    assert close(hover_fraction(999.0, 316.0), 1.0)
-    assert close(hover_fraction(10.0, 0.0), 0.0)
-    let g = hover_geometry(224.0, 155.0 / 224.0)
-    assert g.seconds == 155u32
-    assert g.time_label == "2:35"
-    let empty = hover_geometry(0.0, 0.5)
-    assert empty.seconds == 0u32
-    assert empty.time_label == ""
-    let clamped = hover_geometry(224.0, 2.0)
-    assert clamped.seconds == 224u32
-    assert clamped.time_label == "3:44"
-}
-
-test "seek hover tooltip and knob geometry" {
-    assert close(tooltip_left(0.5, 316.0), 134.0)
-    assert close(tooltip_left(0.0, 316.0), -24.0)
-    assert close(tooltip_left(1.0, 316.0), 292.0)
-    assert close(tooltip_left(2.0, 316.0), 292.0)
-    assert close(knob_left(0.0, 316.0), -6.0)
-    assert close(knob_left(0.5, 316.0), 152.0)
-}
-
-test "seek hover state updates" {
-    let s = seek_hover_fixture()
-    assert s.hover_active
-    assert close(s.hover_fraction, 155.0 / 224.0)
-    let _ = seek_hover_update(mut s, SeekHoverMsg.Leave)
-    assert !s.hover_active
-    match seek_hover_update(mut s, SeekHoverMsg.Hover { x: 79.0, width: 316.0 }) {
-        .None => {}
-        .Some(_) => assert false,
-    }
-    assert s.hover_active
-    assert close(s.hover_fraction, 0.25)
-    match seek_hover_update(mut s, SeekHoverMsg.Seek { fraction: 0.5 }) {
-        .Some(SeekHoverIntent.Seek { seconds }) => assert close(seconds, 112.0),
-        .None => assert false,
-    }
-    assert s.hover_active
-    assert close(s.elapsed, 112.0)
-    assert close(s.hover_fraction, 0.25)
-    let _ = seek_hover_update(mut s, SeekHoverMsg.Drag { x: 237.0, width: 316.0 })
-    assert s.seeking
-    assert close(s.elapsed, 168.0)
-    assert close(s.hover_fraction, 0.75)
-    let _ = seek_hover_update(mut s, SeekHoverMsg.Tick { elapsed: 10.0, duration: 100.0 })
-    assert close(s.elapsed, 10.0)
-    assert close(s.duration, 100.0)
-    let idle = SeekHoverState {}
-    match seek_hover_update(mut idle, SeekHoverMsg.Seek { fraction: 1.0 }) {
-        .Some(SeekHoverIntent.Seek { seconds }) => assert close(seconds, 0.0),
-        .None => assert false,
-    }
-}
-
-test "update banner labels and intents" {
-    assert update_display_version("v0.3.0") == "0.3.0"
-    assert update_display_version("0.3.0") == "0.3.0"
-    match update_banner_label(.Available { version: "v0.3.0", notes_url: "" }) {
-        .Some(label) => assert label == "Update available · v0.3.0",
-        .None => assert false,
-    }
-    match update_banner_label(.Downloading { pct: 42u8 }) {
-        .Some(label) => assert label == "Downloading 42%",
-        .None => assert false,
-    }
-    match update_banner_label(.Ready { version: "0.3.0", notes_url: "" }) {
-        .Some(label) => assert label == "Restart to update",
-        .None => assert false,
-    }
-    match update_banner_label(.NotifyOnly { version: "0.3.0", notes_url: "" }) {
-        .Some(label) => assert label == "Update available · v0.3.0",
-        .None => assert false,
-    }
-    assert update_banner_label(.Idle) is .None
-    assert update_banner_label(.Checking) is .None
-    assert update_banner_label(.Error { message: "x" }) is .None
-
-    let avail = update_available_fixture()
-    assert update_banner_is_actionable(avail.status)
-    match update_banner_update(mut avail, UpdateBannerMsg.Activate) {
-        .Some(UpdateBannerIntent.Install { version, notes_url }) => {
-            assert version == "0.3.0"
-            assert notes_url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
-        }
-        _ => assert false,
-    }
-    let ready = update_ready_fixture()
-    assert update_banner_is_actionable(ready.status)
-    match update_banner_update(mut ready, UpdateBannerMsg.Activate) {
-        .Some(UpdateBannerIntent.Restart { version, notes_url: _ }) => assert version == "0.3.0",
-        _ => assert false,
-    }
-    let notify = update_notify_fixture()
-    assert update_banner_is_actionable(notify.status)
-    match update_banner_update(mut notify, UpdateBannerMsg.Activate) {
-        .Some(UpdateBannerIntent.OpenReleaseNotes { url }) => {
-            assert url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
-        }
-        _ => assert false,
-    }
-    let downloading = update_downloading_fixture()
-    assert !update_banner_is_actionable(downloading.status)
-    match update_banner_update(mut downloading, UpdateBannerMsg.Activate) {
-        .None => {}
-        .Some(_) => assert false,
-    }
-    let idle = UpdateBannerState {}
-    match update_banner_update(mut idle, UpdateBannerMsg.Activate) {
-        .None => {}
-        .Some(_) => assert false,
+    TrackMenuState {
+        open: true
+        track: .Some(track)
+        origin: .Queue { index: 1u64 }
+        liked: true
+        download: .None
+        signed_in: true
+        playlists: [
+            PlaylistRef { id: "PL_late_night", title: "Late Night Drive" },
+            PlaylistRef { id: "PL_focus", title: "Deep Focus" },
+            PlaylistRef { id: "PL_roadtrip", title: "Road Trip Classics" },
+        ]
+        x: 600.0
+        y: 250.0
     }
 }

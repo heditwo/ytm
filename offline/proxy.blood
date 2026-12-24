@@ -13,7 +13,6 @@ pub const PROXY_MAX_SOURCES: u64 = 128u64
 const BODY_SLICE: u64 = 65536u64
 const TOKEN_LEN: u64 = 32u64
 
-
 pub struct TrackSource {
     pub id: str
     pub origin_url: str
@@ -103,12 +102,6 @@ pub fn Proxy.open_default() -> std.Result<Proxy, OpenError> needs { std.sys.Env,
 
 pub fn Proxy.port(p: Proxy) -> u16 {
     std.sync.Shared.with_mutex<ProxyState, u16>(p.state, { st => st.port })
-}
-
-pub fn Proxy.addr(p: Proxy) -> str {
-    let out = "127.0.0.1:"
-    std.text.push_u64(mut out, Proxy.port(p).to_u64())
-    out
 }
 
 /// Registers (or refreshes) a resolved stream as an upstream source for `track_id`.
@@ -423,13 +416,6 @@ fn is_stale_code(code: u64) -> bool {
     if code < 1000u64 { return false }
     let s = code - 1000u64
     s == 400u64 || s == 401u64 || s == 403u64 || s == 404u64 || s == 410u64
-}
-
-pub fn Proxy.source_url(p: Proxy, track_id: str) -> Option<str> {
-    match get_source(p, track_id) {
-        .Some(src) => .Some(src.url),
-        .None => .None,
-    }
 }
 
 @derive(Copy)
@@ -924,19 +910,6 @@ fn serve_one(
         std.sys.Net.close_quiet(move cfd)
     }
     true
-}
-
-/// Serves exactly `count` connections (one HTTP request each) and returns.
-pub fn Proxy.serve_n(
-    p: Proxy,
-    count: u64,
-) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let done = 0u64
-    while done < count {
-        if serve_one(p) {
-            done += 1u64
-        }
-    }
 }
 
 /// Serves loopback connections, several at a time, until `Proxy.stop`.

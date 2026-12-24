@@ -639,41 +639,6 @@ pub fn track_menu_update(mut s: TrackMenuState, move m: TrackMenuMsg) -> Option<
     }
 }
 
-pub fn track_menu_submenu_fixture() -> TrackMenuState {
-    let s = track_menu_fixture()
-    s.highlighted = .Some(7u64)
-    s.submenu_open = true
-    s.submenu_highlighted = .Some(1u64)
-    s
-}
-
-pub fn track_menu_fixture() -> TrackMenuState {
-    let track = ytm.model.Track {
-        id: "b"
-        title: "Harder, Better, Faster, Stronger"
-        artists: "Daft Punk"
-        artist_links: [ytm.model.ArtistLink { id: .Some("UC_daft"), name: "Daft Punk" }]
-        album: .Some("Discovery")
-        album_id: .Some("MPREb_discovery")
-        duration: .Some(224u32)
-    }
-    TrackMenuState {
-        open: true
-        track: .Some(track)
-        origin: .Queue { index: 1u64 }
-        liked: true
-        download: .None
-        signed_in: true
-        playlists: [
-            PlaylistRef { id: "PL_late_night", title: "Late Night Drive" },
-            PlaylistRef { id: "PL_focus", title: "Deep Focus" },
-            PlaylistRef { id: "PL_roadtrip", title: "Road Trip Classics" },
-        ]
-        x: 600.0
-        y: 250.0
-    }
-}
-
 priv fn menu_font() -> ui.Font {
     ytm.theme.font(12.0, 500u16)
 }

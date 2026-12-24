@@ -143,14 +143,6 @@ test "art urls normalize to https or file URIs" {
     assert normalize_art_url("") == ""
 }
 
-test "loop status maps to MPRIS strings" {
-    assert LoopStatus.None.as_str() == "None"
-    assert LoopStatus.Playlist.as_str() == "Playlist"
-    assert LoopStatus.Track.as_str() == "Track"
-    assert LoopStatus.from_str("Playlist") == .Some(LoopStatus.Playlist)
-    assert LoopStatus.from_str("Bogus").is_none()
-}
-
 priv fn get_prop(
     dir: str,
     address: str,

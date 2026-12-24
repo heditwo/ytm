@@ -105,15 +105,6 @@ pub fn should_reresolve(kind: FailureKind) -> bool {
     }
 }
 
-/// Maps a playback failure to the app's re-resolve signal.
-pub fn classify_failure(expires_at: u64, http_status: i32, error_code: i32, http_url: bool, now_unix: u64) -> FailureKind {
-    if expires_at != 0u64 && now_unix >= expires_at { return FailureKind.Expired }
-    if http_status == 401i32 || http_status == 403i32 || http_status == 410i32 { return FailureKind.Expired }
-    if http_status >= 400i32 || http_url { return FailureKind.Network }
-    let _ignored = error_code
-    FailureKind.Other
-}
-
 pub service Player {
     /// Opens an idle mpv handle with `ao` and initial `volume`; 0 on failure.
     fn open(options: Options) -> u64
@@ -171,11 +162,6 @@ pub fn clamp_gain_db(gain_db: f64) -> f64 {
     if gain_db > 0.0 { 0.0 } else { gain_db }
 }
 
-/// The app's Normalize volume setting: off passes zero gain.
-pub fn normalize_gain(gain_db: f64, enabled: bool) -> f64 {
-    if enabled { clamp_gain_db(gain_db) } else { 0.0 }
-}
-
 pub const EARLY_END_MARGIN: f64 = 3.0
 
 /// mpv stopped well before the known duration (truncated or stale stream).
@@ -200,28 +186,12 @@ pub fn audio_quality_name(q: ytm.model.AudioQuality) -> str {
     }
 }
 
-pub fn audio_quality_from_index(index: u64) -> ytm.model.AudioQuality {
-    if index == 1u64 { .High }
-    else if index == 2u64 { .Normal }
-    else if index == 3u64 { .DataSaver }
-    else { .Auto }
-}
-
 pub fn audio_quality_index(q: ytm.model.AudioQuality) -> u64 {
     match q {
         .Auto => 0u64,
         .High => 1u64,
         .Normal => 2u64,
         .DataSaver => 3u64,
-    }
-}
-
-pub fn audio_quality_label(q: ytm.model.AudioQuality) -> str {
-    match q {
-        .Auto => "Auto",
-        .High => "High",
-        .Normal => "Normal",
-        .DataSaver => "Data saver",
     }
 }
 
@@ -473,237 +443,5 @@ pub layer Player.Live: Player needs { Mpv } {
 
     fn fd_readable(fd: i32, timeout_ms: i32) -> i32 {
         Mpv.fd_readable(fd, timeout_ms)
-    }
-}
-
-pub struct AudioInfo {
-    pub codec: str = ""
-    pub params: str = ""
-    pub bitrate: f64 = 0.0
-}
-
-/// Mpv's current audio format hints (codec name, channel/layout params, bitrate).
-pub fn audio_info(h: u64) -> AudioInfo needs { Player } {
-    AudioInfo {
-        codec: Player.property(h, "audio-codec-name")
-        params: Player.property(h, "audio-params")
-        bitrate: std.num.parse_f64(Player.property(h, "audio-bitrate")) ?? 0.0
-    }
-}
-
-/// In-memory Player state for UI tests without mpv/libmpv.
-pub struct MemoryState {
-    pub loaded: bool = false
-    pub paused: bool = false
-    pub position: f64 = 0.0
-    pub duration: f64 = 0.0
-    pub volume: f64 = 0.0
-    pub ao: str = ""
-    pub user_agent: str = ""
-    pub gain_db: f64 = 0.0
-    pub normalize_volume: bool = true
-    pub audio_quality: ytm.model.AudioQuality = .Auto
-    pub failure_info: FailureInfo = FailureInfo {}
-    pub events: Vec<Event> = []
-}
-
-pub fn memory_state() -> std.sync.Shared<std.sync.Mutex<MemoryState>> {
-    std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
-}
-
-pub layer Player.Memory(move state: std.sync.Shared<std.sync.Mutex<MemoryState>>): Player {
-    fn open(options: Options) -> u64 {
-        let v = clamp_volume(options.volume)
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.loaded = false
-            st.paused = false
-            st.position = 0.0
-            st.duration = 0.0
-            st.volume = v
-            st.ao = options.ao.clone()
-            st.user_agent = ""
-            st.gain_db = 0.0
-            st.normalize_volume = options.normalize_volume
-            st.audio_quality = options.audio_quality
-            st.failure_info = FailureInfo {}
-            st.events.clear()
-        })
-        1u64
-    }
-
-    fn close(_h: u64) {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.loaded = false
-            st.paused = false
-            st.position = 0.0
-            st.duration = 0.0
-            st.events.clear()
-        })
-    }
-
-    fn load(_h: u64, stream: ytm.model.Stream) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.loaded = true
-            st.paused = false
-            st.position = 0.0
-            st.gain_db = if st.normalize_volume { clamp_gain_db(stream.gain_db) } else { 0.0 }
-            st.user_agent = if stream.user_agent is .Some(v) { v.clone() } else { "" }
-            st.failure_info = FailureInfo {}
-            st.events.push(Event.FileLoaded)
-        })
-        true
-    }
-
-    fn load_append(_h: u64, stream: ytm.model.Stream) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.loaded = true
-            st.paused = false
-            st.gain_db = if st.normalize_volume { clamp_gain_db(stream.gain_db) } else { 0.0 }
-            st.user_agent = if stream.user_agent is .Some(v) { v.clone() } else { "" }
-            st.failure_info = FailureInfo {}
-            st.events.push(Event.FileLoaded)
-        })
-        true
-    }
-
-    fn enqueue(_h: u64, _stream: ytm.model.Stream) -> bool {
-        true
-    }
-
-    fn toggle_pause(_h: u64) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.paused = !st.paused
-            st.events.push(Event.Paused { paused: st.paused })
-        })
-        true
-    }
-
-    fn set_paused(_h: u64, paused: bool) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.paused = paused
-            st.events.push(Event.Paused { paused })
-        })
-        true
-    }
-
-    fn seek(_h: u64, seconds: f64) -> bool {
-        let at = nonneg(seconds)
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.position = at
-            if st.loaded {
-                st.events.push(Event.Position { seconds: at })
-            }
-        })
-        true
-    }
-
-    fn seek_relative(_h: u64, seconds: f64) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            let at = nonneg(st.position + seconds)
-            st.position = at
-            if st.loaded {
-                st.events.push(Event.Position { seconds: at })
-            }
-        })
-        true
-    }
-
-    fn set_volume(_h: u64, percent: f64) -> bool {
-        let v = clamp_volume(percent)
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.volume = v
-        })
-        true
-    }
-
-    fn stop(_h: u64) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.loaded = false
-            st.paused = false
-            st.position = 0.0
-            st.events.push(Event.EndFile { reason: EndReason.Stop })
-        })
-        true
-    }
-
-    fn status(_h: u64) -> Status {
-        std.sync.Shared.with_mutex<MemoryState, Status>(state, |mut st: MemoryState| Status {
-            position: st.position,
-            duration: st.duration,
-            paused: st.paused,
-            idle: !st.loaded,
-            volume: st.volume,
-        })
-    }
-
-    fn property(_h: u64, name: str) -> str {
-        std.sync.Shared.with_mutex<MemoryState, str>(state, |mut st: MemoryState| {
-            if name == "volume" { std.text.show(st.volume) }
-            else if name == "volume-gain" { std.text.show(st.gain_db) }
-            else if name == "user-agent" { st.user_agent.clone() }
-            else if name == "pause" { if st.paused { "yes" } else { "no" } }
-            else if name == "ao" { st.ao.clone() }
-            else { "" }
-        })
-    }
-
-    fn failure(_h: u64) -> FailureInfo {
-        std.sync.Shared.with_mutex<MemoryState, FailureInfo>(state, |mut st: MemoryState| st.failure_info)
-    }
-
-    fn audio_quality(_h: u64) -> ytm.model.AudioQuality {
-        std.sync.Shared.with_mutex<MemoryState, ytm.model.AudioQuality>(state, |mut st: MemoryState| st.audio_quality)
-    }
-
-    fn set_audio_quality(_h: u64, quality: ytm.model.AudioQuality) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.audio_quality = quality
-        })
-        true
-    }
-
-    fn normalize_volume(_h: u64) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, bool>(state, |mut st: MemoryState| st.normalize_volume)
-    }
-
-    fn set_normalize_volume(_h: u64, on: bool) -> bool {
-        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
-            st.normalize_volume = on
-        })
-        true
-    }
-
-    fn poll(_h: u64) -> Vec<Event> {
-        std.sync.Shared.with_mutex<MemoryState, Vec<Event>>(state, |mut st: MemoryState| {
-            std.mem.replace(mut st.events, [])
-        })
-    }
-
-    fn wait(_h: u64, _timeout_seconds: f64) -> Option<Event> {
-        std.sync.Shared.with_mutex<MemoryState, Option<Event>>(state, |mut st: MemoryState| {
-            if st.events.len() == 0u64 {
-                return .None
-            }
-            let all = std.mem.replace(mut st.events, [])
-            let first: Option<Event> = all.get_cloned(0u64)
-            for i in 1u64..all.len() {
-                if all.get_cloned(i) is .Some(ev) {
-                    st.events.push(ev)
-                }
-            }
-            first
-        })
-    }
-
-    fn wakeup_fd(_h: u64) -> i32 {
-        -1i32
-    }
-
-    fn drain_wakeup(_fd: i32) -> i32 {
-        0i32
-    }
-
-    fn fd_readable(_fd: i32, _timeout_ms: i32) -> i32 {
-        0i32
     }
 }

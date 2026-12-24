@@ -489,3 +489,27 @@ test "downloads validate ids and enforce per-track and store size caps" {
         }
     }
 }
+
+pub fn Downloads.local_file(p: Downloads, track_id: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_valid_video_id(track_id.clone()) { return .None }
+    let info = std.sync.Shared.with_mutex<DownloadState, Option<(str, str)>>(p.state, { st =>
+        match track_index(st, track_id.clone()) {
+            .Some(ti) => .Some((st.root.clone(), st.tracks[ti].ext.clone())),
+            .None => .None,
+        }
+    })
+    match info {
+        .Some((root, ext)) => {
+            let path = audio_path(root, track_id, ext)
+            if is_file(path.clone()) { .Some(path) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+/// Drains the download queue synchronously.
+pub fn Downloads.run_all(
+    p: Downloads,
+) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    while Downloads.run_next(p) {}
+}

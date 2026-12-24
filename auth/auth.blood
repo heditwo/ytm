@@ -58,25 +58,6 @@ pub fn to_netscape(cookies: Vec<Cookie>) -> str {
     out
 }
 
-/// Keeps only youtube.com lines, so other sites' cookies are never stored.
-pub fn youtube_only(cookies_txt: str) -> str {
-    let out = "# Netscape HTTP Cookie File\n"
-    for line in cookies_txt.lines() {
-        if line.is_empty() || line.starts_with("# ") { continue }
-        let raw_domain = (line.split("\t").get_cloned(0u64) ?? "").clone()
-        let domain = if raw_domain.starts_with("#HttpOnly_") {
-            raw_domain[10..raw_domain.len()]
-        } else {
-            raw_domain[0..raw_domain.len()]
-        }
-        if !is_youtube_domain(domain) { continue }
-        if line.split("\t").len() != 7u64 { continue }
-        out.push(line)
-        out.push("\n")
-    }
-    out
-}
-
 priv fn scope_domain(domain: str) -> bool {
     let t = domain.trim().clone()
     let i = 0u64
@@ -187,26 +168,6 @@ pub fn load_at(path: str, now_secs: i64) -> Session needs { std.sys.Fs } fails {
 fn save_new_cookies(cookies_txt: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     write_private(cookies_path(), cookies_txt)?
     std.sys.Fs.remove_tree(rustypipe_cache_path())?
-}
-
-/// Validates the text as a cookies.txt, keeps only youtube.com lines and writes it mode 600 into
-/// the data directory.
-pub fn import_cookies_txt(text: str) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
-    let session = parse_cookies_txt(text)?
-    let filtered = youtube_only(text)
-    save_new_cookies(filtered)?
-    session
-}
-
-/// Imports a cookies.txt file (for example exported by a browser extension).
-pub fn import_cookies_file(path: str) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
-    let text = try {
-        std.sys.Fs.read_text(path)?
-    } catch {
-        std.sys.IoError { kind, path: p } => fail std.sys.IoError { kind, path: p },
-        std.Malformed { .. } => fail .Malformed,
-    }
-    import_cookies_txt(text)?
 }
 
 /// Imports a cookies.txt file, dropping expired cookies.

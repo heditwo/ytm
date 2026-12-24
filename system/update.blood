@@ -22,16 +22,6 @@ pub struct Release {
     pub checksums_url: Option<str>
 }
 
-pub enum UpdateState {
-    Idle
-    Checking
-    Available { release: Release }
-    Downloading { pct: u8 }
-    Ready { release: Release }
-    NotifyOnly { release: Release }
-    Error { message: str }
-}
-
 pub struct Version {
     pub major: u64
     pub minor: u64
@@ -190,17 +180,6 @@ pub fn parse_release_json(text: str, current: str, asset_name: str) -> Option<Re
         Option.None => fail UpdateError { message: "bad running version ${current}" },
     }
     as_update(release, running, asset_name)
-}
-
-pub fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
-    match total {
-        Option.Some(t) if t > 0u64 => {
-            let d = if downloaded < t { downloaded } else { t }
-            let pct = (d.to_f64() * 100.0 / t.to_f64()).to_u8()
-            .Some(pct)
-        },
-        _ => .None,
-    }
 }
 
 pub fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { UpdateError } {
@@ -365,18 +344,6 @@ pub fn download_verified(release: Release, dir: str) -> str needs { Native, http
     final_path
 }
 
-pub fn state_for_release(move release: Release, mode: InstallMode) -> UpdateState {
-    if mode is InstallMode.NotifyOnly { UpdateState.NotifyOnly { release } } else { UpdateState.Available { release } }
-}
-
-pub fn state_downloading(downloaded: u64, total: Option<u64>) -> UpdateState {
-    UpdateState.Downloading { pct: download_percent(downloaded, total) ?? 0u8 }
-}
-
-pub fn state_ready(move release: Release) -> UpdateState {
-    UpdateState.Ready { release }
-}
-
 pub fn current_install_mode() -> InstallMode needs { std.sys.Fs, std.sys.Process } {
     if std.os.target() is .Windows {
         let dir = ytm.auth.exe_dir() ?? return InstallMode.NotifyOnly
@@ -484,4 +451,3 @@ pub fn download_and_install(release: Release, target_exe: str) -> () needs { Nat
         Result.Err(err) => fail err,
     }
 }
-

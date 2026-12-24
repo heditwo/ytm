@@ -1,9 +1,5 @@
 namespace ytm.innertube
 
-priv fn history_test_session() -> ytm.auth.Session {
-    ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") }
-}
-
 priv fn synthetic_tracking() -> Tracking {
     Tracking {
         playback_url: "https://www.youtube.com/api/stats/playback?ns=yt&docid=4D7u5KF7SP8&len=213.5&ver=1&cpn=old",
@@ -99,34 +95,34 @@ test "player tracking rejects untrusted stats urls" {
 test "playback ping marks a music play and replaces duplicates" {
     let t = synthetic_tracking()
     let url = playback_ping_url(t, "TOKEN")
-    assert query_param(url, "ver") is .Some("2")
-    assert query_param(url, "c") is .Some("WEB_REMIX")
-    assert query_param(url, "cpn") is .Some("TOKEN")
-    assert query_param(url, "el") is .Some("detailpage")
-    assert query_param(url, "cmt") is .Some("212.5")
-    assert query_param(url, "docid") is .Some("4D7u5KF7SP8")
+    assert find_query_param(url, "ver") is .Some("2")
+    assert find_query_param(url, "c") is .Some("WEB_REMIX")
+    assert find_query_param(url, "cpn") is .Some("TOKEN")
+    assert find_query_param(url, "el") is .Some("detailpage")
+    assert find_query_param(url, "cmt") is .Some("212.5")
+    assert find_query_param(url, "docid") is .Some("4D7u5KF7SP8")
     assert param_count(url, "ver") == 1
     assert param_count(url, "cpn") == 1
-    assert query_param(url, "st") is .None
+    assert find_query_param(url, "st") is .None
 }
 
 test "watchtime ping carries the watched range and clamps to the track end" {
     let t = synthetic_tracking()
     let partial = watchtime_ping_url(t, "TOKEN", 42.0, 42.0)
-    assert query_param(partial, "ver") is .Some("2")
-    assert query_param(partial, "c") is .Some("WEB_REMIX")
-    assert query_param(partial, "st") is .Some("0")
-    assert query_param(partial, "et") is .Some("42")
-    assert query_param(partial, "cmt") is .Some("42")
-    assert query_param(partial, "rt") is .Some("42")
-    assert query_param(partial, "el") is .Some("detailpage")
+    assert find_query_param(partial, "ver") is .Some("2")
+    assert find_query_param(partial, "c") is .Some("WEB_REMIX")
+    assert find_query_param(partial, "st") is .Some("0")
+    assert find_query_param(partial, "et") is .Some("42")
+    assert find_query_param(partial, "cmt") is .Some("42")
+    assert find_query_param(partial, "rt") is .Some("42")
+    assert find_query_param(partial, "el") is .Some("detailpage")
     assert param_count(partial, "cpn") == 1
     assert param_count(partial, "el") == 1
     let ended = watchtime_ping_url(t, "TOKEN", 500.0, 500.0)
-    assert query_param(ended, "et") is .Some("212.5")
-    assert query_param(ended, "cmt") is .Some("212.5")
+    assert find_query_param(ended, "et") is .Some("212.5")
+    assert find_query_param(ended, "cmt") is .Some("212.5")
     let slow = watchtime_ping_url(t, "TOKEN", 10.0, 20.0)
-    assert query_param(slow, "rt") is .Some("20")
+    assert find_query_param(slow, "rt") is .Some("20")
 }
 
 test "watchtime requires thirty seconds or a finished short track" {
@@ -167,93 +163,6 @@ test "new cpn is sixteen characters from the url safe alphabet" {
         assert cpn.len() == 16
         for i in 0..cpn.len() {
             assert cpn_byte_ok(cpn.byte(i))
-        }
-    }
-}
-
-test "extracts only the remove from history token of the first matching entry" {
-    provide { std.sys.SystemFs } {
-        let raw = std.sys.Fs.read_text("innertube/fixtures/library_history.json")?
-        assert remove_feedback_token(raw, "yILr8KdTPsU") is .Some("sanitized-top-token")
-        assert remove_feedback_token(raw, "4D7u5KF7SP8") is .Some("sanitized-second-token")
-        assert remove_feedback_token(raw, "unknown") is .None
-        assert remove_feedback_token("not json", "yILr8KdTPsU") is .None
-    }
-}
-
-test "cookie header keeps only youtube cookies" {
-    let raw = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tHSID\tb\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tc\nmusic.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\td\n"
-    assert cookie_header(raw) is .Some("SID=a; HSID=b")
-    assert cookie_header("# Netscape HTTP Cookie File\n") is .None
-}
-
-test "history page parses tracks and continuation" {
-    provide { std.sys.SystemFs } {
-        let text = std.sys.Fs.read_text("innertube/fixtures/library_history_tracks.json")?
-        let (tracks, token) = parse_history_page(text)?
-        assert tracks.len() == 1
-        let t = tracks[0]
-        assert t.id == "hist1"
-        assert t.title == "History Song"
-        assert t.artists == "Artist H"
-        assert t.album is .Some("Album H")
-        assert t.album_id is .Some("MPREb_h")
-        assert t.duration is .Some(190)
-        assert token is .Some("tok_history_next")
-    }
-}
-
-test "history requests FEmusic history and follows continuations" {
-    provide { std.sys.SystemFs } {
-        let page = std.sys.Fs.read_text("innertube/fixtures/library_history_tracks.json")?
-        let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
-            status: 200u16,
-            body: std.bytes.of_str(page),
-        })
-        provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
-            let session = history_test_session()
-            let tracks = history(session)?
-            assert tracks.len() == 2
-            assert tracks[0].id == "hist1"
-            let sent = http.ClientStubCtrl.requests()
-            assert sent.len() == 2
-            assert sent[0].url == "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
-            match sent[0].body {
-                http.ClientBody.Json { data } => {
-                    assert data.contains("\"browseId\":\"FEmusic_history\"")
-                    assert data.contains("\"params\":\"oggECgIIAQ%3D%3D\"")
-                }
-                _ => assert false,
-            }
-            match sent[1].body {
-                http.ClientBody.Json { data } => assert data.contains("\"continuation\":\"tok_history_next\""),
-                _ => assert false,
-            }
-        }
-    }
-}
-
-test "remove from history posts the matching feedback token" {
-    provide { std.sys.SystemFs } {
-        let history_json = std.sys.Fs.read_text("innertube/fixtures/library_history.json")?
-        let cfg = http.ClientStubConfig.empty()
-            .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, history_json))
-            .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/feedback" }, 200u16, r#"{"responseContext":{}}"#))
-        provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
-            let session = history_test_session()
-            let removed = remove_from_history(session, "yILr8KdTPsU")?
-            assert removed
-            let sent = http.ClientStubCtrl.requests()
-            assert sent.len() == 2
-            assert sent[1].url == "https://music.youtube.com/youtubei/v1/feedback?prettyPrint=false"
-            match sent[1].body {
-                http.ClientBody.Json { data } => assert data == r#"{"feedbackTokens":["sanitized-top-token"]}"#,
-                _ => assert false,
-            }
-            http.ClientStubCtrl.clear_requests()
-            let missing = remove_from_history(session, "unknown")?
-            assert !missing
-            assert http.ClientStubCtrl.request_count() == 1
         }
     }
 }

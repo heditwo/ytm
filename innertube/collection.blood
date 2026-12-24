@@ -227,19 +227,6 @@ pub struct CollectionResult {
     pub continuation: Option<str> = .None
 }
 
-priv fn parse_track_items(items: std.json.Value) -> Vec<ytm.model.Track> {
-    let tracks: Vec<ytm.model.Track> = []
-    for i in 0..std.json.Value.len(items) {
-        let .Some(item) = element(items, i) else { continue }
-        if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
-            if parse_responsive_track(ri) is .Some(track) {
-                tracks.push(track)
-            }
-        }
-    }
-    tracks
-}
-
 pub fn parse_collection_page(text: str) -> CollectionResult fails { Error } {
     let parsed = try {
         sp_parse_collection_page(text)?
@@ -250,62 +237,6 @@ pub fn parse_collection_page(text: str) -> CollectionResult fails { Error } {
     v
 }
 
-priv fn parse_collection_response(text: str) -> CollectionPage fails { Error } {
-    parse_collection_page(text)?.page
-}
-
-priv fn parse_collection_continuation(root: std.json.Value) -> CollectionResult {
-    let tracks: Vec<ytm.model.Track> = []
-    let continuation: Option<str> = .None
-    if field(root, "continuationContents") is .Some(cont) {
-        if field(cont, "musicPlaylistShelfContinuation") is .Some(shelf) {
-            if field(shelf, "contents") is .Some(contents) {
-                tracks = parse_track_items(contents)
-            }
-            continuation = container_continuation(shelf)
-            return CollectionResult {
-                page: CollectionPage { title: "", subtitle: "", cover: .None, tracks: tracks },
-                continuation: continuation,
-            }
-        }
-        if field(cont, "musicShelfContinuation") is .Some(shelf) {
-            if field(shelf, "contents") is .Some(contents) {
-                tracks = parse_track_items(contents)
-            }
-            continuation = container_continuation(shelf)
-            return CollectionResult {
-                page: CollectionPage { title: "", subtitle: "", cover: .None, tracks: tracks },
-                continuation: continuation,
-            }
-        }
-        if field(cont, "sectionListContinuation") is .Some(sl) {
-            if shelf_from_section_list(sl) is .Some(shelf) {
-                if field(shelf, "contents") is .Some(contents) {
-                    tracks = parse_track_items(contents)
-                }
-                continuation = container_continuation(shelf)
-            }
-        }
-    }
-    if field(root, "onResponseReceivedActions") is .Some(actions) {
-        for i in 0..std.json.Value.len(actions) {
-            let .Some(action) = element(actions, i) else { continue }
-            let .Some(append) = field(action, "appendContinuationItemsAction") else { continue }
-            let .Some(items) = field(append, "continuationItems") else { continue }
-            for track in parse_track_items(items) {
-                tracks.push(track.clone())
-            }
-            if trailing_continuation(items) is .Some(t) {
-                continuation = .Some(t)
-            }
-        }
-    }
-    CollectionResult {
-        page: CollectionPage { title: "", subtitle: "", cover: .None, tracks: tracks },
-        continuation: continuation,
-    }
-}
-
 pub fn parse_collection_more(text: str) -> CollectionResult fails { Error } {
     try {
         sp_parse_collection_more(text)?
@@ -314,24 +245,12 @@ pub fn parse_collection_more(text: str) -> CollectionResult fails { Error } {
     }
 }
 
-pub fn collection_page(browse_id: str, session: Option<ytm.auth.Session>) -> CollectionResult needs { http.Client, std.sys.Clock } fails { Error } {
-    collection_page_cookies(browse_id, session)?.0
-}
-
 pub fn collection_page_meta(
     browse_id: str,
     session: Option<ytm.auth.Session>,
 ) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     collection_page_prof(browse_id, session, mut prof)?
-}
-
-pub fn collection_page_cookies(
-    browse_id: str,
-    session: Option<ytm.auth.Session>,
-) -> (CollectionResult, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (result, meta) = collection_page_meta(browse_id, session)?
-    (result, meta.set_cookies)
 }
 
 priv fn collection_page_prof(
@@ -413,24 +332,12 @@ priv fn mix_radio(
     (radio_result(parse_next_response(reply.text)?, visitor), meta)
 }
 
-pub fn collection_more(continuation: str, session: Option<ytm.auth.Session>) -> CollectionResult needs { http.Client, std.sys.Clock } fails { Error } {
-    collection_more_cookies(continuation, session)?.0
-}
-
 pub fn collection_more_meta(
     continuation: str,
     session: Option<ytm.auth.Session>,
 ) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
     let prof = prof_start()
     collection_more_prof(continuation, session, mut prof)?
-}
-
-pub fn collection_more_cookies(
-    continuation: str,
-    session: Option<ytm.auth.Session>,
-) -> (CollectionResult, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (result, meta) = collection_more_meta(continuation, session)?
-    (result, meta.set_cookies)
 }
 
 priv fn collection_more_prof(
@@ -453,114 +360,4 @@ priv fn collection_more_prof(
     let result = if is_radio { radio_result(parse_next_response(reply.text)?, visitor) } else { parse_collection_more(reply.text)? }
     prof_mark(mut prof, "parse")
     (result, meta)
-}
-
-pub fn collection(browse_id: str, session: Option<ytm.auth.Session>) -> CollectionPage needs { http.Client, std.sys.Clock } fails { Error } {
-    collection_page(browse_id, session)?.page
-}
-
-priv fn grid_continuation(grid: std.json.Value) -> Option<str> {
-    if field(grid, "continuations") is .Some(conts) {
-        for i in 0..std.json.Value.len(conts) {
-            let .Some(entry) = element(conts, i) else { continue }
-            if field(entry, "nextContinuationData") is .Some(nd) {
-                if field_str(nd, "continuation") is .Some(t) {
-                    if t.len() > 0 { return .Some(t) }
-                }
-            }
-            if field(entry, "continuationCommand") is .Some(cc) {
-                if field_str(cc, "token") is .Some(t) {
-                    if t.len() > 0 { return .Some(t) }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn append_grid(grid: std.json.Value, mut out: Vec<ytm.model.Collection>) -> Option<str> {
-    if field(grid, "items") is .Some(items) {
-        for i in 0..std.json.Value.len(items) {
-            let .Some(item) = element(items, i) else { continue }
-            if parse_shelf_item(item) is .Some(shelf) {
-                if shelf is .Coll { collection } {
-                    push_unique_collection(mut out, move collection)
-                }
-            }
-        }
-    }
-    grid_continuation(grid)
-}
-
-priv fn parse_library_playlists_response(text: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Collection> = []
-    let token: Option<str> = .None
-    if field(root, "continuationContents") is .Some(cc) {
-        if field(cc, "gridContinuation") is .Some(grid) {
-            if append_grid(grid, mut out) is .Some(t) { token = .Some(t) }
-        }
-        if field(cc, "sectionListContinuation") is .Some(sl) {
-            if field(sl, "contents") is .Some(sections) {
-                for i in 0..std.json.Value.len(sections) {
-                    let .Some(sec) = element(sections, i) else { continue }
-                    if field(sec, "gridRenderer") is .Some(grid) {
-                        if append_grid(grid, mut out) is .Some(t) { token = .Some(t) }
-                    }
-                }
-            }
-        }
-    }
-    if root_section_list(root) is .Some(sl) {
-        if field(sl, "contents") is .Some(sections) {
-            for i in 0..std.json.Value.len(sections) {
-                let .Some(sec) = element(sections, i) else { continue }
-                if field(sec, "gridRenderer") is .Some(grid) {
-                    if append_grid(grid, mut out) is .Some(t) { token = .Some(t) }
-                }
-                if field(sec, "itemSectionRenderer") is .Some(it) {
-                    if field(it, "contents") is .Some(items) {
-                        for j in 0..std.json.Value.len(items) {
-                            let .Some(item) = element(items, j) else { continue }
-                            if field(item, "gridRenderer") is .Some(grid) {
-                                if append_grid(grid, mut out) is .Some(t) { token = .Some(t) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    (out, token)
-}
-
-pub fn library_playlists(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    library_playlists_cookies(session)?.0
-}
-
-pub fn library_playlists_meta(session: ytm.auth.Session) -> (Vec<ytm.model.Collection>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("browse", browse_body_id("FEmusic_liked_playlists"), .Some(session.clone()))?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    let (items, token) = parse_library_playlists_response(reply.text)?
-    let out = items
-    let pages = 1u64
-    while token is .Some(t) {
-        if pages >= 50 { break }
-        let next_reply = request_full("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let next_meta = SignedInMeta { set_cookies: next_reply.set_cookies.clone(), logged_in: next_reply.logged_in }
-        meta_absorb(mut meta, next_meta)
-        let (more, next_token) = parse_library_playlists_response(next_reply.text)?
-        for c in more {
-            let owned = c.clone()
-            push_unique_collection(mut out, move owned)
-        }
-        token = next_token
-        pages += 1
-    }
-    (out, meta)
-}
-
-pub fn library_playlists_cookies(session: ytm.auth.Session) -> (Vec<ytm.model.Collection>, Vec<str>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (lists, meta) = library_playlists_meta(session)?
-    (lists, meta.set_cookies)
 }

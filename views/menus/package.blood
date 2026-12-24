@@ -1,8 +1,7 @@
 Package {
     name: "ytm.views.menus"
     version: "0.1.0"
-    entry: "ytm.views.menus.main"
-    caps: [.Env, .Clock, .Stdio]
+    caps: []
     deps: [
         Dep { name: "ytm.model" }
         Dep { name: "ytm.theme" }

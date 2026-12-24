@@ -384,52 +384,6 @@ fn persist(st: DownloadState) needs { std.sys.Fs } {
     let _ = write_private(collections_path(st.root), std.json.encode(collections_dto(st))) catch { std.sys.IoError { .. } => () }
     let _ = write_private(queue_path(st.root), std.json.encode(queue_dto(st))) catch { std.sys.IoError { .. } => () }
 }
-fn clone_state(st: DownloadState) -> DownloadState {
-    let tracks = Vec.new<DlTrack>()
-    for i in 0..st.tracks.len() {
-        let r = st.tracks[i].clone()
-        tracks.push(DlTrack {
-            track: r.track.clone(),
-            gain_db: r.gain_db,
-            ext: r.ext.clone(),
-            size: r.size,
-            collection_ids: r.collection_ids.clone(),
-            individual: r.individual,
-            added_at: r.added_at,
-        })
-    }
-    let collections = Vec.new<DlCollection>()
-    for i in 0..st.collections.len() {
-        let c = st.collections[i].clone()
-        collections.push(DlCollection { collection: c.collection.clone(), track_ids: c.track_ids.clone(), added_at: c.added_at })
-    }
-    let queue = Vec.new<DlJob>()
-    for i in 0..st.queue.len() {
-        let j = st.queue[i].clone()
-        queue.push(DlJob { track: j.track.clone(), collection_ids: j.collection_ids.clone(), individual: j.individual })
-    }
-    let running = Vec.new<DlRunning>()
-    for i in 0..st.running.len() {
-        let r = st.running[i].clone()
-        running.push(DlRunning { id: r.id.clone(), bytes: r.bytes, total: r.total })
-    }
-    let failed = Vec.new<DlFailed>()
-    for i in 0..st.failed.len() {
-        let f = st.failed[i].clone()
-        failed.push(DlFailed { id: f.id.clone(), reason: f.reason.clone() })
-    }
-    DownloadState {
-        root: st.root.clone(),
-        limit: st.limit,
-        tracks,
-        order: st.order.clone(),
-        collections,
-        queue,
-        running,
-        failed,
-        cancelled: st.cancelled.clone(),
-    }
-}
 
 fn track_index(st: DownloadState, id: str) -> Option<u64> {
     for i in 0..st.tracks.len() {
@@ -866,23 +820,6 @@ pub fn Downloads.snapshot(p: Downloads) -> ytm.model.DownloadsSnapshot {
     })
 }
 
-pub fn Downloads.local_file(p: Downloads, track_id: str) -> Option<str> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id.clone()) { return .None }
-    let info = std.sync.Shared.with_mutex<DownloadState, Option<(str, str)>>(p.state, { st =>
-        match track_index(st, track_id.clone()) {
-            .Some(ti) => .Some((st.root.clone(), st.tracks[ti].ext.clone())),
-            .None => .None,
-        }
-    })
-    match info {
-        .Some((root, ext)) => {
-            let path = audio_path(root, track_id, ext)
-            if is_file(path.clone()) { .Some(path) } else { .None }
-        },
-        .None => .None,
-    }
-}
-
 /// Looks up an offline audio file for a track from its record (no Downloads handle needed).
 pub fn offline_stream(root: str, track_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Clock } {
     if !is_valid_video_id(track_id.clone()) { return .None }
@@ -943,17 +880,6 @@ pub fn downloaded_cover_path(root: str, url: str) -> str {
     let name = ""
     for i in 0u64..16u64 { name.push_byte(digits.byte((hash >> (60u64 - i * 4u64)) & 15u64) & 127u8) }
     std.path.join(std.path.join(root, "covers"), name)
-}
-fn local_downloaded_file(root: str, track_id: str) -> Option<str> needs { std.sys.Fs } {
-    for ext in ["webm", "m4a"] {
-        let path = audio_path(root.clone(), track_id.clone(), ext)
-        if is_file(path.clone()) { return .Some(path) }
-    }
-    .None
-}
-
-pub fn Downloads.limit(p: Downloads) -> u64 {
-    std.sync.Shared.with_mutex<DownloadState, u64>(p.state, { st => st.limit })
 }
 
 /// Closes the handle and releases its shared state.
@@ -1300,11 +1226,4 @@ pub fn Downloads.run_next(
         },
     }
     true
-}
-
-/// Drains the download queue synchronously.
-pub fn Downloads.run_all(
-    p: Downloads,
-) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    while Downloads.run_next(p) {}
 }

@@ -1,7 +1,5 @@
 namespace ytm.offline
 
-pub const HEDGE_DELAYS_MS: [u64; 3] = [0u64, 120u64, 280u64]
-
 @derive(Copy, Eq)
 pub struct ContentRange {
     pub start: u64

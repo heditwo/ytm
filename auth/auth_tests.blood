@@ -1,5 +1,12 @@
 namespace ytm.auth
 
+fn import_text(text: str) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = "${data_dir()}-import.txt"
+    ensure_private_dir(data_dir())?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    import_cookies_file_at(path, 0)?
+}
+
 test "parses youtube cookies and builds header" {
     let jar = "# Netscape HTTP Cookie File\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tgoogle\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tabc\nmusic.youtube.com\tFALSE\t/\tTRUE\t0\t__Secure-3PAPISID\tfb\nnotyoutube.com\tTRUE\t/\tTRUE\t0\tX\tbad\nbroken line\n"
     let s = parse_cookies_txt(jar)?
@@ -50,7 +57,7 @@ test "load reads cookies and reports missing file" {
     }
 }
 
-test "netscape writer and youtube filter round-trip" {
+test "cookies are written in the Netscape format" {
     let cookies: Vec<Cookie> = [
         Cookie { domain: "music.youtube.com", path: "/", secure: true, expires: 42, name: "SID", value: "v" },
         Cookie { domain: ".youtube.com", path: "/watch", secure: false, expires: 0, name: "LOGIN_INFO", value: "x" },
@@ -59,22 +66,16 @@ test "netscape writer and youtube filter round-trip" {
     assert txt.lines().len() == 3u64
     assert txt.lines()[1u64] == ".music.youtube.com\tTRUE\t/\tTRUE\t42\tSID\tv"
     assert txt.lines()[2u64] == ".youtube.com\tTRUE\t/watch\tFALSE\t0\tLOGIN_INFO\tx"
-    let jar = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tHSID\tb\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tc\n.notyoutube.com\tTRUE\t/\tTRUE\t0\tX\td\n"
-    let kept = youtube_only(jar)
-    assert kept.contains("SID\ta") && kept.contains("HSID\tb")
-    assert !kept.contains("google.com") && !kept.contains("notyoutube")
-    let parsed = parse_cookies_txt(kept)?
-    assert parsed.cookie_header == "SID=a; HSID=b"
 }
 
-test "import_cookies_txt writes filtered private file and rejects bad input" {
+test "imported cookies are a filtered private file and rejects bad input" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
         let root = "/tmp/opencode/ytm-auth-import-${std.sys.Process.pid()}"
         std.sys.Env.Test.set("XDG_DATA_HOME", root)
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
         let jar = ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tb\n"
-        let session = import_cookies_txt(jar)?
+        let session = import_text(jar)?
         assert session.cookie_header == "SID=a"
         let path = std.path.join(std.path.join(root, "ytm"), "cookies.txt")
         let written = std.sys.Fs.read_text(path)?
@@ -82,7 +83,7 @@ test "import_cookies_txt writes filtered private file and rejects bad input" {
         let st = std.sys.Fs.stat(path)?
         assert st.mode & 0o777 == 0o600
         let bad = try {
-            let _ = import_cookies_txt("google.com\tTRUE\t/\tFALSE\t0\tA\tb\n")?
+            let _ = import_text("google.com\tTRUE\t/\tFALSE\t0\tA\tb\n")?
             false
         } catch {
             Error.Malformed => true,
@@ -92,7 +93,7 @@ test "import_cookies_txt writes filtered private file and rejects bad input" {
         assert bad
         std.sys.Fs.write("/tmp/opencode/ytm-auth-jar.txt", std.bytes.of_str(jar))?
         defer { let _ = try { std.sys.Fs.remove_tree("/tmp/opencode/ytm-auth-jar.txt")?; true } catch { std.sys.IoError { .. } => false } }
-        let file_session = import_cookies_file("/tmp/opencode/ytm-auth-jar.txt")?
+        let file_session = import_cookies_file_at("/tmp/opencode/ytm-auth-jar.txt", 0)?
         assert file_session.cookie_header == "SID=a"
     }
 }
@@ -115,16 +116,11 @@ test "sign_out removes every copy of the session but keeps settings, library, do
         for path in gone { assert !std.sys.Fs.exists(path)? }
         for path in kept { assert std.sys.Fs.exists(path)? }
     }
-}priv fn response_with_logged(value: str) -> str {
-    let json = "{\"responseContext\":{\"serviceTrackingParams\":[{\"service\":\"CSI\",\"params\":[{\"key\":\"c\",\"value\":\"WEB_REMIX\"}]},{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"browse_id\",\"value\":\"FEmusic_home\"},{\"key\":\"logged_in\",\"value\":\""
-    json.push(value)
-    json.push("\"}]}]}}")
-    json
 }
 
 test "keepalive merges set-cookie updates and computes request cookie" {
     let jar_text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\told\n.youtube.com\tTRUE\t/\tFALSE\t0\tPREF\tkeep\n"
-    let cookies = parse_netscape(jar_text)
+    let cookies = parse_cookies_txt(jar_text)?.cookies
     assert cookies.len() == 2u64
     let url = "https://music.youtube.com/"
     let changed = apply_set_cookie_header(mut cookies, "__Secure-1PSIDTS=new; Domain=.youtube.com; Path=/; Secure; HttpOnly; Max-Age=3600", url, 1000i64)
@@ -135,14 +131,13 @@ test "keepalive merges set-cookie updates and computes request cookie" {
     assert text.contains(".youtube.com\tTRUE\t/\tTRUE\t4600\t__Secure-1PSIDTS\tnew")
     assert text.contains(".youtube.com\tTRUE\t/\tFALSE\t0\tPREF\tkeep")
     assert text.contains(".youtube.com\tTRUE\t/\tFALSE\t0\tSID\tchanged")
-    assert request_cookie(cookies) == "SID=changed; PREF=keep; __Secure-1PSIDTS=new"
     let unchanged = apply_set_cookie_header(mut cookies, "SID=changed; Domain=.youtube.com; Path=/", url, 1000i64)
     assert unchanged.is_none()
 }
 
 test "keepalive removes expired and cleared cookies and ignores other domains" {
     let url = "https://www.youtube.com/"
-    let cookies = parse_netscape("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tA\t1\n.youtube.com\tTRUE\t/\tTRUE\t0\tB\t2\n")
+    let cookies = parse_cookies_txt("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tA\t1\n.youtube.com\tTRUE\t/\tTRUE\t0\tB\t2\n")?.cookies
     let a = apply_set_cookie_header(mut cookies, "A=; Domain=.youtube.com; Path=/; Max-Age=0", url, 1000i64)
     assert a == Option.Some("A")
     let b = apply_set_cookie_header(mut cookies, "B=x; Domain=.youtube.com; Path=/; Expires=Wed, 21 Oct 2015 07:28:00 GMT", url, 1_500_000_000i64)
@@ -154,14 +149,11 @@ test "keepalive removes expired and cleared cookies and ignores other domains" {
     let host_cookie = apply_set_cookie_header(mut cookies, "C=1; Path=/", "https://music.youtube.com/watch", 1000i64)
     assert host_cookie == Option.Some("C")
     assert cookies.len() == 1u64 && cookies[0u64].domain == ".music.youtube.com" && cookies[0u64].path == "/"
-    assert request_cookie(cookies) == "C=1"
     let past = apply_set_cookie_header(mut cookies, "C=1; Path=/; Expires=Sat, 01 Jan 2000 00:00:00 GMT", "https://music.youtube.com/", 946_684_800i64)
     assert past == Option.Some("C")
     assert cookies.is_empty()
     let again = apply_set_cookie_header(mut cookies, "C=1; Path=/; Expires=Sat, 01 Jan 2000 00:00:00 GMT", "https://music.youtube.com/", 946_684_800i64)
     assert again.is_none()
-    let parsed = parse_netscape("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tEMPTY\t\n")
-    assert parsed.is_empty()
 }
 
 test "merge_set_cookies updates session and persist writes mode 600" {
@@ -171,7 +163,7 @@ test "merge_set_cookies updates session and persist writes mode 600" {
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
         std.sys.Env.Test.set("XDG_DATA_HOME", root)
         let initial = ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\told\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tabc\n"
-        let session = import_cookies_txt(initial)?
+        let session = import_text(initial)?
         let headers: Vec<str> = ["SID=new; Domain=.youtube.com; Path=/; Max-Age=60", "__Secure-3PSID=x; Domain=.youtube.com; Path=/"]
         let merged = merge_set_cookies(session, headers, "https://music.youtube.com/", 2000i64)
         assert merged.cookie_header.contains("SID=new")
@@ -193,13 +185,7 @@ test "merge_set_cookies updates session and persist writes mode 600" {
     }
 }
 
-test "GFEEDBACK logged_in parses fixtures and only two signed-out probes expire" {
-    assert logged_in(response_with_logged("1")) == Option.Some(true)
-    assert logged_in(response_with_logged("0")) == Option.Some(false)
-    assert logged_in(r#"{"responseContext":{}}"#) == Option.None
-    assert logged_in(r#"{"responseContext":{"serviceTrackingParams":[{"service":"CSI","params":[]}]}}"#) == Option.None
-    assert logged_in("not json") == Option.None
-    assert logged_in(r#"{"responseContext":{"serviceTrackingParams":[{"service":"A","params":[]},{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"1"}]}]}}"#) == Option.Some(true)
+test "only two signed-out answers and the account menu end a session" {
     let probe = SessionProbe {}
     let (p1, two) = observe_logged_in(probe, Option.Some(false))
     assert !two && p1.signed_out_probes == 1u8
@@ -207,8 +193,6 @@ test "GFEEDBACK logged_in parses fixtures and only two signed-out probes expire"
     assert two2 && p2.signed_out_probes == 2u8
     let (p3, reset) = observe_logged_in(p2, Option.Some(true))
     assert !reset && p3.signed_out_probes == 0u8
-    let out = response_with_logged("0")
-    let ok = response_with_logged("1")
     let (_, verdict) = confirm_session_verdict(probe, Option.Some(false), Option.Some(false), Option.Some(false))
     assert verdict is SessionVerdict.Expired
     let (_, single) = confirm_session_verdict(probe, Option.Some(false), Option.Some(false), Option.None)
@@ -219,10 +203,6 @@ test "GFEEDBACK logged_in parses fixtures and only two signed-out probes expire"
     assert menu_ok is SessionVerdict.Inconclusive
     let (_, first_ok) = confirm_session_verdict(probe, Option.Some(true), Option.Some(false), Option.Some(false))
     assert first_ok is SessionVerdict.SignedIn
-    let (_, parsed_verdict) = confirm_from_json(probe, out, out, out)
-    assert parsed_verdict is SessionVerdict.Expired
-    let (_, parsed_recovered) = confirm_from_json(probe, out, ok, out)
-    assert parsed_recovered is SessionVerdict.SignedIn
 }
 test "cookie header keeps only root youtube and music cookies and skips expired" {
     let now = 2_000_000_000i64
@@ -236,16 +216,6 @@ test "cookie header keeps only root youtube and music cookies and skips expired"
     assert !plain.cookie_header.contains("TVONLY")
     assert !plain.cookie_header.contains("WWW=")
     assert !plain.cookie_header.contains("ACCT=")
-}
-
-test "request_cookie respects domain, path and expiry helpers" {
-    let cookies = parse_netscape("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tA\t1\n.youtube.com\tTRUE\t/tv\tTRUE\t0\tB\t2\n.accounts.youtube.com\tTRUE\t/\tTRUE\t0\tC\t3\n.music.youtube.com\tTRUE\t/\tTRUE\t10\tD\t4\n")
-    assert request_cookie(cookies) == "A=1; D=4"
-    let live = prune_expired(cookies, 10i64)
-    assert live.len() == 3u64
-    assert parse_netscape_at(".youtube.com\tTRUE\t/\tTRUE\t10\tD\t4\n.youtube.com\tTRUE\t/\tTRUE\t11\tE\t5\n", 10i64).len() == 1u64
-    let merged = merge_set_cookies(Session { cookie_header: "", sapisid: .None, cookies: live }, [], "https://music.youtube.com/", 10i64)
-    assert !merged.cookie_header.contains("D=")
 }
 
 test "private directory mode is 0700 and existing directories are tightened" {
@@ -281,7 +251,7 @@ test "a new sign-in replaces the session that a Rust version saved" {
         clear_session_caches()?
         assert std.sys.Fs.read_text("$data/cookies.txt")? == "old"
         assert std.sys.Fs.exists("$data/rustypipe_cache.json")?
-        let _ = import_cookies_txt(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n")?
+        let _ = import_text(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n")?
         assert std.sys.Fs.read_text("$data/cookies.txt")?.contains("SID\ta")
         assert !std.sys.Fs.exists("$data/rustypipe_cache.json")?
     }

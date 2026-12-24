@@ -40,7 +40,6 @@ pub struct DropdownPlacement {
 }
 
 const SUGGESTION_W: f32 = 560.0
-const SUGGESTION_MAX_H: f32 = 390.0
 const SUGGESTION_GAP: f32 = 6.0
 const SUGGESTION_MARGIN: f32 = 8.0
 const SUGGESTION_ROW_H: f32 = 38.0
@@ -181,26 +180,6 @@ pub fn suggestions_update(mut s: SuggestionsState, move m: SuggestionsMsg) -> Op
                 .None
             }
         }
-    }
-}
-
-pub fn suggestions_fixture() -> SuggestionsState {
-    SuggestionsState {
-        query: "daft punk"
-        suggestions: [
-            "daft punk",
-            "daft punk get lucky",
-            "daft punk one more time",
-            "daft punk instant crush",
-            "daft punk veridis quo",
-        ]
-        open: true
-        focused: true
-        selected: .Some(1u64)
-        anchor_x: 57.0
-        anchor_y: 8.0
-        anchor_w: 379.0
-        anchor_h: 36.0
     }
 }
 

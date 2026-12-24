@@ -5,12 +5,6 @@ pub service StreamRefresher {
     fn refresh(track_id: str) -> Option<ytm.model.Stream>
 }
 
-pub layer StreamRefresher.None: StreamRefresher {
-    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
-        Option.None
-    }
-}
-
 /// Re-resolves through ytm.innertube after dropping the stale URL-cache entry.
 pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     fn refresh(track_id: str) -> Option<ytm.model.Stream> {
@@ -32,16 +26,5 @@ pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs,
         } catch {
             _ => .None,
         }
-    }
-}
-
-/// Test layer: resolves to the URL stored in a file (for fake upstreams on ephemeral ports).
-pub layer RefreshFromFile(move path: str): StreamRefresher needs { std.sys.Fs } {
-    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
-        let url = std.sys.Fs.read_text(path.clone()) catch {
-            std.sys.IoError { .. } => return .None,
-            std.Malformed { .. } => return .None,
-        }
-        Option.Some(ytm.model.Stream { url, user_agent: Option.Some("agent"), gain_db: -2.5, expires_at: 0u64 })
     }
 }

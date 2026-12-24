@@ -1,7 +1,7 @@
 Package {
     name: "ytm.views.downloads"
     version: "0.1.0"
-    entry: "ytm.views.downloads.main"
+    caps: []
     deps: [
         Dep { name: "ytm.model" }
         Dep { name: "ytm.theme" }

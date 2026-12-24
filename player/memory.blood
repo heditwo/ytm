@@ -1,0 +1,218 @@
+/// A player without mpv, for the tests of this and other packages.
+namespace ytm.player
+
+pub struct MemoryState {
+    pub loaded: bool = false
+    pub paused: bool = false
+    pub position: f64 = 0.0
+    pub duration: f64 = 0.0
+    pub volume: f64 = 0.0
+    pub ao: str = ""
+    pub user_agent: str = ""
+    pub gain_db: f64 = 0.0
+    pub normalize_volume: bool = true
+    pub audio_quality: ytm.model.AudioQuality = .Auto
+    pub failure_info: FailureInfo = FailureInfo {}
+    pub events: Vec<Event> = []
+}
+
+pub fn memory_state() -> std.sync.Shared<std.sync.Mutex<MemoryState>> {
+    std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
+}
+
+pub layer Player.Memory(move state: std.sync.Shared<std.sync.Mutex<MemoryState>>): Player {
+    fn open(options: Options) -> u64 {
+        let v = clamp_volume(options.volume)
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.loaded = false
+            st.paused = false
+            st.position = 0.0
+            st.duration = 0.0
+            st.volume = v
+            st.ao = options.ao.clone()
+            st.user_agent = ""
+            st.gain_db = 0.0
+            st.normalize_volume = options.normalize_volume
+            st.audio_quality = options.audio_quality
+            st.failure_info = FailureInfo {}
+            st.events.clear()
+        })
+        1u64
+    }
+
+    fn close(_h: u64) {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.loaded = false
+            st.paused = false
+            st.position = 0.0
+            st.duration = 0.0
+            st.events.clear()
+        })
+    }
+
+    fn load(_h: u64, stream: ytm.model.Stream) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.loaded = true
+            st.paused = false
+            st.position = 0.0
+            st.gain_db = if st.normalize_volume { clamp_gain_db(stream.gain_db) } else { 0.0 }
+            st.user_agent = if stream.user_agent is .Some(v) { v.clone() } else { "" }
+            st.failure_info = FailureInfo {}
+            st.events.push(Event.FileLoaded)
+        })
+        true
+    }
+
+    fn load_append(_h: u64, stream: ytm.model.Stream) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.loaded = true
+            st.paused = false
+            st.gain_db = if st.normalize_volume { clamp_gain_db(stream.gain_db) } else { 0.0 }
+            st.user_agent = if stream.user_agent is .Some(v) { v.clone() } else { "" }
+            st.failure_info = FailureInfo {}
+            st.events.push(Event.FileLoaded)
+        })
+        true
+    }
+
+    fn enqueue(_h: u64, _stream: ytm.model.Stream) -> bool {
+        true
+    }
+
+    fn toggle_pause(_h: u64) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.paused = !st.paused
+            st.events.push(Event.Paused { paused: st.paused })
+        })
+        true
+    }
+
+    fn set_paused(_h: u64, paused: bool) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.paused = paused
+            st.events.push(Event.Paused { paused })
+        })
+        true
+    }
+
+    fn seek(_h: u64, seconds: f64) -> bool {
+        let at = nonneg(seconds)
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.position = at
+            if st.loaded {
+                st.events.push(Event.Position { seconds: at })
+            }
+        })
+        true
+    }
+
+    fn seek_relative(_h: u64, seconds: f64) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            let at = nonneg(st.position + seconds)
+            st.position = at
+            if st.loaded {
+                st.events.push(Event.Position { seconds: at })
+            }
+        })
+        true
+    }
+
+    fn set_volume(_h: u64, percent: f64) -> bool {
+        let v = clamp_volume(percent)
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.volume = v
+        })
+        true
+    }
+
+    fn stop(_h: u64) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.loaded = false
+            st.paused = false
+            st.position = 0.0
+            st.events.push(Event.EndFile { reason: EndReason.Stop })
+        })
+        true
+    }
+
+    fn status(_h: u64) -> Status {
+        std.sync.Shared.with_mutex<MemoryState, Status>(state, |mut st: MemoryState| Status {
+            position: st.position,
+            duration: st.duration,
+            paused: st.paused,
+            idle: !st.loaded,
+            volume: st.volume,
+        })
+    }
+
+    fn property(_h: u64, name: str) -> str {
+        std.sync.Shared.with_mutex<MemoryState, str>(state, |mut st: MemoryState| {
+            if name == "volume" { std.text.show(st.volume) }
+            else if name == "volume-gain" { std.text.show(st.gain_db) }
+            else if name == "user-agent" { st.user_agent.clone() }
+            else if name == "pause" { if st.paused { "yes" } else { "no" } }
+            else if name == "ao" { st.ao.clone() }
+            else { "" }
+        })
+    }
+
+    fn failure(_h: u64) -> FailureInfo {
+        std.sync.Shared.with_mutex<MemoryState, FailureInfo>(state, |mut st: MemoryState| st.failure_info)
+    }
+
+    fn audio_quality(_h: u64) -> ytm.model.AudioQuality {
+        std.sync.Shared.with_mutex<MemoryState, ytm.model.AudioQuality>(state, |mut st: MemoryState| st.audio_quality)
+    }
+
+    fn set_audio_quality(_h: u64, quality: ytm.model.AudioQuality) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.audio_quality = quality
+        })
+        true
+    }
+
+    fn normalize_volume(_h: u64) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, bool>(state, |mut st: MemoryState| st.normalize_volume)
+    }
+
+    fn set_normalize_volume(_h: u64, on: bool) -> bool {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state, |mut st: MemoryState| {
+            st.normalize_volume = on
+        })
+        true
+    }
+
+    fn poll(_h: u64) -> Vec<Event> {
+        std.sync.Shared.with_mutex<MemoryState, Vec<Event>>(state, |mut st: MemoryState| {
+            std.mem.replace(mut st.events, [])
+        })
+    }
+
+    fn wait(_h: u64, _timeout_seconds: f64) -> Option<Event> {
+        std.sync.Shared.with_mutex<MemoryState, Option<Event>>(state, |mut st: MemoryState| {
+            if st.events.len() == 0u64 {
+                return .None
+            }
+            let all = std.mem.replace(mut st.events, [])
+            let first: Option<Event> = all.get_cloned(0u64)
+            for i in 1u64..all.len() {
+                if all.get_cloned(i) is .Some(ev) {
+                    st.events.push(ev)
+                }
+            }
+            first
+        })
+    }
+
+    fn wakeup_fd(_h: u64) -> i32 {
+        -1i32
+    }
+
+    fn drain_wakeup(_fd: i32) -> i32 {
+        0i32
+    }
+
+    fn fd_readable(_fd: i32, _timeout_ms: i32) -> i32 {
+        0i32
+    }
+}

@@ -132,14 +132,9 @@ pub fn remove_if_exists(path: str) needs { std.sys.Fs } fails { std.sys.IoError 
 
 pub const MAX_VOLUME: f64 = 100.0
 pub const MAX_CROSSFADE_SECONDS: f64 = 12.0
-pub const GIB: u64 = 1073741824u64
 pub const MIN_AUDIO_CACHE_LIMIT: u64 = 67108864u64
 pub const MAX_AUDIO_CACHE_LIMIT: u64 = 68719476736u64
 pub const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2147483648u64
-
-pub fn audio_cache_caps() -> [u64; 4] {
-    [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
-}
 
 pub fn clamp_volume(percent: f64) -> f64 {
     if !std.f64.is_finite(percent) { 0.0 } else if percent < 0.0 { 0.0 } else if percent > MAX_VOLUME { MAX_VOLUME } else { percent }
@@ -159,11 +154,6 @@ pub fn normalize_audio_quality(value: str) -> str {
 
 pub fn normalize_repeat(value: str) -> str {
     if value == "all" { "all" } else if value == "one" { "one" } else { "off" }
-}
-
-/// Off -> All -> One -> Off.
-pub fn repeat_next(value: str) -> str {
-    if value == "off" { "all" } else if value == "all" { "one" } else { "off" }
 }
 
 @derive(std.Json, std.Default)
@@ -302,18 +292,4 @@ pub fn save_url(path: str, video_id: str, entry: UrlEntry, now: u64) needs { std
         entries.insert(video_id.clone(), entry.clone())
     }
     save_urls(path, entries)?
-}
-
-pub fn prune_urls(path: str, now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let entries = load_urls(path)
-    let before = entries.len()
-    let keys = entries.keys()
-    for k in keys {
-        let expired = match entries.lookup(k) {
-            Option.Some(e) => e.expires_at <= now,
-            Option.None => true,
-        }
-        if expired { entries.remove(k) }
-    }
-    if entries.len() != before { save_urls(path, entries)? }
 }

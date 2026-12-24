@@ -315,28 +315,6 @@ pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
     }
 }
 
-pub fn fixture_settings() -> State {
-    State {
-        audio_quality: ytm.model.AudioQuality.High
-        crossfade_seconds: 4.0
-        normalize_volume: true
-        auto_update: true
-        update: UpdateState.Idle
-        release_notes_url: RELEASES_URL
-        sleep_mode_index: 2u64
-        sleep_status: "Sleep in 18:42"
-        discord_presence: true
-        report_history: true
-        cache_limit_bytes: 2147483648u64
-        cache_bytes: 851443712u64
-        cache_loaded: true
-        clearing: false
-        notice: ""
-        signed_in: true
-        signing_in: false
-    }
-}
-
 priv fn body_font() -> ui.Font { ytm.theme.font(13.0, 400u16) }
 priv fn label_font() -> ui.Font { ytm.theme.font(12.0, 500u16) }
 priv fn section_font() -> ui.Font { ytm.theme.font(15.0, 650u16) }
@@ -355,7 +333,6 @@ priv fn separator_color() -> ui.Color { ui.Color.from_rgb(0x28292Cu32, 1.0) }
 priv fn outline_border_color() -> ui.Color { ui.Color.from_rgb(0x2E2F32u32, 1.0) }
 priv fn hover_fill() -> ui.Color { ui.Color.from_rgb(0x2A2B2Eu32, 1.0) }
 priv fn press_fill() -> ui.Color { ui.Color.from_rgb(0x323336u32, 1.0) }
-priv fn active_fill() -> ui.Color { ui.Color.from_rgb(0x303033u32, 1.0) }
 priv fn switch_off() -> ui.Color { ui.Color.from_rgb(0x2F3033u32, 1.0) }
 
 @derive(Copy)
