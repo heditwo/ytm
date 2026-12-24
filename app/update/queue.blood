@@ -1,5 +1,127 @@
 namespace ytm
 
+fn on_play_track(mut s: AppState, track: ytm.model.Track) {
+    s.menu = .None
+    s.suggestions_open = false
+    play_with_radio(mut s, track)
+    ensure_lyrics(mut s)
+}
+
+fn on_play_track_id(mut s: AppState, id: str) {
+    match find_track(s, id) {
+        .Some(track) => on_play_track(mut s, track),
+        .None => (),
+    }
+}
+
+fn on_start_radio(mut s: AppState, track: ytm.model.Track) {
+    s.menu = .None
+    play_with_radio(mut s, track)
+}
+
+fn on_play_at(mut s: AppState, index: u64) {
+    if index < s.playback.queue.len() {
+        set_current(mut s, index)
+        ensure_lyrics(mut s)
+        if s.live { begin_stream(mut s) }
+    }
+}
+
+fn on_next_track(mut s: AppState) {
+    advance(mut s, true)
+    if s.live && s.playback.index() is .Some(_) && !s.playback.paused {
+        begin_stream(mut s)
+    }
+}
+
+fn on_prev_track(mut s: AppState) {
+    let before = s.playback.index()
+    previous(mut s)
+    if s.live {
+        let after = s.playback.index()
+        if after is .Some(_) {
+            if after != before {
+                begin_stream(mut s)
+            } else if s.playback.elapsed == 0.0 && !s.player_loaded_id.is_empty() {
+                s.player_ops.push(PlayerOp.Seek { seconds: 0.0 })
+                s.player_ops.push(PlayerOp.SetPaused { paused: s.playback.paused })
+            }
+        }
+    }
+}
+
+fn on_play_next(mut s: AppState, track: ytm.model.Track) {
+    queue_insert_next(mut s, track)
+    if s.playback.current is .None { set_current(mut s, 0u64) }
+    s.menu = .None
+    s.status = "Playing next"
+}
+
+fn on_add_to_queue(mut s: AppState, track: ytm.model.Track) {
+    queue_append(mut s, track)
+    if s.playback.current is .None { set_current(mut s, 0u64) }
+    s.menu = .None
+    s.status = "Added to queue"
+}
+
+fn on_remove_from_queue(mut s: AppState, index: u64) {
+    if index < s.playback.queue.len() {
+        if s.playback.current is .Some(cur) && cur == index {
+            on_stop_playback(mut s)
+            s.playback.current = .None
+            s.playback.duration = 0.0
+        }
+        queue_remove(mut s, index)
+        if s.playback.queue.is_empty() {
+            s.playback.current = .None
+            s.playback.paused = true
+            s.playback.elapsed = 0.0
+            s.playback.duration = 0.0
+        } else {
+            match s.playback.current {
+                .Some(cur) => {
+                    if cur > index { s.playback.current = .Some(cur - 1u64) }
+                    if cur >= s.playback.queue.len() { s.playback.current = .Some(s.playback.queue.len() - 1u64) }
+                }
+                .None => (),
+            }
+        }
+    }
+    s.menu = .None
+}
+
+fn on_clear_queue(mut s: AppState) {
+    report_play_stopped(mut s, false)
+    s.playback.queue.clear()
+    s.playback.shuffle_original = .None
+    reset_list(mut s, .Queue)
+    s.queue_feed = TrackFeed {}
+    s.playback.current = .None
+    s.playback.paused = true
+    s.playback.elapsed = 0.0
+    s.playback.duration = 0.0
+    s.playback.progress_frac = -1.0
+    s.play_gen += 1
+    s.play_retries = 0u32
+    s.crossfading = false
+    s.player_loaded_id = ""
+    if s.live { s.player_ops.push(PlayerOp.Stop) }
+}
+
+fn on_toggle_shuffle(mut s: AppState) {
+    toggle_shuffle(mut s)
+    s.settings_dirty = true
+}
+
+fn on_cycle_repeat(mut s: AppState) {
+    s.playback.repeat = match s.playback.repeat {
+        .Off => .All
+        .All => .One
+        .One => .Off
+    }
+    s.settings_dirty = true
+}
+
 priv fn set_current(mut s: AppState, idx: u64) {
     let n = s.playback.queue.len()
     if idx >= n { return }

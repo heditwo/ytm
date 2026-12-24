@@ -1,5 +1,26 @@
 namespace ytm
 
+fn on_home_loaded(mut s: AppState, seq: u64, move shelves: Vec<ytm.model.Shelf>) {
+    if seq == s.home_seq {
+        s.shelves = move shelves
+        s.home_loaded = true
+        load_worked(mut s, .Home)
+    }
+}
+
+fn on_home_more(mut s: AppState, seq: u64, shelves: Vec<ytm.model.Shelf>) {
+    if seq == s.home_seq {
+        for shelf in shelves { s.shelves.push(shelf.clone()) }
+    }
+}
+
+fn on_home_failed(mut s: AppState, seq: u64, message: str) {
+    if seq == s.home_seq {
+        s.home_loaded = true
+        load_failed(mut s, .Home, message)
+    }
+}
+
 fn request_home(mut s: AppState) {
     if !s.live { return }
     s.home_seq += 1

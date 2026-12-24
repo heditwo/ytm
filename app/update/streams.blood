@@ -6,6 +6,60 @@ const PREFETCH_RETRY_MS: u64 = 10_000u64
 const HOVER_DELAY_MS: u64 = 150u64
 const MAX_HOVER_PREFETCHES: u64 = 2u64
 
+fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.model.Stream, move path: str) {
+    if is_prefetch_gen(gen) {
+        if (gen & ~PREFETCH_BIT) <= s.prefetch_floor { return }
+        prefetch_done(mut s, id)
+        stream_put(mut s, id.clone(), stream.clone())
+        // Clicked while its prefetch was still running.
+        if current_track_id(s) is .Some(cur) && cur == id && s.player_loaded_id.is_empty() && !s.stream_failed && !s.playback.paused {
+            s.resolve_path = path
+            s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: s.play_gen })
+            s.player_loaded_id = id
+            s.player_loaded_gen = s.play_gen
+        }
+        return
+    }
+    let current_ok = match s.playback.index() {
+        .Some(i) => s.playback.queue[i].id == id
+        .None => false
+    }
+    if gen == s.play_gen && current_ok && !(s.player_loaded_id == id && s.player_loaded_gen == gen) {
+        s.resolve_path = path.clone()
+        stream_put(mut s, id.clone(), stream.clone())
+        s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
+        if path.starts_with("proxy-") {
+            s.jobs.push(Job.Keep { id: id.clone() })
+        }
+    }
+}
+
+fn on_stream_failed(mut s: AppState, gen: u64, id: str, move message: str, move path: str) {
+    if is_prefetch_gen(gen) {
+        prefetch_done(mut s, id)
+        s.next_check_ms = s.now_ms + PREFETCH_RETRY_MS
+        return
+    }
+    if gen == s.play_gen {
+        s.resolve_path = path
+        s.stream_failed = true
+        s.status = move message
+        s.playback.paused = true
+        s.player_loaded_id = ""
+        s.crossfading = false
+        s.player_ops.push(PlayerOp.Stop)
+    }
+}
+
+fn on_hover_track(mut s: AppState, move id: str) {
+    s.hover_id = id
+    s.hover_ms = s.now_ms
+}
+
+fn on_hover_track_end(mut s: AppState, id: str) {
+    if s.hover_id == id { s.hover_id = "" }
+}
+
 fn prefetch_done(mut s: AppState, id: str) {
     let next: Vec<str> = []
     for x in s.prefetching { if x != id { next.push(x.clone()) } }

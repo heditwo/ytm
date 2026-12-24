@@ -1,5 +1,121 @@
 namespace ytm
 
+fn on_set_audio_quality(mut s: AppState, quality: ytm.model.AudioQuality) {
+    s.audio_quality = quality
+    s.settings_dirty = true
+    effect_audio_quality_changed(mut s)
+    if s.live { s.player_ops.push(PlayerOp.SetQuality { quality: quality }) }
+}
+
+fn on_set_crossfade(mut s: AppState, seconds: f32) {
+    let v = if seconds < 0.0 { 0.0 } else if seconds > 12.0 { 12.0 } else { seconds }
+    s.playback.crossfade_seconds = v
+    s.settings_dirty = true
+    effect_crossfade_changed(mut s)
+}
+
+fn on_toggle_normalize_volume(mut s: AppState) {
+    s.normalize_volume = !s.normalize_volume
+    s.settings_dirty = true
+    effect_normalize_changed(mut s)
+    if s.live { s.player_ops.push(PlayerOp.SetNormalize { on: s.normalize_volume }) }
+}
+
+fn on_set_report_history(mut s: AppState, on: bool) {
+    s.report_history = on
+    s.settings_dirty = true
+    effect_report_history_changed(mut s)
+}
+
+fn on_set_auto_update(mut s: AppState, on: bool) {
+    s.auto_update = on
+    s.settings_dirty = true
+    effect_auto_update_changed(mut s)
+}
+
+fn on_set_discord_presence(mut s: AppState, on: bool) {
+    s.discord_presence = on
+    s.settings_dirty = true
+    effect_discord_changed(mut s)
+}
+
+fn on_set_sleep_mode(mut s: AppState, mode: SleepMode) {
+    sleep_mode_set(mut s, mode)
+}
+
+fn on_set_cache_limit_index(mut s: AppState, index: u64) {
+    let caps: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
+    let bytes = if index < 4u64 { caps[index] } else { 2147483648u64 }
+    s.cache_limit_bytes = bytes
+    s.settings_dirty = true
+    effect_cache_limit_changed(mut s)
+    if s.live {
+        s.jobs.push(Job.RefreshCache { limit: bytes })
+    }
+}
+
+fn on_clear_cache(mut s: AppState) {
+    if !s.cache_clearing {
+        s.cache_clearing = true
+        if s.live {
+            s.jobs.push(Job.ClearCache)
+        } else {
+            effect_clear_cache(mut s)
+        }
+    }
+}
+
+fn on_cache_updated(mut s: AppState, bytes: u64, move notice: str) {
+    s.cache_bytes = bytes
+    s.cache_loaded = true
+    s.cache_clearing = false
+    s.cache_notice = move notice
+}
+
+fn on_open_data_folder(mut s: AppState) {
+    effect_open_data_folder(mut s)
+}
+
+fn on_settings_view(mut s: AppState, move m: ytm.views.settings.Msg) {
+    let st = settings_state(s)
+    let intent = ytm.views.settings.update(mut st, move m)
+    match intent {
+        .Some(intent_val) => match intent_val {
+            .SetAudioQuality { quality } => on_set_audio_quality(mut s, quality),
+            .SetCrossfade { seconds, done } => {
+                let _ = done
+                on_set_crossfade(mut s, seconds)
+            }
+            .SetNormalizeVolume { on: flag } => {
+                if s.normalize_volume != flag {
+                    on_toggle_normalize_volume(mut s)
+                }
+            }
+            .SetAutoUpdate { on: flag } => on_set_auto_update(mut s, flag),
+            .CheckUpdate => on_check_updates(mut s),
+            .InstallUpdate => on_install_update(mut s),
+            .RestartUpdate => on_restart_update(mut s),
+            .OpenUrl { url } => open_url(mut s, url),
+            .SetSleepMode { index } => on_set_sleep_mode(mut s, sleep_mode_at(index)),
+            .ToggleDiscord => on_set_discord_presence(mut s, st.discord_presence),
+            .SetReportHistory { on: flag } => on_set_report_history(mut s, flag),
+            .SetCacheLimit { bytes } => {
+                let idx: u64 = if bytes >= 10737418240u64 { 3u64 }
+                    else if bytes >= 5368709120u64 { 2u64 }
+                    else if bytes >= 2147483648u64 { 1u64 }
+                    else { 0u64 }
+                on_set_cache_limit_index(mut s, idx)
+            }
+            .ClearCache => on_clear_cache(mut s),
+            .OpenDataFolder => on_open_data_folder(mut s),
+            .SignIn => on_sign_in(mut s),
+            .SignOut => on_sign_out(mut s),
+            .OpenLog => if s.live { s.jobs.push(Job.OpenLog) },
+        },
+        .None => (),
+    }
+}
+
 pub fn sleep_mode_set(mut s: AppState, mode: SleepMode) {
     s.sleep_mode = mode
     s.sleep_remaining = match mode {

@@ -44,7 +44,7 @@ priv fn take_edit(mut s: AppState) -> Option<LibraryEdit> {
     try { .Some(s.edit.queue.remove(0u64)?) } catch { std.NotFound { .. } => .None }
 }
 
-fn edit_done(mut s: AppState, epoch: u64, created: str, error: Option<str>) {
+fn on_edit_done(mut s: AppState, epoch: u64, created: str, error: Option<str>) {
     if epoch != s.edit.epoch { return }
     let .Some(edit) = take_edit(mut s) else { return }
     match edit {

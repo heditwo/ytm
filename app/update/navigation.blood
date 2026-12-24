@@ -1,5 +1,36 @@
 namespace ytm
 
+fn on_nav(mut s: AppState, page: Page) {
+    if !(s.page == page && !has_query(s)) { push_history(mut s) }
+    s.page = page
+    s.collection = .None
+    s.collection_tracks.clear()
+    s.collection_feed = TrackFeed {}
+    s.collection_controls = CollectionControls {}
+    s.collection_loaded = false
+    s.collection_failed = false
+    s.menu = .None
+    s.suggestions_open = false
+    clear_search_state(mut s)
+    reset_list(mut s, .Page)
+    s.library_scroll = 0.0
+    show_browse(mut s)
+    if page is .Home && s.live && !s.home_loaded { request_home(mut s) }
+    if page is .Explore { request_explore(mut s) }
+    if page is .Library { request_library(mut s); request_library_data(mut s) }
+    if page is .Recent { request_recent(mut s) }
+    if page is .Liked { request_liked(mut s) }
+}
+
+fn on_back(mut s: AppState) {
+    if has_query(s) {
+        clear_search_state(mut s)
+        s.suggestions_open = false
+    } else if !s.history.is_empty() {
+        restore_history(mut s)
+    }
+}
+
 priv fn push_history(mut s: AppState) {
     if s.history.len() >= 32u64 {
         let kept: Vec<HistoryEntry> = []

@@ -1,5 +1,91 @@
 namespace ytm
 
+fn on_download_track(mut s: AppState, move track: ytm.model.Track) {
+    s.menu = .None
+    download_track_now(mut s, move track)
+}
+
+fn on_remove_download(mut s: AppState, id: str) {
+    s.menu = .None
+    remove_download_now(mut s, id)
+}
+
+fn on_download_collection(mut s: AppState, move collection: ytm.model.Collection) {
+    download_collection_now(mut s, move collection)
+}
+
+fn on_download_collection_id(mut s: AppState, id: str) {
+    match find_collection(s, id) {
+        .Some(collection) => download_collection_now(mut s, collection),
+        .None => (),
+    }
+}
+
+fn on_play_downloads(mut s: AppState) {
+    let tracks: Vec<ytm.model.Track> = []
+    for i in 0..s.downloads.tracks.len() {
+        tracks.push(s.downloads.tracks[i].track.clone())
+    }
+    play_queue_from(mut s, tracks, 0u64)
+}
+
+fn on_play_downloaded(mut s: AppState, id: str) {
+    let tracks: Vec<ytm.model.Track> = []
+    // A song that is not downloaded yet is not in the list, so it does not play.
+    let idx = s.downloads.tracks.len()
+    for i in 0..s.downloads.tracks.len() {
+        tracks.push(s.downloads.tracks[i].track.clone())
+        if s.downloads.tracks[i].track.id == id { idx = i }
+    }
+    if !tracks.is_empty() { play_queue_from(mut s, tracks, idx) }
+}
+
+fn on_play_downloaded_collection(mut s: AppState, id: str) {
+    let tracks: Vec<ytm.model.Track> = []
+    for i in 0..s.downloads.tracks.len() {
+        let entry = s.downloads.tracks[i].clone()
+        for j in 0..entry.collection_ids.len() {
+            if entry.collection_ids[j] == id { tracks.push(entry.track.clone()) }
+        }
+    }
+    if !tracks.is_empty() { play_queue_from(mut s, tracks, 0u64) }
+}
+
+fn on_downloads_updated(mut s: AppState, move snapshot: ytm.model.DownloadsSnapshot) {
+    s.downloads = move snapshot
+}
+
+fn on_downloads_view(mut s: AppState, move m: ytm.views.downloads.Msg) {
+    // Downloads play as one list from the chosen song.
+    match m {
+        .PlayAll => return on_play_downloads(mut s),
+        .PlayTrack { id } => return on_play_downloaded(mut s, id),
+        .PlayCollection { id } => return on_play_downloaded_collection(mut s, id),
+        _ => (),
+    }
+    let st = downloads_state(s)
+    let intent = ytm.views.downloads.update(mut st, move m)
+    match intent {
+        .Some(intent_val) => match intent_val {
+            .PlayTrack { track } => on_play_track(mut s, track),
+            .OpenCollection { collection } => start_collection(mut s, collection),
+            .Delete { track, collection } => {
+                match track {
+                    .Some(t) => on_remove_download(mut s, t.id),
+                    .None => (),
+                }
+                match collection {
+                    .Some(c) => on_remove_collection_download(mut s, c.id),
+                    .None => (),
+                }
+            }
+            .Retry { track } => on_download_track(mut s, track),
+            .Cancel { track } => on_remove_download(mut s, track.id),
+        },
+        .None => (),
+    }
+}
+
 pub fn download_track_now(mut s: AppState, move track: ytm.model.Track) {
     if s.live {
         s.status = "Downloading…"
@@ -81,7 +167,7 @@ pub fn download_collection_now(mut s: AppState, move collection: ytm.model.Colle
     }
 }
 
-pub fn remove_collection_download_now(mut s: AppState, id: str) {
+pub fn on_remove_collection_download(mut s: AppState, id: str) {
     if s.live {
         s.jobs.push(Job.RemoveCollectionDownload { id: id.clone() })
         return

@@ -3,7 +3,51 @@ namespace ytm
 const PLAYER_CHECK_MS: u64 = 1_800_000u64
 const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
 
-pub fn check_for_updates_now(mut s: AppState) {
+fn on_update_available(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = .Available { version: version, notes_url: notes_url }
+    if s.auto_update { on_install_update(mut s) }
+}
+
+fn on_update_downloading(mut s: AppState, pct: u8) {
+    let v: u8 = if pct > 100u8 { 100u8 } else { pct }
+    s.update = UpdateStatus.Downloading { pct: v }
+}
+
+fn on_update_ready(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = .Ready { version: version, notes_url: notes_url }
+}
+
+fn on_update_failed(mut s: AppState, move message: str) {
+    s.update = UpdateStatus.Error { message: message }
+}
+
+fn on_update_none(mut s: AppState) {
+    s.update = UpdateStatus.Idle
+}
+
+fn on_update_notify_only(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = UpdateStatus.NotifyOnly { version: version, notes_url: notes_url }
+}
+
+fn on_update_banner_view(mut s: AppState, move m: ytm.views.menus.UpdateBannerMsg) {
+    let st = update_banner_state(s)
+    match ytm.views.menus.update_banner_update(mut st, move m) {
+        .Some(it) => match it {
+            .Install { version, notes_url } => {
+                let _ = (version, notes_url)
+                on_install_update(mut s)
+            }
+            .Restart { version, notes_url } => {
+                let _ = (version, notes_url)
+                on_restart_update(mut s)
+            }
+            .OpenReleaseNotes { url } => open_url(mut s, url),
+        },
+        .None => (),
+    }
+}
+
+pub fn on_check_updates(mut s: AppState) {
     if s.update.busy() { return }
     if s.headless { return }
     s.update = UpdateStatus.Checking
@@ -12,7 +56,7 @@ pub fn check_for_updates_now(mut s: AppState) {
     }
 }
 
-pub fn install_update(mut s: AppState) {
+pub fn on_install_update(mut s: AppState) {
     let avail: Option<(str, str)> = match s.update {
         .Available { version, notes_url } => .Some((version.clone(), notes_url.clone())),
         _ => .None,
@@ -32,7 +76,7 @@ pub fn install_update(mut s: AppState) {
     }
 }
 
-pub fn restart_for_update(mut s: AppState) {
+pub fn on_restart_update(mut s: AppState) {
     if s.update is .Ready { .. } {
         s.status = "Restarting…"
         s.restarting = s.live

@@ -15,6 +15,11 @@ priv const ROWS_AHEAD: u64 = 40u64
 priv const CARDS_AROUND: u64 = 96u64
 priv const ART_KEYS_MAX: u64 = 384u64
 
+fn on_artwork_loaded(mut s: AppState, move url: str, w: u32, h: u32, move rgba: Vec<u8>) {
+    artwork_done(mut s)
+    s.pending_uploads.push(ArtUpload { url: url, w: w, h: h, rgba: rgba })
+}
+
 priv fn art_view(s: AppState) -> ArtView {
     let downloads = s.downloads.tracks.len() + s.downloads.active.len() + s.downloads.collections.len()
     let artist = match s.artist_page { .Some(p) => 1u64 + p.tracks.len(), .None => 0u64 }
@@ -241,7 +246,7 @@ fn artwork_done(mut s: AppState) {
     if s.art_in_flight > 0u64 { s.art_in_flight -= 1u64 }
 }
 
-fn artwork_failed(mut s: AppState, key: str) {
+fn on_artwork_failed(mut s: AppState, key: str) {
     artwork_done(mut s)
     let tries = (s.art_attempts.lookup(key) ?? 0u32) + 1u32
     s.art_attempts.insert(key.clone(), tries)

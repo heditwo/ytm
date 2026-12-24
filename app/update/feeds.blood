@@ -67,7 +67,7 @@ priv fn feed_done(mut s: AppState, token: str) {
     s.feeds_loading = move kept
 }
 
-fn track_page_loaded(mut s: AppState, token: str, page: ytm.innertube.CollectionPage, next: Option<str>) {
+fn on_track_page_loaded(mut s: AppState, token: str, page: ytm.innertube.CollectionPage, next: Option<str>) {
     let tracks = page.tracks
     feed_done(mut s, token)
     if feed_waits_for(s.collection_feed, token) {
@@ -81,7 +81,7 @@ fn track_page_loaded(mut s: AppState, token: str, page: ytm.innertube.Collection
     }
 }
 
-fn track_page_failed(mut s: AppState, token: str) {
+fn on_track_page_failed(mut s: AppState, token: str) {
     feed_done(mut s, token)
     let shown = feed_waits_for(s.collection_feed, token)
     if shown { s.collection_feed.token = .None }

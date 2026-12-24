@@ -1,6 +1,13 @@
 /// Likes and the list of liked songs.
 namespace ytm
 
+fn on_toggle_like(mut s: AppState) {
+    if s.playback.index() is .Some(i) {
+        let track = s.playback.queue[i].clone()
+        rate_track(mut s, track, if current_liked(s) { .Unrated } else { .Like })
+    }
+}
+
 priv fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
     for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
     .None
@@ -81,14 +88,15 @@ fn set_liked_list(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
 }
 
 /// The saved liked songs, until YouTube's list is needed.
-fn liked_cache_loaded(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
+fn on_liked_cached(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
     if s.liked_loaded || !s.signed_in { return }
     if tracks.is_empty() { request_liked(mut s) } else if s.liked_list.is_empty() { set_liked_list(mut s, move tracks) }
 }
 
 /// Joins the newest liked songs from YouTube with the list on screen, or asks for the whole list when
 /// they disagree about a song that was just rated.
-fn liked_first_loaded(mut s: AppState, page: Vec<ytm.model.Track>) {
+fn on_liked_first_loaded(mut s: AppState, seq: u64, page: Vec<ytm.model.Track>) {
+    if seq != s.liked_seq { return }
     let agrees = s.liked_loaded
     let ids: Set<str> = Set.new()
     for t in page { let _ = ids.insert(t.id.clone()) }

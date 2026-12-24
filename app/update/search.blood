@@ -1,6 +1,159 @@
 namespace ytm
 
-fn request_session_or_home(mut s: AppState) {
+fn on_query_changed(mut s: AppState, move text: str) {
+    reset_list(mut s, .Search)
+    // A page opened from a search keeps that search's results for the way back.
+    if !has_query(s) { s.results = .None }
+    s.query = text
+    s.search_seq += 1
+    s.search_loaded = false
+    s.menu = .None
+    if s.query.trim().is_empty() {
+        s.search_waiting = false
+        s.pending_query = ""
+        s.results = .None
+        s.suggestions_open = false
+        s.suggestion_index = .None
+    } else {
+        s.pending_query = s.query.clone()
+        s.search_waiting = true
+        s.search_due_ms = s.now_ms + 250u64
+        request_suggestions(mut s)
+        s.suggestions_open = !s.search_suggestions.is_empty()
+        s.suggestion_index = .None
+    }
+}
+
+fn on_set_search_text(mut s: AppState, text: str) {
+    s.query = text.clone()
+    s.browse_tracks = []
+    s.suggestions_open = false
+    s.suggestion_index = .None
+    s.search_seq += 1
+    s.search_loaded = false
+    s.search_waiting = !s.query.trim().is_empty()
+    s.pending_query = s.query.trim().clone()
+    s.search_due_ms = s.now_ms + 180u64
+}
+
+fn on_search_submitted(mut s: AppState) {
+    let q = s.query.trim().clone()
+    s.search_waiting = false
+    s.suggestions_open = false
+    s.suggestion_index = .None
+    if !q.is_empty() {
+        s.search_seq += 1
+        s.search_loaded = false
+        if s.live {
+            let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+            s.jobs.push(Job.Search { seq: s.search_seq, query: q, session: sess })
+        }
+    }
+}
+
+fn on_clear_search(mut s: AppState) {
+    reset_list(mut s, .Search)
+    clear_search_state(mut s)
+    s.suggestions_open = false
+    s.suggestion_index = .None
+}
+
+fn on_set_filter(mut s: AppState, filter: SearchFilter) {
+    s.filter = filter
+    if s.search_loaded { request_filter(mut s, filter) }
+    reset_list(mut s, .Search)
+}
+
+fn on_search_loaded(mut s: AppState, seq: u64, move results: ytm.model.SearchResults) {
+    if seq == s.search_seq && !s.query.trim().is_empty() {
+        reset_list(mut s, .Search)
+        s.search_filled.clear()
+        s.results = .Some(move results)
+        s.search_loaded = true
+        load_worked(mut s, .Search)
+        fill_search(mut s)
+    }
+}
+
+fn on_search_failed(mut s: AppState, seq: u64, message: str) {
+    if seq == s.search_seq {
+        s.search_loaded = true
+        load_failed(mut s, .Search, message)
+    }
+}
+
+fn on_search_filled(mut s: AppState, seq: u64, filter: SearchFilter, results: ytm.model.SearchResults) {
+    if seq == s.search_seq { search_filled(mut s, filter, results) }
+}
+
+fn on_suggestions_loaded(mut s: AppState, seq: u64, query: str, move suggestions: Vec<str>) {
+    if seq == s.search_seq && query == s.query {
+        s.search_suggestions = move suggestions
+        s.suggestions_open = !s.search_suggestions.is_empty()
+        s.suggestion_index = .None
+    }
+}
+
+fn on_suggestion_move(mut s: AppState, delta: i64) {
+    let n = s.search_suggestions.len()
+    if n == 0u64 || !s.suggestions_open { return }
+    let cur: i64 = match s.suggestion_index {
+        .Some(i) => i.to_i64(),
+        .None => if delta > 0i64 { -1i64 } else { n.to_i64() },
+    }
+    let next = cur + delta
+    if next < 0i64 { next = n.to_i64() - 1i64 }
+    if next >= n.to_i64() { next = 0i64 }
+    s.suggestion_index = .Some(next.to_u64())
+}
+
+fn on_suggestion_accept(mut s: AppState) {
+    match s.suggestion_index {
+        .Some(i) => {
+            if i < s.search_suggestions.len() {
+                s.query = s.search_suggestions[i].clone()
+                s.suggestions_open = false
+                s.suggestion_index = .None
+                s.search_seq += 1
+                s.search_loaded = false
+                s.search_waiting = true
+                s.pending_query = s.query.clone()
+                s.search_due_ms = s.now_ms + 180u64
+            }
+        }
+        .None => (),
+    }
+}
+
+fn on_close_suggestions(mut s: AppState) {
+    s.suggestions_open = false
+    s.suggestion_index = .None
+}
+
+fn on_suggestions_view(mut s: AppState, move m: ytm.views.menus.SuggestionsMsg) {
+    let st = suggestions_state(s, 0.0)
+    let intent = ytm.views.menus.suggestions_update(mut st, move m)
+    s.suggestion_index = st.selected
+    s.suggestions_open = st.open
+    match intent {
+        .Some(it) => match it {
+            .QueryChanged { query } => on_query_changed(mut s, query),
+            .AcceptSuggestion { text } => {
+                on_set_search_text(mut s, text)
+                s.search_waiting = false
+                on_search_submitted(mut s)
+            }
+            .Submit { query } => {
+                on_set_search_text(mut s, query)
+                s.search_waiting = false
+                on_search_submitted(mut s)
+            }
+        },
+        .None => (),
+    }
+}
+
+fn request_search(mut s: AppState) {
     if !s.live { return }
     let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
     s.search_seq += 1

@@ -1,5 +1,53 @@
 namespace ytm
 
+fn on_open_collection(mut s: AppState, collection: ytm.model.Collection) {
+    start_collection(mut s, collection)
+}
+
+fn on_open_collection_id(mut s: AppState, id: str) {
+    open_collection_by_id(mut s, id)
+}
+
+fn on_open_album(mut s: AppState, id: str) {
+    s.menu = .None
+    open_collection_by_id(mut s, id)
+}
+
+fn on_collection_loaded(mut s: AppState, seq: u64, id: str, move page: ytm.innertube.CollectionPage) {
+    let cur_id = current_collection_id(s)
+    if seq == s.collection_seq && id == cur_id {
+        apply_collection_page(mut s, move page)
+        load_worked(mut s, .Collection)
+    }
+}
+
+fn on_collection_failed(mut s: AppState, seq: u64, id: str, message: str) {
+    let cur_id = current_collection_id(s)
+    if seq == s.collection_seq && id == cur_id && s.edit.reloading {
+        s.edit.reloading = false
+    } else if seq == s.collection_seq && id == cur_id {
+        s.collection_failed = true
+        s.collection_loaded = false
+        load_failed(mut s, .Collection, message)
+    }
+}
+
+fn on_collection_continues(mut s: AppState, seq: u64, id: str, move token: str) {
+    let cur_id = current_collection_id(s)
+    if seq == s.collection_seq && id == cur_id {
+        let endless = match s.collection { .Some(c) => c.kind is .Mix, .None => false }
+        s.collection_feed = TrackFeed { token: .Some(token), endless: endless }
+    }
+}
+
+fn on_play_collection_at(mut s: AppState, index: u64) {
+    play_collection_from(mut s, index)
+}
+
+fn on_shuffle_collection(mut s: AppState) {
+    shuffle_collection(mut s)
+}
+
 priv fn apply_collection_page(mut s: AppState, move page: ytm.innertube.CollectionPage) {
     let old = match s.collection.clone() {
         .Some(c) => c

@@ -100,7 +100,7 @@ pub fn add_to_playlist(mut s: AppState, id: str, title: str, track: ytm.model.Tr
     push_edit(mut s, LibraryEdit.Add { id: id.clone(), title: title.clone(), track: track.clone() })
 }
 
-pub fn remove_from_playlist(mut s: AppState, id: str, index: u64) {
+pub fn on_remove_from_playlist(mut s: AppState, id: str, index: u64) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     let set_id = s.collection_controls.set_ids.get_cloned(index) ?? ""
@@ -124,7 +124,7 @@ priv fn move_row(mut s: AppState, from: u64, to: u64) {
 }
 
 /// Moves a playlist row up or down one place.
-pub fn move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
+pub fn on_move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     let ids = s.collection_controls.set_ids
@@ -144,7 +144,7 @@ pub fn move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
 }
 
 /// Saves the open album or playlist to the library, or removes it.
-pub fn toggle_saved(mut s: AppState) {
+pub fn on_toggle_saved(mut s: AppState) {
     if refuse_signed_out(mut s, "change your library") { return }
     let .Some(c) = s.collection.clone() else { return }
     let .Some(save_id) = s.collection_controls.save_id.clone() else { return }

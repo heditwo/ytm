@@ -1,6 +1,121 @@
 /// Signing in and out, and what a change of session clears.
 namespace ytm
 
+fn on_sign_in(mut s: AppState) {
+    s.menu = .None
+    let had_session = s.session is .Some(_)
+    invalidate_session_state(mut s, false)
+    if had_session {
+        s.signed_in = true
+        s.signing_in = false
+        s.status = "Signed in"
+        if s.live {
+            start_account_lookup(mut s)
+            request_home(mut s)
+            request_library(mut s)
+            request_library_data(mut s)
+            if has_query(s) { request_search(mut s) }
+        }
+    } else if s.live && !s.headless {
+        s.signed_in = false
+        s.signing_in = true
+        s.status = "Signing in…"
+        s.jobs.push(Job.SignInBrowser)
+    } else if s.live {
+        s.signed_in = false
+        s.signing_in = false
+        s.status = "Sign in from the desktop app"
+    } else {
+        s.signing_in = true
+        s.status = "Signing in…"
+    }
+}
+
+fn on_sign_out(mut s: AppState) {
+    s.signed_in = false
+    s.signing_in = false
+    s.session = .None
+    s.status = "Signed out"
+    invalidate_session_state(mut s, true)
+    s.query = ""
+    s.suggestions_open = false
+    s.suggestion_index = .None
+    if s.live {
+        s.jobs.push(Job.SignOutCleanup)
+        request_home(mut s)
+        request_library(mut s)
+    }
+}
+
+fn on_auth_loaded(mut s: AppState, move session: Option<ytm.auth.Session>) {
+    let old_cookie = match s.session {
+        .Some(old) => old.cookie_header.clone()
+        .None => ""
+    }
+    let new_cookie = match session {
+        .Some(new_sess) => new_sess.cookie_header.clone()
+        .None => ""
+    }
+    let signed = session is .Some(_)
+    let changed = old_cookie != new_cookie || s.signed_in != signed
+    let was_signing = s.signing_in
+    s.session = move session
+    s.signing_in = false
+    if changed { invalidate_session_state(mut s, false) }
+    s.signed_in = signed
+    if signed {
+        s.status = "Signed in"
+    } else if was_signing {
+        s.status = "Sign-in failed"
+        s.query = ""
+        s.suggestions_open = false
+        s.suggestion_index = .None
+    } else {
+        s.status = "Signed out"
+    }
+    if s.live {
+        start_account_lookup(mut s)
+        request_home(mut s)
+        if signed {
+            request_library(mut s)
+            request_library_data(mut s)
+            request_liked(mut s)
+        }
+        if has_query(s) { request_search(mut s) }
+    }
+}
+
+fn on_session_updated(mut s: AppState, move session: ytm.auth.Session) {
+    if s.signed_in && s.session is .Some(_) {
+        // The reply's request can be older than the answer about the account.
+        let known = s.session.clone()
+        s.session = .Some(match known {
+            .Some(k) => if session.auth_user is .None && k.auth_user is .Some(user) { ytm.auth.with_account_of(session, ytm.auth.Account { auth_user: user.clone(), page_id: k.page_id.clone() }) } else { session }
+            .None => session
+        })
+    }
+}
+
+fn on_session_expired(mut s: AppState) {
+    s.signed_in = false
+    s.signing_in = false
+    s.session = .None
+    s.status = "Session expired"
+    s.menu = .None
+    invalidate_session_state(mut s, true)
+    s.query = ""
+    s.suggestions_open = false
+    s.suggestion_index = .None
+    s.toast = "Session expired. Sign in again."
+    request_home(mut s)
+}
+
+fn on_sign_in_failed(mut s: AppState, move message: str) {
+    s.signing_in = false
+    s.signed_in = false
+    s.status = move message
+}
+
 priv fn invalidate_session_state(mut s: AppState, stop_player: bool) {
     s.streams.clear()
     s.stream_lru.clear()

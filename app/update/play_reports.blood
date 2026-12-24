@@ -31,7 +31,7 @@ fn report_play_started(mut s: AppState) {
     s.jobs.push(Job.ReportStarted { seq: s.report.seq, id: id, tracking: s.report.tracking.lookup(id), session: session })
 }
 
-fn play_report_opened(mut s: AppState, seq: u64, id: str, cpn: str, tracking: ytm.innertube.Tracking) {
+fn on_play_report_opened(mut s: AppState, seq: u64, id: str, cpn: str, tracking: ytm.innertube.Tracking) {
     if seq != s.report.seq { return }
     if s.report.tracking.len() >= TRACKING_KEPT { s.report.tracking.clear() }
     let _ = s.report.tracking.insert(id.clone(), tracking.clone())

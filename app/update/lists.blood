@@ -1,5 +1,9 @@
 namespace ytm
 
+fn on_list_scroll(mut s: AppState, list: ScrollList, dy: f32, view_h: f32) {
+    scroll_list(mut s, list, dy, view_h)
+}
+
 fn scroll_list(mut s: AppState, list: ScrollList, dy: f32, view_h: f32) {
     if list is .None || !std.f32.is_finite(dy) { return }
     let slot = list_slot(list)

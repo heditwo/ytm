@@ -33,7 +33,7 @@ priv fn account_retry_ms(attempts: u32) -> u64 {
     if wait < ACCOUNT_RETRY_MAX_MS { wait } else { ACCOUNT_RETRY_MAX_MS }
 }
 
-fn account_answer(mut s: AppState, seq: u64, account: Option<ytm.auth.Account>) {
+fn on_account_found(mut s: AppState, seq: u64, account: Option<ytm.auth.Account>) {
     if seq != s.account.seq { return }
     s.account.running = false
     s.account.hold_until_ms = 0u64
@@ -60,7 +60,7 @@ priv fn reload_for_account(mut s: AppState) {
     request_library(mut s)
     request_library_data(mut s)
     request_liked(mut s)
-    if has_query(s) { request_session_or_home(mut s) }
+    if has_query(s) { request_search(mut s) }
     if s.page is .Collection && s.collection is .Some(c) {
         s.collection_seq += 1u64
         s.collection_failed = false

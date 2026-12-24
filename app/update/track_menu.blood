@@ -1,0 +1,85 @@
+namespace ytm
+
+fn on_open_track_menu(mut s: AppState, move track: ytm.model.Track, origin: TrackOrigin, index: u64, move collection_id: str, x: f32, y: f32) {
+    s.menu = .Some(MenuTarget {
+        track: track
+        origin: origin
+        index: index
+        collection_id: collection_id
+        x: x
+        y: y
+    })
+    s.menu_submenu_open = false
+}
+
+fn on_open_track_menu_id(mut s: AppState, track_id: str, origin: TrackOrigin, index: u64, move collection_id: str, x: f32, y: f32) {
+    match find_track(s, track_id) {
+        .Some(track) => {
+            s.menu = .Some(MenuTarget {
+                track: track
+                origin: origin
+                index: index
+                collection_id: collection_id
+                x: x
+                y: y
+            })
+            s.menu_submenu_open = false
+        }
+        .None => (),
+    }
+}
+
+fn on_close_track_menu(mut s: AppState) {
+    s.menu = .None
+    s.menu_submenu_open = false
+}
+
+fn on_toggle_menu_submenu(mut s: AppState) {
+    s.menu_submenu_open = !s.menu_submenu_open
+}
+
+fn on_copy_link(mut s: AppState, id: str) {
+    s.menu = .None
+    s.status = "Link copied"
+    s.toast = "Link copied"
+    if s.live { s.copy_text = "https://music.youtube.com/watch?v=$id" }
+}
+
+fn on_track_menu_view(mut s: AppState, mut cmds: ui.Cmds<Msg>, move m: ytm.views.menus.TrackMenuMsg) {
+    let st = track_menu_state(s)
+    let intent = ytm.views.menus.track_menu_update(mut st, move m)
+    s.menu_highlighted = st.highlighted
+    s.menu_submenu_open = st.submenu_open
+    s.menu_submenu_highlighted = st.submenu_highlighted
+    if !st.open {
+        s.menu = .None
+        s.menu_highlighted = .None
+        s.menu_submenu_open = false
+        s.menu_submenu_highlighted = .None
+    }
+    match intent {
+        .Some(it) => match it {
+            .PlayNext { track } => on_play_next(mut s, track),
+            .AddToQueue { track } => on_add_to_queue(mut s, track),
+            .StartRadio { track } => on_start_radio(mut s, track),
+            .Like { track } => rate_track(mut s, track, .Like),
+            .Unlike { id } => rate_by_id(mut s, id, .Unrated),
+            .Dislike { track } => rate_track(mut s, track, .Dislike),
+            .RemoveDislike { id } => rate_by_id(mut s, id, .Unrated),
+            .AddToPlaylist { playlist_id, title, track } => add_to_playlist(mut s, playlist_id, title, track),
+            .MoveInPlaylist { playlist_id, index, down } => on_move_in_playlist(mut s, playlist_id, index, down),
+            .NewPlaylist { track } => on_open_new_playlist_dialog(mut s, mut cmds, .Some(track)),
+            .Download { track } => on_download_track(mut s, track),
+            .RemoveDownload { id } => on_remove_download(mut s, id),
+            .RemoveFromQueue { index } => on_remove_from_queue(mut s, index),
+            .RemoveFromPlaylist { playlist_id, index, track } => {
+                let _ = track
+                on_remove_from_playlist(mut s, playlist_id, index)
+            }
+            .GoToArtist { id } => on_open_artist(mut s, id),
+            .GoToAlbum { id } => on_open_album(mut s, id),
+            .CopyLink { id } => on_copy_link(mut s, id),
+        },
+        .None => (),
+    }
+}

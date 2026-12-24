@@ -1,6 +1,18 @@
 /// The playlist dialogs.
 namespace ytm
 
+fn on_open_new_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, move track: Option<ytm.model.Track>) {
+    open_playlist_dialog(mut s, mut cmds, "new", "", PlaylistDialog { track: track })
+}
+
+fn on_open_rename_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, move id: str, move title: str) {
+    open_playlist_dialog(mut s, mut cmds, "rename", title.clone(), PlaylistDialog { id: id, title: title })
+}
+
+fn on_open_delete_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, move id: str, move title: str) {
+    open_playlist_dialog(mut s, mut cmds, "delete", "", PlaylistDialog { id: id, title: title })
+}
+
 fn playlist_name_id() -> ui.Id {
     ui.key("root").child("dialog-layer2").child("dialog-card").child("playlist-field").child("playlist-name")
 }
@@ -14,7 +26,7 @@ pub fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, 
     if kind != "delete" { cmds.focus(playlist_name_id()) }
 }
 
-pub fn confirm_playlist_dialog(mut s: AppState) {
+pub fn on_confirm_dialog(mut s: AppState) {
     let kind = s.dialog_open.clone()
     let dialog = s.dialog.clone()
     let title = s.dialog_text.trim()

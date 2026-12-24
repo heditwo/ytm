@@ -13,14 +13,14 @@ fn load_worked(mut s: AppState, part: Part) {
     if s.load_errors.remove(part.key()) is .Some(message) && s.status == message { s.status = "" }
 }
 
-fn retry_part(mut s: AppState, part: Part) {
+fn on_retry(mut s: AppState, part: Part) {
     load_worked(mut s, part)
     if s.account.due_ms != 0u64 { s.account.due_ms = s.now_ms }
     let session: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
     match part {
         .Home => {
             request_home(mut s)
-            if load_error(s, .Saved) is .Some(_) { retry_part(mut s, .Saved) }
+            if load_error(s, .Saved) is .Some(_) { on_retry(mut s, .Saved) }
         }
         .Saved => request_library(mut s),
         .Library => {
@@ -55,6 +55,6 @@ fn retry_part(mut s: AppState, part: Part) {
             s.collection_seq += 1u64
             s.jobs.push(Job.Collection { seq: s.collection_seq, id: c.id.clone(), session: session })
         },
-        .Search => request_session_or_home(mut s),
+        .Search => request_search(mut s),
     }
 }
