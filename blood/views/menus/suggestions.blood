@@ -1,0 +1,285 @@
+namespace ytm.views.menus
+
+pub struct SuggestionsState {
+    pub query: str = ""
+    pub suggestions: Vec<str> = []
+    pub open: bool = false
+    pub focused: bool = true
+    pub selected: Option<u64> = .None
+    pub anchor_x: f32 = 0.0
+    pub anchor_y: f32 = 0.0
+    pub anchor_w: f32 = 0.0
+    pub anchor_h: f32 = 0.0
+}
+
+pub enum SuggestionsMsg {
+    Changed { query: str }
+    Focused { focused: bool }
+    Loaded { suggestions: Vec<str> }
+    Down
+    Up
+    Accept
+    Submit
+    Close
+    Select { index: u64 }
+}
+
+pub enum SuggestionsIntent {
+    QueryChanged { query: str }
+    AcceptSuggestion { text: str }
+    Submit { query: str }
+}
+
+@derive(Copy, Eq)
+pub struct DropdownPlacement {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub flip_y: bool
+}
+
+const SUGGESTION_W: f32 = 560.0
+const SUGGESTION_MAX_H: f32 = 390.0
+const SUGGESTION_GAP: f32 = 6.0
+const SUGGESTION_MARGIN: f32 = 8.0
+const SUGGESTION_ROW_H: f32 = 38.0
+const SUGGESTION_ROW_GAP: f32 = 2.0
+const SUGGESTION_PAD: f32 = 6.0
+
+pub fn suggestions_height(count: u64) -> f32 {
+    if count == 0u64 { return SUGGESTION_PAD * 2.0 }
+    SUGGESTION_PAD * 2.0 + count.to_f32() * SUGGESTION_ROW_H + (count - 1u64).to_f32() * SUGGESTION_ROW_GAP
+}
+
+pub fn place_dropdown(
+    anchor_x: f32,
+    anchor_y: f32,
+    anchor_w: f32,
+    anchor_h: f32,
+    row_count: u64,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> DropdownPlacement {
+    let m = if margin > 0.0 { margin } else { 0.0 }
+    let _ = anchor_w
+    let avail_w = viewport_w - m * 2.0
+    let w = if avail_w > SUGGESTION_W {
+        SUGGESTION_W
+    } else if avail_w > 0.0 {
+        avail_w
+    } else {
+        0.0
+    }
+    let h = suggestions_height(row_count)
+    let max_x = if viewport_w - m - w > m { viewport_w - m - w } else { m }
+    let x0 = if anchor_x < margin { margin } else { anchor_x }
+    let x = if x0 > max_x { max_x } else { x0 }
+    let below = anchor_y + anchor_h + SUGGESTION_GAP
+    let max_y = if viewport_h - m - h > m { viewport_h - m - h } else { m }
+    let above = anchor_y - SUGGESTION_GAP - h
+    let flip_y = below > max_y && above >= m
+    let y0 = if flip_y { above } else { below }
+    let y = if y0 > max_y { max_y } else if y0 < m { m } else { y0 }
+    let hh = if h > viewport_h - m * 2.0 { viewport_h - m * 2.0 } else { h }
+    DropdownPlacement { x, y, w, h: hh, flip_y }
+}
+
+priv fn suggestion_can_open(s: SuggestionsState) -> bool {
+    s.focused && !s.query.trim().is_empty() && !s.suggestions.is_empty()
+}
+
+priv fn suggestion_move(mut s: SuggestionsState, delta: i64) -> bool {
+    let n = s.suggestions.len()
+    if n == 0u64 || !s.open { return false }
+    let cur: i64 = match s.selected {
+        .Some(i) => i.to_i64(),
+        .None => if delta > 0i64 { -1i64 } else { n.to_i64() },
+    }
+    let next = cur + delta
+    let nn = n.to_i64()
+    if next < 0i64 { next = nn - 1i64 }
+    if next >= nn { next = 0i64 }
+    s.selected = .Some(next.to_u64())
+    true
+}
+
+pub fn suggestions_update(mut s: SuggestionsState, move m: SuggestionsMsg) -> Option<SuggestionsIntent> {
+    match m {
+        SuggestionsMsg.Changed { query } => {
+            s.query = query.clone()
+            s.selected = .None
+            s.open = suggestion_can_open(s)
+            if s.query.trim().is_empty() {
+                .None
+            } else {
+                .Some(SuggestionsIntent.QueryChanged { query: query.trim().clone() })
+            }
+        }
+        SuggestionsMsg.Focused { focused } => {
+            s.focused = focused
+            s.open = suggestion_can_open(s)
+            if !focused { s.selected = .None }
+            .None
+        }
+        SuggestionsMsg.Loaded { suggestions } => {
+            s.suggestions = move suggestions
+            s.selected = .None
+            s.open = suggestion_can_open(s)
+            .None
+        }
+        SuggestionsMsg.Down => {
+            let _ = suggestion_move(mut s, 1i64)
+            .None
+        }
+        SuggestionsMsg.Up => {
+            let _ = suggestion_move(mut s, -1i64)
+            .None
+        }
+        SuggestionsMsg.Accept => {
+            if s.open && s.selected is .Some(i) && i < s.suggestions.len() {
+                let text = s.suggestions[i].clone()
+                s.query = text.clone()
+                s.open = false
+                s.selected = .None
+                .Some(SuggestionsIntent.AcceptSuggestion { text })
+            } else {
+                let query = s.query.trim().clone()
+                s.open = false
+                s.selected = .None
+                if query.is_empty() {
+                    .None
+                } else {
+                    .Some(SuggestionsIntent.Submit { query })
+                }
+            }
+        }
+        SuggestionsMsg.Submit => {
+            let query = s.query.trim().clone()
+            s.open = false
+            s.selected = .None
+            if query.is_empty() {
+                .None
+            } else {
+                .Some(SuggestionsIntent.Submit { query })
+            }
+        }
+        SuggestionsMsg.Close => {
+            s.open = false
+            s.selected = .None
+            .None
+        }
+        SuggestionsMsg.Select { index } => {
+            if index < s.suggestions.len() {
+                let text = s.suggestions[index].clone()
+                s.query = text.clone()
+                s.open = false
+                s.selected = .None
+                .Some(SuggestionsIntent.AcceptSuggestion { text })
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+pub fn suggestions_fixture() -> SuggestionsState {
+    SuggestionsState {
+        query: "daft punk"
+        suggestions: [
+            "daft punk",
+            "daft punk get lucky",
+            "daft punk one more time",
+            "daft punk instant crush",
+            "daft punk veridis quo",
+        ]
+        open: true
+        focused: true
+        selected: .Some(1u64)
+        anchor_x: 57.0
+        anchor_y: 8.0
+        anchor_w: 379.0
+        anchor_h: 36.0
+    }
+}
+
+pub fn suggestions_view(s: SuggestionsState, mut v: ui.View<SuggestionsMsg>, viewport_w: f32, viewport_h: f32) {
+    if !s.open || s.suggestions.is_empty() { return }
+    let pal = ytm.theme.palette()
+    let vw = if viewport_w > 0.0 { viewport_w } else { v.vp().w }
+    let vh = if viewport_h > 0.0 { viewport_h } else { v.vp().h }
+    let place = place_dropdown(s.anchor_x, s.anchor_y, s.anchor_w, s.anchor_h, s.suggestions.len(), vw, vh, SUGGESTION_MARGIN)
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("suggestions-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, SuggestionsMsg.Close)
+        v.key(ui.KeyIn.Down, ui.Mods {}, SuggestionsMsg.Down)
+        v.key(ui.KeyIn.Up, ui.Mods {}, SuggestionsMsg.Up)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, SuggestionsMsg.Accept)
+        let panel_st = v.style(ui.Style {
+            bg: .Some(pal.card)
+            border_w: 1.0
+            border: .Some(pal.card_border)
+            radius: 14.0
+            pad: ui.Insets.all(SUGGESTION_PAD)
+            clip_children: true
+            shadow_blur: 28.0
+            shadow_dy: 10.0
+            shadow_alpha: 0.45
+        })
+        v.col(
+            "suggestions-pos",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 }
+            },
+            |mut v| {
+                v.col(
+                    "search-suggestions",
+                    ui.Box {
+                        w: .Fixed { pt: place.w }
+                        h: .Fixed { pt: place.h }
+                        gap: SUGGESTION_ROW_GAP
+                        style: panel_st
+                    },
+                    |mut v| {
+                        for i in 0..s.suggestions.len() {
+                            let term = s.suggestions[i].clone()
+                            let active = match s.selected {
+                                .Some(ix) => ix == i
+                                .None => false
+                            }
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+                                hover_bg: .Some(pal.hover)
+                                radius: 9.0
+                            })
+                            let max_text = if place.w > 80.0 { place.w - 62.0 } else { 0.0 }
+                            ytm.theme.click_row_ix(
+                                mut v,
+                                i,
+                                ui.Box {
+                                    w: .Fill
+                                    h: .Fixed { pt: SUGGESTION_ROW_H }
+                                    pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+                                    gap: 10.0
+                                    align: .Center
+                                    style: row_st
+                                },
+                                SuggestionsMsg.Select { index: i },
+                                |mut v| {
+                                    ytm.icons.draw(mut v, "glyph", .Search, 15.0, pal.text_secondary)
+                                    let f = ytm.theme.font(13.0, 400u16)
+                                    let shown = ytm.theme.fit_text(mut v, term, f, max_text)
+                                    let ts = v.style(ui.Style { font: f, color: .Some(pal.text) })
+                                    v.label_styled(shown, ts)
+                                },
+                            )
+                        }
+                    },
+                )
+            },
+        )
+    })
+}

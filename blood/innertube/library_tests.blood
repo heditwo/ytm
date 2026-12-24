@@ -1,0 +1,296 @@
+namespace ytm.innertube
+
+priv fn test_session() -> ytm.auth.Session {
+    ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") }
+}
+
+test "parses synthetic library playlists fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_playlists.json")?
+        let (lists, token) = parse_saved_playlists_page(text)?
+        assert lists.len() == 3
+        let first = lists[0]
+        assert first.id == "PL_synth_1"
+        assert first.kind == .Playlist
+        assert first.title == "Road Trip"
+        assert first.subtitle == "12 songs"
+        assert first.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        let liked = lists[1]
+        assert liked.id == "LM"
+        assert liked.kind == .Playlist
+        assert liked.title == "Liked Music"
+        assert liked.subtitle == "Auto playlist"
+        let mix = lists[2]
+        assert mix.id == "RDCLAK5uy_synthmix"
+        assert mix.kind == .Mix
+        assert mix.subtitle == "Auto playlist"
+        assert token is .Some("tok_playlists_next")
+    }
+}
+
+test "parses playlist continuation pages" {
+    let grid = r#"{"continuationContents":{"gridContinuation":{"items":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Second"}]},"subtitle":{"runs":[{"text":"Playlist"},{"text":" • "},{"text":"Owner"},{"text":" • "},{"text":"7 songs"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL_two","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}}],"continuations":[{"continuationCommand":{"token":"tok_two"}}]}}}"#
+    let (lists, token) = parse_saved_playlists_page(grid)?
+    assert lists.len() == 1
+    assert lists[0].id == "PL_two"
+    assert lists[0].subtitle == "7 songs"
+    assert token is .Some("tok_two")
+}
+
+test "parses albums fixture and strips album label" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_albums.json")?
+        let (albums, token) = parse_saved_albums_page(text)?
+        assert albums.len() == 2
+        let a = albums[0]
+        assert a.id == "MPREb_discovery"
+        assert a.kind == .Album
+        assert a.title == "Discovery"
+        assert a.subtitle == "Daft Punk • 2001"
+        assert a.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert albums[1].id == "MPREb_homework"
+        assert albums[1].subtitle == "Daft Punk • 1997"
+        assert token is .Some("tok_albums_next")
+    }
+}
+
+test "parses songs fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_songs.json")?
+        let (songs, token) = parse_saved_songs_page(text)?
+        assert songs.len() == 2
+        let t = songs[0]
+        assert t.id == "vid_song_1"
+        assert t.title == "One More Time"
+        assert t.artists == "Daft Punk"
+        assert t.album is .Some("Discovery")
+        assert t.album_id is .Some("MPREb_discovery")
+        assert t.duration is .Some(320)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UC_daft")
+        assert t.artist_links[0].name == "Daft Punk"
+        assert t.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert songs[1].id == "vid_song_2"
+        assert token is .Some("tok_songs_next")
+    }
+}
+
+test "parses artists fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_artists.json")?
+        let (artists, token) = parse_saved_artists_page(text)?
+        assert artists.len() == 2
+        let a = artists[0]
+        assert a.id == "UC_daft"
+        assert a.name == "Daft Punk"
+        assert a.subscribers is .Some("75.7M subscribers")
+        assert a.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        let b = artists[1]
+        assert b.id == "UC_justice"
+        assert b.name == "Justice"
+        assert b.subscribers is .Some("2.1M subscribers")
+        assert token is .Some("tok_artists_next")
+    }
+}
+
+test "parses podcasts fixture skipping the add tile" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_podcasts.json")?
+        let (podcasts, token) = parse_library_podcasts_page(text)?
+        assert podcasts.len() == 1
+        assert podcasts[0].id == "PL_pod_show"
+        assert podcasts[0].kind == .Playlist
+        assert podcasts[0].title == "Some Show"
+        assert podcasts[0].subtitle == "Podcast • Channel"
+        assert token is .None
+    }
+}
+
+test "parses upload tracks with menu-only video id" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_upload_tracks.json")?
+        let (tracks, token) = parse_library_upload_tracks_page(text)?
+        assert tracks.len() == 1
+        let t = tracks[0]
+        assert t.id == "vid_upload_1"
+        assert t.title == "Uploaded Song"
+        assert t.artists == "My Band"
+        assert t.album is .Some("My Album")
+        assert t.album_id is .Some("MPREb_myalbum")
+        assert t.duration is .Some(215)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UC_myband")
+        assert token is .None
+    }
+}
+
+test "parses upload albums fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_upload_albums.json")?
+        let (albums, token) = parse_library_upload_albums_page(text)?
+        assert albums.len() == 1
+        assert albums[0].id == "MPREb_upload"
+        assert albums[0].kind == .Album
+        assert albums[0].title == "My Uploads"
+        assert albums[0].subtitle == "Album • My Band • 2020"
+        assert token is .None
+    }
+}
+
+test "parses liked songs fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_liked_songs.json")?
+        let (songs, token) = parse_liked_songs_page(text, .None)?
+        assert songs.len() == 2
+        let t = songs[0]
+        assert t.id == "vid_liked_1"
+        assert t.title == "Liked One"
+        assert t.artists == "Artist A"
+        assert t.album is .Some("Album A")
+        assert t.duration is .Some(240)
+        assert t.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert token is .Some("tok_liked_next")
+    }
+}
+
+test "liked songs uses fallback cover when a row has no thumbnail" {
+    let raw = r#"{"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"v1"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"No Art"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Some Artist"}]}}}]}}]}}]}}}},"header":{"musicResponsiveHeaderRenderer":{"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/h=w226-h226-l90-rj","width":226,"height":226}]}}}}}}"#
+    let (songs, token) = parse_liked_songs_page(raw, .None)?
+    assert songs.len() == 1
+    assert songs[0].id == "v1"
+    assert songs[0].title == "No Art"
+    assert songs[0].cover is .Some("https://lh3.googleusercontent.com/h=w160-h160-l90-rj")
+    assert token is .None
+}
+
+test "empty library page parses to empty sections" {
+    let raw = r#"{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"continuations":[{"reloadContinuationData":{"continuation":"tok_reload"}}]}}}}]}}}"#
+    let (lists, token) = parse_saved_playlists_page(raw)?
+    assert lists.len() == 0
+    assert token is .None
+    let (tracks, token2) = parse_saved_songs_page(raw)?
+    assert tracks.len() == 0
+    assert token2 is .None
+}
+
+test "liked songs requests VLLM and stops on a repeated continuation token" {
+    provide { std.sys.SystemFs } {
+        let page = std.sys.Fs.read_text("innertube/fixtures/library_liked_songs.json")?
+        let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+            status: 200u16,
+            body: std.bytes.of_str(page),
+        })
+        provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+            let session = test_session()
+            let songs = liked_songs(session)?
+            assert songs.len() == 4
+            let sent = http.ClientStubCtrl.requests()
+            assert sent.len() == 2
+            assert sent[0].url == "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+            assert sent[0].method == http.Method.Post
+            assert sent[0].headers.get("cookie") is .Some("SID=fake")
+            match sent[0].body {
+                http.ClientBody.Json { data } => assert data.contains("\"browseId\":\"VLLM\""),
+                _ => assert false,
+            }
+            match sent[1].body {
+                http.ClientBody.Json { data } => assert data.contains("\"continuation\":\"tok_liked_next\""),
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "library requests each section and parses an empty library" {
+    let empty = r#"{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[]}}}}]}}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(empty),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = test_session()
+        let data = library(session)?
+        assert data.playlists.len() == 0
+        assert data.albums.len() == 0
+        assert data.songs.len() == 0
+        assert data.artists.len() == 0
+        assert data.podcasts.len() == 0
+        assert data.upload_tracks.len() == 0
+        assert data.upload_albums.len() == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 7
+        let expected = [
+            "FEmusic_liked_playlists",
+            "FEmusic_liked_albums",
+            "FEmusic_liked_videos",
+            "FEmusic_library_corpus_artists",
+            "FEmusic_library_non_music_audio_list",
+            "FEmusic_library_privately_owned_tracks",
+            "FEmusic_library_privately_owned_releases",
+        ]
+        for i in 0..sent.len() {
+            let req = sent[i]
+            assert req.url == "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+            assert req.method == http.Method.Post
+            assert req.headers.get("content-type") is .Some("application/json")
+            assert req.headers.get("cookie") is .Some("SID=fake")
+            match req.body {
+                http.ClientBody.Json { data } => assert data.contains(expected[i]),
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "library propagates required-section errors" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
+        kind: http.RequestError.Transport { detail: "offline" },
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = test_session()
+        let failed = try {
+            let _ = library(session)?
+            false
+        } catch {
+            Error.Transport { .. } => true,
+            Error.Status { .. } => false,
+            Error.Parse { .. } => false,
+            Error.Io { .. } => false,
+            Error.Process { .. } => false,
+            Error.Challenge { .. } => false,
+            Error.NotPlayable { .. } => false,
+            Error.NoStream { .. } => false,
+            Error.Action { .. } => false,
+        }
+        assert failed
+    }
+}
+
+test "measures library page parse cost" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let songs = std.sys.Fs.read_text("innertube/fixtures/library_songs.json")?
+        let playlists = std.sys.Fs.read_text("innertube/fixtures/library_playlists.json")?
+        let albums = std.sys.Fs.read_text("innertube/fixtures/library_albums.json")?
+        let iters = 200u64
+        let alloc0 = std.perf.heap_allocs()
+        let t0 = std.perf.now_ns()
+        for i in 0..iters {
+            let _ = parse_saved_songs_page(songs)?
+            let _ = parse_saved_playlists_page(playlists)?
+            let _ = parse_saved_albums_page(albums)?
+        }
+        let t1 = std.perf.now_ns()
+        let alloc1 = std.perf.heap_allocs()
+        assert t1 >= t0
+        assert alloc1 >= alloc0
+        let ns_per_iter = (t1 - t0) / iters
+        let allocs_per_iter = (alloc1 - alloc0) / iters
+        let line = "perf library parse (songs+playlists+albums): ${ns_per_iter} ns/iter, ${allocs_per_iter} heap allocs/iter"
+        let _ = try {
+            std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+}

@@ -1,0 +1,337 @@
+namespace ytm.mpris
+
+@derive(Copy, Eq)
+pub enum LoopStatus { None, Playlist, Track }
+
+pub fn LoopStatus.as_str(s: LoopStatus) -> str {
+    match s {
+        .None => "None"
+        .Playlist => "Playlist"
+        .Track => "Track"
+    }
+}
+
+pub fn LoopStatus.from_str(value: str) -> Option<LoopStatus> {
+    if value == "None" { return .Some(LoopStatus.None) }
+    if value == "Playlist" { return .Some(LoopStatus.Playlist) }
+    if value == "Track" { return .Some(LoopStatus.Track) }
+    .None
+}
+
+@derive(Eq)
+pub enum Command {
+    Play
+    Pause
+    Toggle
+    Stop
+    Next
+    Previous
+    Seek { offset_us: i64 }
+    SetPosition { us: i64 }
+    SetVolume { volume: f64 }
+    SetShuffle { on: bool }
+    SetLoopStatus { status: LoopStatus }
+    Raise
+    Quit
+    OpenTrack { id: str }
+}
+
+pub fn normalize_art_url(art: str) -> str {
+    if art.is_empty() { return "" }
+    if art.starts_with("http://") || art.starts_with("https://") {
+        if art.contains("googleusercontent.com") {
+            let eq = find_last(art, "=")
+            if eq is .Some(i) {
+                let suffix = art[i + 1..]
+                if suffix.starts_with("w") {
+                    let base = art[..i]
+                    return "$base=w512-h512-l90-rj"
+                }
+            }
+        }
+        return art.clone()
+    }
+    if art.starts_with("file://") { return art.clone() }
+    if art.contains("://") { return art.clone() }
+    file_url(art)
+}
+
+pub fn file_url(path: str) -> str {
+    let out = "file://"
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b < 128u8 && uri_safe(b) {
+            std.text.push_byte(mut out, b)
+        } else {
+            std.text.push_byte(mut out, '%')
+            let hi = b / 16u8
+            let lo = b % 16u8
+            std.text.push_byte(mut out, HEX[hi.to_u64()] & 127u8)
+            std.text.push_byte(mut out, HEX[lo.to_u64()] & 127u8)
+        }
+        i += 1
+    }
+    out
+}
+
+const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+priv fn uri_safe(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) ||
+        b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 || b == 47u8
+}
+
+priv fn find_last(s: str, needle: str) -> Option<u64> {
+    let at: u64 = 0
+    let last: Option<u64> = .None
+    loop {
+        if at > s.len() { break }
+        let found = s.find_from(needle, at) catch { NotFound { .. } => std.u64.MAX }
+        if found == std.u64.MAX { break }
+        last = .Some(found)
+        at = found + 1
+    }
+    last
+}
+
+/// The OS media controls behind one C ABI: `dbus_shim.c` (MPRIS) on Linux, `smtc_shim.c`
+/// (System Media Transport Controls) on Windows.
+pub extern service MediaSys {
+    fn open(address: [u8]) -> u64 = "ytm_media_open"
+    fn close(h: u64) = "ytm_media_close"
+    fn fd(h: u64) -> i32 = "ytm_media_fd"
+    fn poll(h: u64) -> i32 = "ytm_media_poll"
+    fn arg(h: u64) -> i64 = "ytm_media_arg"
+    fn arg_double(h: u64) -> f64 = "ytm_media_arg_double"
+    fn arg_str(h: u64, mut buf: [u8]) -> i32 = "ytm_media_arg_str"
+    fn is_connected(h: u64) -> i32 = "ytm_media_is_connected"
+    fn reconnects(h: u64) -> u64 = "ytm_media_reconnects"
+    fn set_metadata(h: u64, id: [u8], title: [u8], artists: [u8], album: [u8], has_album: i32, duration_us: i64, art: [u8], has_art: i32) = "ytm_media_set_metadata"
+    fn set_playback(h: u64, playing: i32, position_secs: f64) = "ytm_media_set_playback"
+    fn set_stopped(h: u64) = "ytm_media_set_stopped"
+    fn set_volume(h: u64, volume: f64) = "ytm_media_set_volume"
+    fn set_shuffle(h: u64, shuffle: i32) = "ytm_media_set_shuffle"
+    fn set_loop_status(h: u64, status: i32) = "ytm_media_set_loop_status"
+    fn set_queue(h: u64, can_next: i32, can_prev: i32) = "ytm_media_set_queue"
+}
+
+/// Single-threaded like the UI state: call open, all setters, poll, fd and close from one thread
+/// (the app UI thread). The Live layer's atomic handle only hands out the shim pointer; the
+/// C Handle is not internally synchronized. poll() transparently reconnects and re-emits state
+/// when the bus drops. On Windows fd() is -1, so the app has to call poll() on a timer; poll() also
+/// binds the controls once the app window is visible.
+pub service MediaControls {
+    fn open(bus_address: Option<str>) -> bool
+    fn set_metadata(track: ytm.model.Track)
+    fn clear_metadata()
+    fn set_metadata_with_art(track: ytm.model.Track, art: Option<str>)
+    fn set_playback(playing: bool, position_secs: f64)
+    fn set_stopped()
+    fn set_volume(volume: f64)
+    fn set_shuffle(on: bool)
+    fn set_loop_status(status: LoopStatus)
+    fn set_queue_state(can_next: bool, can_previous: bool)
+    fn poll() -> Option<Command>
+    fn fd() -> i32
+    fn close()
+    fn is_connected() -> bool
+    fn reconnects() -> u64
+}
+
+priv fn publish_metadata(h: u64, track: ytm.model.Track, art: Option<str>) needs { MediaSys } {
+    let (album, has_album): (str, i32) = match track.album {
+        .Some(a) => if a.is_empty() { ("", 0) } else { (a.clone(), 1) },
+        .None => ("", 0),
+    }
+    let duration_us: i64 = match track.duration {
+        .Some(d) => (d.to_u64() * 1000000).to_i64(),
+        .None => -1,
+    }
+    let chosen: Option<str> = match art {
+        .Some(a) => if a.is_empty() { .None } else { .Some(a.clone()) },
+        .None => match track.cover {
+            .Some(c) => if c.is_empty() { .None } else { .Some(c.clone()) },
+            .None => .None,
+        },
+    }
+    let (art_url, has_art): (str, i32) = match chosen {
+        .Some(c) => (normalize_art_url(c), 1),
+        .None => ("", 0),
+    }
+    MediaSys.set_metadata(
+        h,
+        std.bytes.of_str(track.id),
+        std.bytes.of_str(track.title),
+        std.bytes.of_str(track.artists),
+        std.bytes.of_str(album),
+        has_album,
+        duration_us,
+        std.bytes.of_str(art_url),
+        has_art,
+    )
+}
+
+priv fn loop_code(status: LoopStatus) -> i32 {
+    match status {
+        .None => 0
+        .Playlist => 1
+        .Track => 2
+    }
+}
+
+pub layer MediaControls.Live: MediaControls needs { MediaSys } {
+    let handle: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn open(bus_address: Option<str>) -> bool {
+        let old = handle.load(std.sync.Ordering.Acquire)
+        if old != 0 {
+            MediaSys.close(old)
+            handle.store(0, std.sync.Ordering.Release)
+        }
+        let addr = bus_address ?? ""
+        let bytes = std.bytes.of_str(addr)
+        let h = MediaSys.open(bytes)
+        handle.store(h, std.sync.Ordering.Release)
+        h != 0
+    }
+
+    fn set_metadata(track: ytm.model.Track) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        publish_metadata(h, track, .None)
+    }
+
+    fn clear_metadata() {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        MediaSys.set_metadata(
+            h,
+            std.bytes.of_str(""),
+            std.bytes.of_str(""),
+            std.bytes.of_str(""),
+            std.bytes.of_str(""),
+            0,
+            -1,
+            std.bytes.of_str(""),
+            0,
+        )
+    }
+
+    fn set_metadata_with_art(track: ytm.model.Track, art: Option<str>) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        publish_metadata(h, track, art)
+    }
+
+    fn set_playback(playing: bool, position_secs: f64) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        let p: i32 = if playing { 1 } else { 0 }
+        MediaSys.set_playback(h, p, position_secs)
+    }
+
+    fn set_stopped() {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        MediaSys.set_stopped(h)
+    }
+
+    fn set_volume(volume: f64) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        MediaSys.set_volume(h, volume)
+    }
+
+    fn set_shuffle(on: bool) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        let v: i32 = if on { 1 } else { 0 }
+        MediaSys.set_shuffle(h, v)
+    }
+
+    fn set_loop_status(status: LoopStatus) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        MediaSys.set_loop_status(h, loop_code(status))
+    }
+
+    fn set_queue_state(can_next: bool, can_previous: bool) {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return }
+        let n: i32 = if can_next { 1 } else { 0 }
+        let p: i32 = if can_previous { 1 } else { 0 }
+        MediaSys.set_queue(h, n, p)
+    }
+
+    fn poll() -> Option<Command> {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { return .None }
+        let code = MediaSys.poll(h)
+        if code == 1 { return .Some(Command.Play) }
+        if code == 2 { return .Some(Command.Pause) }
+        if code == 3 { return .Some(Command.Toggle) }
+        if code == 4 { return .Some(Command.Stop) }
+        if code == 5 { return .Some(Command.Next) }
+        if code == 6 { return .Some(Command.Previous) }
+        if code == 7 { return .Some(Command.Seek { offset_us: MediaSys.arg(h) }) }
+        if code == 8 { return .Some(Command.SetPosition { us: MediaSys.arg(h) }) }
+        if code == 9 { return .Some(Command.SetVolume { volume: MediaSys.arg_double(h) }) }
+        if code == 10 { return .Some(Command.SetShuffle { on: MediaSys.arg(h) != 0 }) }
+        if code == 11 {
+            let v = MediaSys.arg(h)
+            let status: LoopStatus = if v == 1 { LoopStatus.Playlist } else if v == 2 { LoopStatus.Track } else { LoopStatus.None }
+            return .Some(Command.SetLoopStatus { status: status })
+        }
+        if code == 12 { return .Some(Command.Raise) }
+        if code == 13 { return .Some(Command.Quit) }
+        if code == 14 {
+            let buf: [u8; 512] = [0u8; 512]
+            let n = MediaSys.arg_str(h, mut buf)
+            if n > 0 {
+                let id = std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+                if !id.is_empty() { return .Some(Command.OpenTrack { id: id }) }
+            }
+            return .None
+        }
+        .None
+    }
+
+    fn fd() -> i32 {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { -1 } else { MediaSys.fd(h) }
+    }
+
+    fn close() {
+        let h = handle.swap(0, std.sync.Ordering.Acquire)
+        if h != 0 { MediaSys.close(h) }
+    }
+
+    fn is_connected() -> bool {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { false } else { MediaSys.is_connected(h) != 0 }
+    }
+
+    fn reconnects() -> u64 {
+        let h = handle.load(std.sync.Ordering.Acquire)
+        if h == 0 { 0 } else { MediaSys.reconnects(h) }
+    }
+}
+
+pub layer MediaControls.Fake: MediaControls {
+    fn open(bus_address: Option<str>) -> bool { true }
+    fn set_metadata(track: ytm.model.Track) {}
+    fn clear_metadata() {}
+    fn set_metadata_with_art(track: ytm.model.Track, art: Option<str>) {}
+    fn set_playback(playing: bool, position_secs: f64) {}
+    fn set_stopped() {}
+    fn set_volume(volume: f64) {}
+    fn set_shuffle(on: bool) {}
+    fn set_loop_status(status: LoopStatus) {}
+    fn set_queue_state(can_next: bool, can_previous: bool) {}
+    fn poll() -> Option<Command> { .None }
+    fn fd() -> i32 { -1 }
+    fn close() {}
+    fn is_connected() -> bool { false }
+    fn reconnects() -> u64 { 0 }
+}

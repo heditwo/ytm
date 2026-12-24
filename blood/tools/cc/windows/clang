@@ -1,0 +1,28 @@
+#!/bin/sh
+# Named clang because Blood picks link flags by compiler name.
+# Blood finds the Windows SDK through Visual Studio variables, which don't fit xwin's flat layout.
+X="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
+CLANG="${CLANG:-/usr/bin/clang}"
+case " $* " in
+  *" --target=x86_64-pc-windows-msvc "*) ;;
+  *) exec "$CLANG" "$@" ;;
+esac
+case " $* " in
+  *" -c "*|*" -E "*|*" -fsyntax-only "*)
+    exec "$CLANG" -isystem "$X/crt/include" -isystem "$X/sdk/include/ucrt" \
+      -isystem "$X/sdk/include/um" -isystem "$X/sdk/include/shared" -isystem "$X/sdk/include/winrt" "$@" ;;
+esac
+# Link vcruntime statically, so ytm.exe runs without the Visual C++ Redistributable. Windows 10+ has ucrt.
+for a in "$@"; do
+  shift
+  case "$a" in
+    -lmsvcrt) a=-llibcmt ;;
+    -lvcruntime) a=-llibvcruntime ;;
+    -Wl,/NODEFAULTLIB:libcmt) a=-Wl,/NODEFAULTLIB:msvcrt ;;
+  esac
+  set -- "$@" "$a"
+done
+set -- "$@" -Wl,/NODEFAULTLIB:vcruntime -Wl,/NODEFAULTLIB:libucrt
+[ -z "${YTM_WIN_GUI_DIR:-}" ] || set -- "$@" "$YTM_WIN_GUI_DIR/entry.obj" "$YTM_WIN_GUI_DIR/ytm.res" \
+  -Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:ytm_entry
+exec "$CLANG" -L"$X/crt/lib/x86_64" -L"$X/sdk/lib/ucrt/x86_64" -L"$X/sdk/lib/um/x86_64" "$@"

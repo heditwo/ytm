@@ -1,0 +1,508 @@
+namespace ytm.innertube
+
+test "parses search response fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/search.json")?
+        let r = parse_search_response("daft punk", text)?
+        assert r.query == "daft punk"
+        assert r.top_result is .Some(.Artist { .. })
+        if r.top_result is .Some(.Artist { artist }) {
+            assert artist.id == "UCRr1xG_2WIDs18a6cIiCxeA"
+            assert artist.name == "Daft Punk"
+            assert artist.subscribers is .Some("75.7M monthly audience")
+            assert artist.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        }
+        assert r.songs.len() == 5
+        assert r.videos.len() == 3
+        assert r.albums.len() == 3
+        assert r.artists.len() == 3
+        assert r.playlists.len() == 6
+        let song = r.songs[0]
+        assert song.id == "KzLlVKXKnyU"
+        assert song.title == "Robot Rock"
+        assert song.artists == "Daft Punk"
+        assert song.artist_links.len() == 1
+        assert song.album is .None
+        assert song.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert r.videos[0].title == "BEST DAFT PUNK SONGS ⭐ #daftpunk #music"
+        let album = r.albums[0]
+        assert album.id == "MPREb_K8qWMWVqXGi"
+        assert album.title == "Random Access Memories"
+        assert album.subtitle == "Daft Punk • 2013"
+        assert album.kind == .Album
+        let artist = r.artists[0]
+        assert artist.name == "The Weeknd"
+        assert artist.id == "UClYV6hHlupm_S_ObS1W-DYw"
+        let playlist = r.playlists[0]
+        assert playlist.title == "Presenting Daft Punk"
+        assert playlist.subtitle == "25 songs"
+        assert playlist.id == "RDCLAK5uy_n20FRYQXNt1p1wS55Nj2r14IouO5weaYU"
+    }
+}
+
+test "parses track shelf search fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/search_tracks.json")?
+        let r = parse_search_response("daft punk", text)?
+        assert r.top_result is .None
+        assert r.songs.len() == 20
+        assert r.videos.len() == 0
+        assert r.albums.len() == 0
+        let t = r.songs[0]
+        assert t.id == "_vOcbrUsmjM"
+        assert t.title == "The Game of Love"
+        assert t.artists == "Daft Punk"
+        assert t.album is .Some("Random Access Memories")
+        assert t.album_id is .Some("MPREb_K8qWMWVqXGi")
+        assert t.duration is .Some(323)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UCRr1xG_2WIDs18a6cIiCxeA")
+        assert t.artist_links[0].name == "Daft Punk"
+    }
+}
+
+test "parses home fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/home.json")?
+        let shelves = parse_home(text)?
+        assert shelves.len() == 2
+        assert shelves[0].title == "Song mixes"
+        assert shelves[0].items.len() == 20
+        assert shelves[1].title == "Throwbacks"
+        assert shelves[1].items.len() == 10
+        if shelves[0].items[0] is .Song { track } {
+            assert track.id == "fRyhqobl0sk"
+            assert track.title == "All I Want for Christmas Is You"
+            assert track.artists == "Mariah Carey"
+        } else {
+            assert false
+        }
+        if shelves[1].items[0] is .Coll { collection } {
+            assert collection.title.starts_with("The Hits: '80s")
+            assert collection.kind == .Mix
+        } else {
+            assert false
+        }
+    }
+}
+
+test "finds player version and signature timestamp" {
+    assert parse_player_id(r#"var scriptUrl = 'https:\/\/www.youtube.com\/s\/player\/e03ac44d\/www-widgetapi.vflset\/www-widgetapi.js';"#) is .Some("e03ac44d")
+    assert parse_player_id("nothing here") is .None
+    assert signature_timestamp("a={signatureTimestamp:20437,b:1}") is .Some(20437)
+    assert signature_timestamp("c.signatureTimestamp=20437;") is .Some(20437)
+    assert signature_timestamp("none") is .None
+}
+
+test "answers n and signature challenges in urls" {
+    let url = "https://r1.googlevideo.com/videoplayback?itag=251&n=THROTTLE&mime=audio%2Fwebm"
+    let out = answer_url(url, .Some("FAST!"), .Some("sig"), .Some("OK="))
+    assert out == "https://r1.googlevideo.com/videoplayback?itag=251&n=FAST%21&mime=audio%2Fwebm&sig=OK%3D"
+    assert percent_decode("a%2Fb+c%3D") == "a/b c="
+    assert percent_encode("a/b c=") == "a%2Fb%20c%3D"
+    assert find_query_param(url, "n") is .Some("THROTTLE")
+    assert find_query_param(url, "missing") is .None
+}
+
+test "reads audio format from player fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/player.json")?
+        let root = parse_json(text)?
+        let fmt = playable_format(root, "fa5IWHDbftI", .Auto)?
+        assert fmt.url.contains("itag=251")
+        assert fmt.url.contains("googlevideo.com")
+        assert fmt.sig_challenge is .None
+        assert find_query_param(fmt.url, "n") is .None
+        assert root is .Object { .. }
+    }
+}
+
+
+test "parses album collection fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/collection_album.json")?
+        let page = parse_collection_response(text)?
+        assert page.title == "Random Access Memories"
+        assert page.subtitle == "Album • 2013"
+        assert page.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert page.tracks.len() == 13
+        let t = page.tracks[0]
+        assert t.id == "IluRBvnYMoY"
+        assert t.title == "Give Life Back to Music"
+        assert t.artists == "Daft Punk"
+        assert t.duration is .Some(276)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UCRr1xG_2WIDs18a6cIiCxeA")
+        assert t.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        if page.cover is .Some(pc) && t.cover is .Some(tc) {
+            assert pc == tc
+        } else {
+            assert false
+        }
+    }
+}
+
+test "parses public playlist collection fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/collection_playlist.json")?
+        let page = parse_collection_response(text)?
+        assert page.title == "Presenting Daft Punk"
+        assert page.subtitle == "Playlist • 2026"
+        assert page.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert page.tracks.len() == 24
+        let t = page.tracks[0]
+        assert t.id == "PwILkY9gRrc"
+        assert t.title == "Da Funk"
+        assert t.artists == "Daft Punk"
+        assert t.duration is .Some(329)
+        assert t.artist_links.len() == 1
+        assert t.cover is .Some(c) && c.contains("ytimg.com")
+    }
+}
+
+test "parses library playlists grid and skips create tile" {
+    let text = r#"{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New playlist"}]},"navigationEndpoint":{"createPlaylistEndpoint":{}}}},{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"My Mix"}]},"subtitle":{"runs":[{"text":"12 songs"}]},"thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/x=w120-h120-l90-rj","width":120,"height":120}]}}},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL123","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}}]}}]}}}}]}}}"#
+    let (lists, token) = parse_library_playlists_response(text)?
+    assert token is .None
+    assert lists.len() == 1
+    assert lists[0].id == "PL123"
+    assert lists[0].title == "My Mix"
+    assert lists[0].kind == .Playlist
+    assert lists[0].subtitle == "12 songs"
+    assert lists[0].cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+}
+
+test "audio quality picks preferred itags with fallback" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/player.json")?
+        let root = parse_json(text)?
+        let auto = playable_format(root, "fa5IWHDbftI", .Auto)?
+        assert auto.url.contains("itag=251")
+        let high = playable_format(root, "fa5IWHDbftI", .High)?
+        assert high.url.contains("itag=251")
+        let normal = playable_format(root, "fa5IWHDbftI", .Normal)?
+        assert normal.url.contains("itag=251")
+        let saver = playable_format(root, "fa5IWHDbftI", .DataSaver)?
+        assert saver.url.contains("itag=249")
+    }
+    let synthetic = r#"{"adaptiveFormats":[{"itag":137,"mimeType":"video/mp4","bitrate":4000000,"url":"https://x/137"},{"itag":251,"mimeType":"audio/webm","bitrate":133000,"url":"https://x/251"},{"itag":774,"mimeType":"audio/webm","bitrate":264000,"url":"https://x/774"},{"itag":140,"mimeType":"audio/mp4","bitrate":130000,"url":"https://x/140"},{"itag":249,"mimeType":"audio/webm","bitrate":50000,"url":"https://x/249"}]}"#
+    let root = std.json.Value.parse(synthetic)?
+    let .Some(auto) = pick_audio_format(root, .Auto) else { assert false; return }
+    assert auto.url == "https://x/774"
+    let .Some(high) = pick_audio_format(root, .High) else { assert false; return }
+    assert high.url == "https://x/774"
+    let .Some(normal) = pick_audio_format(root, .Normal) else { assert false; return }
+    assert normal.url == "https://x/251"
+    let .Some(saver) = pick_audio_format(root, .DataSaver) else { assert false; return }
+    assert saver.url == "https://x/249"
+    assert preferred_audio_rank(774u64, .High) is .Some(0u64)
+    assert preferred_audio_rank(251u64, .Normal) is .Some(0u64)
+    assert preferred_audio_rank(250u64, .DataSaver) is .Some(1u64)
+    assert preferred_audio_rank(774u64, .Auto) is .None
+}
+
+test "sandboxed js runtime denies fs env and child processes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let script = """
+const out = { sum: 1 + 1 };
+try {
+  if (typeof Deno !== 'undefined') { Deno.readTextFileSync('/etc/passwd'); out.fs = 'leak'; }
+  else { require('fs').readFileSync('/etc/passwd'); out.fs = 'leak'; }
+} catch (e) { out.fs = 'denied'; }
+if (typeof Deno !== 'undefined') { out.env = 'none'; }
+else { out.env = process.env.HOME ?? 'empty'; }
+try {
+  if (typeof Deno !== 'undefined') { new Deno.Command('/bin/sh', { args: ['-c', 'id'] }).outputSync(); out.child = 'leak'; }
+  else { require('child_process').execSync('id'); out.child = 'leak'; }
+} catch (e) { out.child = 'denied'; }
+console.log(JSON.stringify(out));
+"""
+        let out = run_sandbox_script(script, 10_000_000_000)?
+        let parsed = std.json.Value.parse(out)?
+        assert field_u64(parsed, "sum") is .Some(2u64)
+        assert field_str(parsed, "fs") is .Some("denied")
+        assert field_str(parsed, "child") is .Some("denied")
+        let env = field_str(parsed, "env") ?? ""
+        assert env == "empty" || env == "none"
+    }
+}
+
+test "ejs solver is located relative to the executable and never cwd" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-ejs-test-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let ejs = "$root/blood/innertube/vendor/ejs"
+        std.sys.Fs.make_dir_all(ejs)?
+        std.sys.Fs.write("$ejs/yt.solver.lib.min.js", std.bytes.of_str("lib"))?
+        std.sys.Fs.write("$ejs/yt.solver.core.min.js", std.bytes.of_str("core"))?
+        let found = find_ejs_in("$root/blood/out", .None)
+        assert found is .Some(d) && d == ejs
+        assert find_ejs_in("$root/empty", .None) is .None
+        assert find_ejs_in("", .Some("innertube/vendor/ejs")) is .None
+        assert find_ejs_in("", .Some("$ejs/../ejs")) is .None
+        assert find_ejs_in("", .Some(ejs.clone())) is .Some(d) && d == ejs
+    }
+}
+
+test "caps absurd stream expiries and durations without trapping" {
+    provide { std.sys.Clock.Test } {
+        let raw = r#"{"streamingData":{"expiresInSeconds":"18446744073709551615"},"playerConfig":{"audioConfig":{"loudnessDb":4.5}}}"#
+        let response = std.json.Value.parse(raw)?
+        let before = current_secs()
+        let s = stream_from_response("https://x/stream", response, BROWSER_UA, DEFAULT_LIFETIME_SECS)
+        assert s.expires_at >= before
+        assert s.expires_at - before <= MAX_LIFETIME_SECS
+        assert s.gain_db == -4.5
+        assert parse_duration("999999999999999999999:00") is .None
+        assert parse_duration("1000000:00") is .None
+        assert parse_duration("999999999999999999999") is .None
+        assert parse_duration("10001:00:00") is .None
+        assert milliseconds(std.json.Value.parse("1e999") catch { std.json.Bad { .. } => std.json.Value.Null }) == 0u32
+    }
+}
+
+test "probes the last byte from clen and falls back to a fixed range" {
+    assert last_byte_range("https://r1.googlevideo.com/videoplayback?clen=4946180&mime=audio%2Fwebm") == "bytes=4946179-4946179"
+    assert last_byte_range("https://r1.googlevideo.com/videoplayback?mime=audio%2Fwebm") == PROBE_RANGE
+    assert last_byte_range("https://r1.googlevideo.com/videoplayback?clen=1") == PROBE_RANGE
+    assert last_byte_range("https://r1.googlevideo.com/videoplayback?clen=18446744073709551615") == "bytes=18446744073709551614-18446744073709551614"
+}
+
+test "validates player and video ids and rejects corrupted player_current" {
+    assert valid_player_id("e03ac44d")
+    assert !valid_player_id("e03ac44")
+    assert !valid_player_id("../../x")
+    assert valid_video_id("KzLlVKXKnyU")
+    assert valid_video_id("a_b-c")
+    assert !valid_video_id("")
+    assert !valid_video_id("bad&id")
+    assert !valid_video_id("a b")
+    assert !valid_video_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-player-current-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        let dir = "$root/ytm-blood"
+        std.sys.Fs.make_dir_all(dir)?
+        let path = "$dir/player_current"
+        std.sys.Fs.write(path, std.bytes.of_str("bad&id\n90\n"))?
+        assert fresh_player_current(100, PLAYER_CHECK_INTERVAL_SECS) is .None
+        std.sys.Fs.write(path, std.bytes.of_str("e03ac44d\n90\n"))?
+        assert fresh_player_current(100, PLAYER_CHECK_INTERVAL_SECS) is .Some("e03ac44d")
+        assert fresh_player_current(2000, PLAYER_CHECK_INTERVAL_SECS) is .None
+    }
+}
+
+test "prunes old players and stale temp scripts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = "/tmp/opencode/ytm-prune-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Fs.make_dir_all(dir)?
+        let ids = ["aaaaaaa1", "aaaaaaa2", "aaaaaaa3", "aaaaaaa4", "aaaaaaa5"]
+        for id in ids {
+            std.sys.Fs.write("$dir/$id.js", std.bytes.of_str("code"))?
+            std.sys.Fs.write("$dir/$id.sts", std.bytes.of_str("20802"))?
+        }
+        std.sys.Fs.write("$dir/solve.js", std.bytes.of_str("old"))?
+        std.sys.Fs.write("$dir/preprocess-1.js", std.bytes.of_str("old"))?
+        prune_players(dir, "")
+        let entries = std.sys.Fs.list(dir)?
+        let js = 0u64
+        let stale = false
+        for e in entries {
+            if e.name == "solve.js" || e.name.starts_with("preprocess-") { stale = true }
+            if e.name.ends_with(".js") { js += 1 }
+        }
+        assert !stale
+        assert js == KEEP_PLAYERS
+    }
+}
+
+test "private data dirs and files are owner only" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-private-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        let nested = "$root/a/b"
+        ensure_private_dir(nested)
+        let st = std.sys.Fs.stat(nested)?
+        assert st.mode & 0o777 == 0o700
+        let file = "$nested/visitor.json"
+        assert write_private_file(file, "x")
+        let fst = std.sys.Fs.stat(file)?
+        assert fst.mode & 0o777 == 0o600
+        assert visitor_path("web") != visitor_path("visionos")
+        set_visitor("web", VisitorState { visitor: "wv", range_ok: false, saved_at: 5 })
+        set_visitor("visionos", VisitorState { visitor: "vv", range_ok: false, saved_at: 6 })
+        assert get_visitor("web").visitor == "wv"
+        assert get_visitor("visionos").visitor == "vv"
+    }
+}
+
+test "yt-dlp arguments match Rust parity" {
+    let specs: Vec<str> = ["deno:/usr/bin/deno", "node:/usr/bin/node"]
+    let joined = std.text.join(ytdlp_args("vid1", .Some("/tmp/cookies.txt"), specs), "|")
+    assert joined == "--format|bestaudio|--get-url|--no-warnings|--no-playlist|--no-js-runtimes|--js-runtimes|deno:/usr/bin/deno|--js-runtimes|node:/usr/bin/node|--cookies|/tmp/cookies.txt|https://music.youtube.com/watch?v=vid1"
+    let none: Vec<str> = []
+    let plain = std.text.join(ytdlp_args("vid1", .None, none), "|")
+    assert plain == "--format|bestaudio|--get-url|--no-warnings|--no-playlist|https://music.youtube.com/watch?v=vid1"
+}
+
+test "signed-in responses surface set-cookie headers" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str("{}"),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let reply = request_full("browse", "{}", .Some(session))?
+        assert reply.set_cookies.len() == 1
+        assert reply.set_cookies[0] == "SID=new; Path=/; Domain=.youtube.com"
+        let anon = request_full("browse", "{}", .None)?
+        assert anon.set_cookies.len() == 0
+    }
+}
+
+test "ignores non-finite tracking lengths" {
+    let t = Tracking {
+        playback_url: "https://music.youtube.com/videostatsplayback?len=NaN",
+        watchtime_url: "https://music.youtube.com/videostatswatchtime?len=inf",
+    }
+    assert tracking_length(t) is .None
+    assert tracking_last_moment(t) == 0.5
+    let huge = Tracking {
+        playback_url: "https://music.youtube.com/videostatsplayback?len=1e999",
+        watchtime_url: "https://music.youtube.com/videostatswatchtime?len=1e999",
+    }
+    assert tracking_length(huge) is .None
+}
+
+test "validate probes the last byte with identity encoding" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 206u16,
+        body: std.bytes.of_str(""),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let stream = ytm.model.Stream {
+            url: "https://r1.googlevideo.com/videoplayback?clen=4946180&mime=audio%2Fwebm",
+            user_agent: .None,
+        }
+        assert validate(stream)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].headers.get("range") is .Some("bytes=4946179-4946179")
+        assert sent[0].headers.get("accept-encoding") is .Some("identity")
+        assert sent[0].headers.get("user-agent") is .Some(ua) && ua == BROWSER_UA
+    }
+}
+
+test "streaming logged_in matches auth fixture parser" {
+    let yes = r#"{"responseContext":{"visitorData":"FAKE","serviceTrackingParams":[{"service":"CSI","params":[{"key":"c","value":"WEB_REMIX"}]},{"service":"GFEEDBACK","params":[{"key":"browse_id","value":"FEmusic_home"},{"key":"logged_in","value":"1"}]}]},"contents":{}}"#
+    assert sp_logged_in(yes) is .Some(true)
+    assert ytm.auth.logged_in(yes) is .Some(true)
+    let no = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    assert sp_logged_in(no) is .Some(false)
+    assert ytm.auth.logged_in(no) is .Some(false)
+    assert sp_logged_in(r#"{"responseContext":{}}"#) is .None
+    assert sp_logged_in("not json") is .None
+}
+
+test "account menu probes logged_in read-only" {
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("secret"), auth_user: .Some("0") }
+        assert account_menu(session) is .Some(false)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].method == http.Method.Post
+        assert sent[0].url == "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false"
+        assert sent[0].headers.get("cookie") is .Some("SID=fake")
+        let auth = sent[0].headers.get("authorization") ?? ""
+        assert auth.starts_with("SAPISIDHASH ")
+        match sent[0].body {
+            http.ClientBody.Json { data } => assert data.contains("context"),
+            _ => assert false,
+        }
+    }
+}
+
+test "account menu reports logged in" {
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"1"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") }
+        assert account_menu(session) is .Some(true)
+    }
+}
+
+test "signed-in meta exposes cookies and logged_in" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let (shelves, meta) = home_signed_in_meta(session)?
+        assert shelves.len() == 0
+        assert meta.set_cookies.len() == 1
+        assert meta.set_cookies[0] == "SID=new; Path=/; Domain=.youtube.com"
+        assert meta.logged_in is .Some(false)
+        let (shelves2, cookies) = home_signed_in_cookies(session)?
+        assert shelves2.len() == 0
+        assert cookies.len() == 1
+    }
+}
+
+test "search meta absorbs both request cookies" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let (results, meta) = search_signed_in_meta(session, "daft punk")?
+        assert results.songs.len() == 0
+        assert meta.set_cookies.len() == 2
+        assert meta.logged_in is .Some(false)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+    }
+}
+
+test "without a known account a read goes out unnamed, like rustypipe, and a change stays home" {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, "{}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Live } {
+        let session = ytm.auth.Session { cookie_header: "SID=1", sapisid: .Some("s") }
+        let _ = request("browse", "{}", .Some(session.clone()))?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1u64 && sent[0].headers.get("x-goog-authuser") is .None
+        assert sent[0].headers.get("cookie") is .Some("SID=1") && sent[0].headers.get("authorization") is .Some(_)
+        for endpoint in ["like/like", "playlist/create", "browse/edit_playlist", "subscription/subscribe", "feedback"] {
+            let refused = try { let _ = request(endpoint, "{}", .Some(session.clone()))?; false } catch { Error.Action { .. } => true, _ => false }
+            assert refused
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}

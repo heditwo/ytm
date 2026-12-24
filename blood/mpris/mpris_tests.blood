@@ -1,0 +1,1095 @@
+namespace ytm.mpris
+
+priv struct TestBus {
+    address: str
+    pid: u64
+}
+
+priv struct CallResult {
+    ok: bool
+    status: str
+    stdout: str
+    stderr: str
+}
+
+priv fn start_test_bus() -> Option<TestBus> needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-daemon")
+    std.sys.arg(mut cmd, "--session")
+    std.sys.arg(mut cmd, "--fork")
+    std.sys.arg(mut cmd, "--print-address=1")
+    std.sys.arg(mut cmd, "--print-pid=1")
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 { return .None }
+    let pid = std.num.parse_u64(lines[1].trim()) ?? 0
+    if pid == 0 { return .None }
+    .Some(TestBus { address: lines[0].clone(), pid })
+}
+
+priv fn stop_test_bus(bus: TestBus) needs { std.sys.Process, std.sys.Clock } {
+    if bus.pid > 0 {
+        kill_quiet(bus.pid)
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn kill_quiet(pid: u64) needs { std.sys.Process } {
+    let _ = try {
+        std.sys.Process.kill(pid, 15)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+priv fn test_dir(name: str) -> str needs { std.sys.Process } {
+    "/tmp/opencode/mpris-${std.sys.Process.pid()}-$name"
+}
+
+priv fn make_test_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn cleanup_dir(dir: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("rm")
+    std.sys.arg(mut cmd, "-rf")
+    std.sys.arg(mut cmd, dir)
+    let _ = try {
+        let _out = std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn drain_commands(mut cmds: Vec<Command>) needs { MediaControls } {
+    loop {
+        let c = MediaControls.poll()
+        if c is .Some(cmd) {
+            cmds.push(cmd)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn drive_busctl(
+    dir: str,
+    address: str,
+    args: [str],
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let rc = "$dir/rc"
+    let out = "$dir/out"
+    let err = "$dir/err"
+    let line = "rm -f $rc $rc.tmp; (busctl --address=$address"
+    for a in args {
+        line.push(" ")
+        line.push(a)
+    }
+    line.push(" >$out 2>$err; printf '%d' \"$?\" > $rc.tmp; mv -f $rc.tmp $rc) </dev/null >/dev/null 2>&1 &")
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    let launched = try {
+        std.sys.Process.run_status(sh)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !launched {
+        return CallResult { ok: false, status: "-1", stdout: "", stderr: "spawn failed" }
+    }
+    loop (i: u64 = 0) {
+        if i >= 5000 { break }
+        drain_commands(mut cmds)
+        if std.sys.Fs.exists(rc) ?? false { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+        continue(i + 1)
+    }
+    drain_commands(mut cmds)
+    let status = std.sys.Fs.read_text(rc) ?? "missing"
+    let stdout = std.sys.Fs.read_text(out) ?? ""
+    let stderr = std.sys.Fs.read_text(err) ?? ""
+    CallResult { ok: status == "0", status, stdout, stderr }
+}
+
+priv fn json_data_u64(s: str) -> u64 {
+    let at = s.find("\"data\":") catch { NotFound { .. } => return 0 }
+    let i = at + 7
+    let value: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if b < 48 || b > 57 { break }
+        value = value * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    value
+}
+
+test "art urls normalize to https or file URIs" {
+    assert normalize_art_url("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj") == "https://lh3.googleusercontent.com/abc=w512-h512-l90-rj"
+    assert normalize_art_url("https://example.com/cover.jpg") == "https://example.com/cover.jpg"
+    assert normalize_art_url("/home/u/.cache/art a#1.png") == "file:///home/u/.cache/art%20a%231.png"
+    assert normalize_art_url("file:///already/file.png") == "file:///already/file.png"
+    assert normalize_art_url("") == ""
+}
+
+test "loop status maps to MPRIS strings" {
+    assert LoopStatus.None.as_str() == "None"
+    assert LoopStatus.Playlist.as_str() == "Playlist"
+    assert LoopStatus.Track.as_str() == "Track"
+    assert LoopStatus.from_str("Playlist") == .Some(LoopStatus.Playlist)
+    assert LoopStatus.from_str("Bogus").is_none()
+}
+
+priv fn get_prop(
+    dir: str,
+    address: str,
+    iface: str,
+    prop: str,
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    drive_busctl(dir, address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", iface.clone(), prop.clone()], mut cmds)
+}
+
+priv fn set_prop(
+    dir: str,
+    address: str,
+    iface: str,
+    prop: str,
+    sig: str,
+    value: str,
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    drive_busctl(dir, address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set", "ssv", iface.clone(), prop.clone(), sig.clone(), "--", value.clone()], mut cmds)
+}
+
+priv struct Monitor {
+    pid: u64
+    out: str
+}
+
+priv fn start_monitor(dir: str, address: str) -> Monitor needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let out = "$dir/mon.out"
+    let errf = "$dir/mon.err"
+    let pidf = "$dir/mon.pid"
+    let line = "stdbuf -oL dbus-monitor --address ${address} >$out 2>$errf & echo $! > $pidf"
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    let _ = try {
+        let _o = std.sys.Process.run_status(sh)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Clock.sleep(std.time.millis(120))
+    let pid = std.num.parse_u64((std.sys.Fs.read_text(pidf) ?? "0").trim()) ?? 0
+    Monitor { pid, out }
+}
+
+priv fn monitor_text(m: Monitor) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(m.out) ?? ""
+}
+
+priv fn stop_monitor(m: Monitor) needs { std.sys.Process, std.sys.Clock } {
+    if m.pid > 0 { kill_quiet(m.pid) }
+    std.sys.Clock.sleep(std.time.millis(40))
+}
+
+priv fn count_occurrences(s: str, needle: str) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        if at > s.len() { break }
+        let found = s.find_from(needle, at) catch { NotFound { .. } => break }
+        count += 1
+        at = found + needle.len()
+    }
+    count
+}
+
+priv fn seeked_values(s: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let at: u64 = 0
+    loop {
+        if at > s.len() { break }
+        let m = s.find_from("member=Seeked", at) catch { NotFound { .. } => break }
+        let ipos = s.find_from("int64 ", m + 13) catch { NotFound { .. } => break }
+        let start = ipos + 6
+        let i = start
+        if i < s.len() && s.byte(i) == 45u8 { i += 1 }
+        loop {
+            if i >= s.len() { break }
+            let b = s.byte(i)
+            if b < 48u8 || b > 57u8 { break }
+            i += 1
+        }
+        let v = std.num.parse_i64(s[start..i]) ?? -1
+        out.push(v)
+        at = m + 13
+    }
+    out
+}
+
+priv fn start_bus_at(address: str) -> Option<TestBus> needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-daemon")
+    std.sys.arg(mut cmd, "--session")
+    std.sys.arg(mut cmd, "--fork")
+    std.sys.arg(mut cmd, "--address=$address")
+    std.sys.arg(mut cmd, "--print-address=1")
+    std.sys.arg(mut cmd, "--print-pid=1")
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 { return .None }
+    let pid = std.num.parse_u64(lines[1].trim()) ?? 0
+    if pid == 0 { return .None }
+    .Some(TestBus { address: address.clone(), pid })
+}
+
+priv fn json_data_number(s: str) -> f64 {
+    let at = s.find("\"data\":") catch { NotFound { .. } => return -1.0 }
+    let i = at + 7
+    let start = i
+    loop {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 101u8 || b == 69u8 || b == 43u8 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i <= start { return -1.0 }
+    std.num.parse_f64(s[start..i]) ?? -1.0
+}
+
+fn sample_track() -> ytm.model.Track {
+    ytm.model.Track {
+        id: "dQw4w9WgXcQ",
+        title: "Harder, Better, Faster, Stronger",
+        artists: "Daft Punk, Romanthony",
+        album: .Some("Discovery"),
+        duration: .Some(224),
+        cover: .Some("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"),
+    }
+}
+
+test "private bus exposes properties, metadata and live position" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("props")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let fd = MediaControls.fd()
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 12.5)
+            let identity = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"], mut cmds)
+            let entry = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "DesktopEntry"], mut cmds)
+            let can_quit = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanQuit"], mut cmds)
+            let schemes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedUriSchemes"], mut cmds)
+            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
+            let status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
+            let pos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            std.sys.Clock.sleep(std.time.millis(60))
+            let pos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let can_control = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanControl"], mut cmds)
+            let can_raise = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanRaise"], mut cmds)
+            let mimes = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "SupportedMimeTypes"], mut cmds)
+            let rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Rate"], mut cmds)
+            let min_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MinimumRate"], mut cmds)
+            let max_rate = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "MaximumRate"], mut cmds)
+            let shuffle = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Shuffle"], mut cmds)
+            let loop_status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "LoopStatus"], mut cmds)
+            let volume = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Volume"], mut cmds)
+            let can_next = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoNext"], mut cmds)
+            let can_prev = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanGoPrevious"], mut cmds)
+            let can_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanSeek"], mut cmds)
+            MediaControls.set_playback(false, 20.0)
+            let paused = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
+            let ppos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            std.sys.Clock.sleep(std.time.millis(40))
+            let ppos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            MediaControls.close()
+            let fd_closed = MediaControls.fd()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert fd >= 0
+            assert fd_closed == -1
+            assert identity.ok && identity.stdout.contains("YouTube Music")
+            assert entry.ok && entry.stdout.contains("io.github.heditwo.ytm")
+            assert can_quit.ok && can_quit.stdout.contains("true")
+            assert schemes.ok && schemes.stdout.contains("https") && schemes.stdout.contains("http")
+            assert can_raise.ok && can_raise.stdout.contains("true")
+            assert mimes.ok && mimes.stdout.contains("\"data\":[]")
+            assert rate.ok && rate.stdout.contains("\"data\":1")
+            assert min_rate.ok && min_rate.stdout.contains("\"data\":1")
+            assert max_rate.ok && max_rate.stdout.contains("\"data\":1")
+            assert shuffle.ok && shuffle.stdout.contains("\"data\":false")
+            assert loop_status.ok && loop_status.stdout.contains("None")
+            assert volume.ok && volume.stdout.contains("\"data\":1")
+            assert can_next.ok && can_next.stdout.contains("\"data\":true")
+            assert can_prev.ok && can_prev.stdout.contains("\"data\":true")
+            assert can_seek.ok && can_seek.stdout.contains("\"data\":true")
+            assert status.ok && status.stdout.contains("\"Playing\"")
+            assert can_control.ok && can_control.stdout.contains("true")
+            assert meta.ok && meta.stdout.contains("/io/github/heditwo/ytm/track/tdQw4w9WgXcQ")
+            assert meta.stdout.contains("mpris:length") && meta.stdout.contains("224000000")
+            assert meta.stdout.contains("mpris:artUrl") && meta.stdout.contains("googleusercontent.com/abc=w512-h512-l90-rj")
+            assert meta.stdout.contains("xesam:url") && meta.stdout.contains("music.youtube.com/watch?v=dQw4w9WgXcQ")
+            assert meta.stdout.contains("xesam:title") && meta.stdout.contains("Harder, Better, Faster, Stronger")
+            assert meta.stdout.contains("xesam:artist") && meta.stdout.contains("\"Daft Punk\",\"Romanthony\"")
+            assert meta.stdout.contains("xesam:album") && meta.stdout.contains("Discovery")
+            let p1 = json_data_u64(pos1.stdout)
+            let p2 = json_data_u64(pos2.stdout)
+            assert pos1.ok && p1 >= 12500000 && p1 < 13000000
+            assert pos2.ok && p2 > p1
+            assert paused.ok && paused.stdout.contains("\"Paused\"")
+            let pp1 = json_data_u64(ppos1.stdout)
+            let pp2 = json_data_u64(ppos2.stdout)
+            assert pp1 == 20000000 && pp2 == 20000000
+            assert cmds.len() == 0
+        }
+    }
+}
+
+test "player methods queue commands and seek updates position" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("commands")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let track = ytm.model.Track {
+                id: "abc-def_ghi",
+                title: "Encoded",
+                artists: "Solo",
+                album: .None,
+                duration: .Some(60),
+                cover: .None,
+            }
+            MediaControls.set_metadata(track)
+            MediaControls.set_playback(true, 10.0)
+            let cmds: Vec<Command> = []
+            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seek", "x", "2500000"], mut cmds)
+            let pos_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition", "ox", "/io/github/heditwo/ytm/track/tabc_2ddef_5fghi", "5000000"], mut cmds)
+            let pos_set = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
+            let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
+            let play = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Play"], mut cmds)
+            let pause = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause"], mut cmds)
+            let toggle = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"], mut cmds)
+            let stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Stop"], mut cmds)
+            let next = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Next"], mut cmds)
+            let prev = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Previous"], mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert seek.ok && pos_seek.ok && setpos.ok && pos_set.ok
+            assert play.ok && pause.ok && toggle.ok && stop.ok && next.ok && prev.ok
+            assert meta.ok && meta.stdout.contains("/io/github/heditwo/ytm/track/tabc_2ddef_5fghi")
+            let after_seek = json_data_u64(pos_seek.stdout)
+            assert after_seek >= 12500000 && after_seek < 13000000
+            let after_set = json_data_u64(pos_set.stdout)
+            assert after_set >= 5000000 && after_set < 5500000
+            assert cmds.len() == 8
+            assert cmds[0] == Command.Seek { offset_us: 2500000 }
+            assert cmds[1] == Command.SetPosition { us: 5000000 }
+            assert cmds[2] == Command.Play
+            assert cmds[3] == Command.Pause
+            assert cmds[4] == Command.Toggle
+            assert cmds[5] == Command.Stop
+            assert cmds[6] == Command.Next
+            assert cmds[7] == Command.Previous
+            assert idle.is_none()
+        }
+    }
+}
+
+test "fake layer is a no-op" {
+    provide { MediaControls.Fake } {
+        assert MediaControls.open(.None)
+        MediaControls.set_metadata(sample_track())
+        MediaControls.clear_metadata()
+        MediaControls.set_metadata_with_art(sample_track(), .Some("/tmp/x.png"))
+        MediaControls.set_playback(true, 1.0)
+        MediaControls.set_stopped()
+        MediaControls.set_volume(0.5)
+        MediaControls.set_shuffle(true)
+        MediaControls.set_loop_status(LoopStatus.Playlist)
+        MediaControls.set_queue_state(false, false)
+        assert MediaControls.poll().is_none()
+        assert MediaControls.fd() == -1
+        assert !MediaControls.is_connected()
+        assert MediaControls.reconnects() == 0
+        MediaControls.close()
+    }
+}
+
+test "metadata and playback updates emit PropertiesChanged" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("signals")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let sigout = "$dir/sig.out"
+            let sigerr = "$dir/sig.err"
+            let pidf = "$dir/monitor.pid"
+            let line = "stdbuf -oL dbus-monitor --address ${bus.address} >$sigout 2>$sigerr & echo $! > $pidf"
+            let sh = std.sys.command("sh")
+            std.sys.arg(mut sh, "-c")
+            std.sys.arg(mut sh, line)
+            let _ = try {
+                let _o = std.sys.Process.run_status(sh)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            std.sys.Clock.sleep(std.time.millis(120))
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 0.0)
+            std.sys.Clock.sleep(std.time.millis(80))
+            let pid_text = std.sys.Fs.read_text(pidf) ?? "0"
+            let monitor_pid = std.num.parse_u64(pid_text.trim()) ?? 0
+            if monitor_pid > 0 {
+                kill_quiet(monitor_pid)
+            }
+            std.sys.Clock.sleep(std.time.millis(40))
+            let signals = std.sys.Fs.read_text(sigout) ?? ""
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert signals.contains("member=PropertiesChanged")
+            assert signals.contains("org.mpris.MediaPlayer2.Player")
+            assert signals.contains("Metadata")
+            assert signals.contains("PlaybackStatus")
+            assert signals.contains("xesam:title")
+        }
+    }
+}
+
+test "volume shuffle and loop properties set commands" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("setters")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(false, 10.0)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let set_vol = set_prop(dir, bus.address, player, "Volume", "d", "0.35", mut cmds)
+            let vol = get_prop(dir, bus.address, player, "Volume", mut cmds)
+            let clamp_hi = set_prop(dir, bus.address, player, "Volume", "d", "2.5", mut cmds)
+            let vol_hi = get_prop(dir, bus.address, player, "Volume", mut cmds)
+            let clamp_lo = set_prop(dir, bus.address, player, "Volume", "d", "-0.5", mut cmds)
+            let vol_lo = get_prop(dir, bus.address, player, "Volume", mut cmds)
+            let bad_vol = set_prop(dir, bus.address, player, "Volume", "s", "loud", mut cmds)
+            let set_sh = set_prop(dir, bus.address, player, "Shuffle", "b", "true", mut cmds)
+            let sh = get_prop(dir, bus.address, player, "Shuffle", mut cmds)
+            let set_loop = set_prop(dir, bus.address, player, "LoopStatus", "s", "Playlist", mut cmds)
+            let loop_prop = get_prop(dir, bus.address, player, "LoopStatus", mut cmds)
+            let bad_loop = set_prop(dir, bus.address, player, "LoopStatus", "s", "Bogus", mut cmds)
+            let ro = set_prop(dir, bus.address, player, "PlaybackStatus", "s", "Playing", mut cmds)
+            let unknown = set_prop(dir, bus.address, player, "Bogus", "s", "x", mut cmds)
+            MediaControls.set_volume(0.5)
+            let app_vol = get_prop(dir, bus.address, player, "Volume", mut cmds)
+            MediaControls.set_shuffle(false)
+            let app_sh = get_prop(dir, bus.address, player, "Shuffle", mut cmds)
+            MediaControls.set_loop_status(.Track)
+            let app_loop = get_prop(dir, bus.address, player, "LoopStatus", mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            let v_vol = json_data_number(vol.stdout)
+            let v_hi = json_data_number(vol_hi.stdout)
+            let v_lo = json_data_number(vol_lo.stdout)
+            let v_app = json_data_number(app_vol.stdout)
+            assert set_vol.ok && vol.ok && v_vol > 0.34 && v_vol < 0.36
+            assert clamp_hi.ok && vol_hi.ok && v_hi > 0.99 && v_hi <= 1.0
+            assert clamp_lo.ok && vol_lo.ok && v_lo >= 0.0 && v_lo < 0.01
+            assert !bad_vol.ok
+            assert set_sh.ok && sh.ok && sh.stdout.contains("\"data\":true")
+            assert set_loop.ok && loop_prop.ok && loop_prop.stdout.contains("Playlist")
+            assert !bad_loop.ok && !ro.ok && !unknown.ok
+            assert app_vol.ok && v_app > 0.49 && v_app < 0.51
+            assert app_sh.ok && app_sh.stdout.contains("\"data\":false")
+            assert app_loop.ok && app_loop.stdout.contains("Track")
+            assert idle.is_none()
+            assert cmds.len() == 5
+            match cmds[0] {
+                .SetVolume { volume } => assert volume > 0.34 && volume < 0.36
+                _ => assert false
+            }
+            match cmds[1] {
+                .SetVolume { volume } => assert volume == 1.0
+                _ => assert false
+            }
+            match cmds[2] {
+                .SetVolume { volume } => assert volume == 0.0
+                _ => assert false
+            }
+            assert cmds[3] == Command.SetShuffle { on: true }
+            assert cmds[4] == Command.SetLoopStatus { status: LoopStatus.Playlist }
+        }
+    }
+}
+
+test "queue state drives can go properties and duration drives can seek" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("queue")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            let seek0 = get_prop(dir, bus.address, player, "CanSeek", mut cmds)
+            let next0 = get_prop(dir, bus.address, player, "CanGoNext", mut cmds)
+            let prev0 = get_prop(dir, bus.address, player, "CanGoPrevious", mut cmds)
+            let no_dur = ytm.model.Track {
+                id: "n1",
+                title: "No duration",
+                artists: "A",
+                album: .None,
+                duration: .None,
+                cover: .None,
+            }
+            MediaControls.set_metadata(no_dur)
+            let seek1 = get_prop(dir, bus.address, player, "CanSeek", mut cmds)
+            let with_dur = ytm.model.Track {
+                id: "d1",
+                title: "With duration",
+                artists: "A",
+                album: .None,
+                duration: .Some(180),
+                cover: .None,
+            }
+            MediaControls.set_metadata(with_dur)
+            let seek2 = get_prop(dir, bus.address, player, "CanSeek", mut cmds)
+            MediaControls.set_queue_state(false, false)
+            let next1 = get_prop(dir, bus.address, player, "CanGoNext", mut cmds)
+            let prev1 = get_prop(dir, bus.address, player, "CanGoPrevious", mut cmds)
+            MediaControls.set_queue_state(true, false)
+            let next2 = get_prop(dir, bus.address, player, "CanGoNext", mut cmds)
+            let prev2 = get_prop(dir, bus.address, player, "CanGoPrevious", mut cmds)
+            MediaControls.set_queue_state(false, true)
+            let next3 = get_prop(dir, bus.address, player, "CanGoNext", mut cmds)
+            let prev3 = get_prop(dir, bus.address, player, "CanGoPrevious", mut cmds)
+            let meta = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert seek0.ok && seek0.stdout.contains("\"data\":false")
+            assert next0.ok && next0.stdout.contains("\"data\":true")
+            assert prev0.ok && prev0.stdout.contains("\"data\":true")
+            assert seek1.ok && seek1.stdout.contains("\"data\":false")
+            assert seek2.ok && seek2.stdout.contains("\"data\":true")
+            assert next1.ok && next1.stdout.contains("\"data\":false") && prev1.ok && prev1.stdout.contains("\"data\":false")
+            assert next2.ok && next2.stdout.contains("\"data\":true") && prev2.ok && prev2.stdout.contains("\"data\":false")
+            assert next3.ok && next3.stdout.contains("\"data\":false") && prev3.ok && prev3.stdout.contains("\"data\":true")
+            assert meta.ok && meta.stdout.contains("mpris:length") && meta.stdout.contains("180000000")
+            assert idle.is_none() && cmds.len() == 0
+        }
+    }
+}
+
+test "metadata art url supports local cached path and https" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("art")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            let local_track = ytm.model.Track {
+                id: "loc1",
+                title: "Local art",
+                artists: "A, B",
+                album: .None,
+                duration: .None,
+                cover: .Some("/home/u/.cache/ytm-blood/art/ab cd#1.jpg"),
+            }
+            MediaControls.set_metadata(local_track)
+            let meta = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let over = ytm.model.Track {
+                id: "ovr",
+                title: "Override",
+                artists: "",
+                album: .Some(""),
+                duration: .Some(90),
+                cover: .Some("https://lh3.googleusercontent.com/x=w60-h60-l90-rj"),
+            }
+            MediaControls.set_metadata_with_art(over, .Some("/tmp/cover.png"))
+            let meta2 = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            MediaControls.set_metadata_with_art(over, .None)
+            let meta3 = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let empty = ytm.model.Track {
+                id: "",
+                title: "",
+                artists: "",
+                album: .None,
+                duration: .None,
+                cover: .None,
+            }
+            MediaControls.set_metadata(empty)
+            let meta4 = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert meta.ok && meta.stdout.contains("file:///home/u/.cache/ytm-blood/art/ab%20cd%231.jpg")
+            assert !meta.stdout.contains("mpris:length") && !meta.stdout.contains("xesam:album")
+            assert meta.stdout.contains("xesam:url") && meta.stdout.contains("music.youtube.com/watch?v=loc1")
+            assert meta2.ok && meta2.stdout.contains("file:///tmp/cover.png")
+            assert meta2.stdout.contains("mpris:length") && meta2.stdout.contains("90000000")
+            assert meta2.stdout.contains("xesam:artist") && meta2.stdout.contains("\"data\":[]")
+            assert !meta2.stdout.contains("xesam:album")
+            assert meta3.ok && meta3.stdout.contains("googleusercontent.com/x=w512-h512-l90-rj")
+            assert meta4.ok && meta4.stdout.contains("/org/mpris/MediaPlayer2/TrackList/NoTrack\"")
+            assert !meta4.stdout.contains("xesam:url") && !meta4.stdout.contains("mpris:artUrl")
+            assert !meta4.stdout.contains("xesam:title") && !meta4.stdout.contains("xesam:artist")
+            assert idle.is_none() && cmds.len() == 0
+        }
+    }
+}
+
+test "root raise quit and open uri queue commands" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("root")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            let raise = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise"], mut cmds)
+            let quit = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit"], mut cmds)
+            let open_ok = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM"], mut cmds)
+            let open_bad = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://example.com/watch?v=abc"], mut cmds)
+            let open_pl = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "https://music.youtube.com/playlist?list=abc"], mut cmds)
+            let open_junk = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri", "s", "not-a-uri"], mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert raise.ok && quit.ok && open_ok.ok && open_bad.ok && open_pl.ok && open_junk.ok
+            assert idle.is_none()
+            assert cmds.len() == 3
+            assert cmds[0] == Command.Raise
+            assert cmds[1] == Command.Quit
+            match cmds[2] {
+                .OpenTrack { id } => assert id == "dQw4w9WgXcQ"
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "close releases the bus name" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("name")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            let before = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            assert MediaControls.is_connected()
+            MediaControls.close()
+            assert !MediaControls.is_connected()
+            let fd_closed = MediaControls.fd()
+            let after = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            let reopened = MediaControls.open(.Some(bus.address.clone()))
+            let again = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm_blood"], mut cmds)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert before.ok && before.stdout.contains("true")
+            assert fd_closed == -1
+            assert after.ok && after.stdout.contains("false")
+            assert reopened
+            assert again.ok && again.stdout.contains("true")
+        }
+    }
+}
+
+test "seek and set position emit Seeked and queue commands" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("seeked")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 10.0)
+            let mon = start_monitor(dir, bus.address)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "2500000"], mut cmds)
+            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "5000000"], mut cmds)
+            let setpos_wrong = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/twrong", "9000000"], mut cmds)
+            let seek_zero = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "0"], mut cmds)
+            let seek_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-99999999"], mut cmds)
+            let setpos_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "--", "-1"], mut cmds)
+            MediaControls.set_stopped()
+            let stopped = get_prop(dir, bus.address, player, "PlaybackStatus", mut cmds)
+            let after_stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player, "Seek", "x", "1000000"], mut cmds)
+            std.sys.Clock.sleep(std.time.millis(80))
+            stop_monitor(mon)
+            let signals = monitor_text(mon)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert seek.ok && setpos.ok && setpos_wrong.ok && seek_zero.ok && seek_neg.ok && setpos_neg.ok && after_stop.ok
+            assert stopped.ok && stopped.stdout.contains("Stopped")
+            assert cmds.len() == 3
+            assert cmds[0] == Command.Seek { offset_us: 2500000 }
+            assert cmds[1] == Command.SetPosition { us: 5000000 }
+            assert cmds[2] == Command.Seek { offset_us: -99999999 }
+            assert count_occurrences(signals, "member=Seeked") >= 3
+            let seeks = seeked_values(signals)
+            assert seeks.len() == 3
+            assert seeks[0] >= 12500000 && seeks[0] < 13000000
+            assert seeks[1] == 5000000
+            assert seeks[2] == 0
+        }
+    }
+}
+
+test "updates batch signals and playing ticks stay quiet" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("batch")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let mon = start_monitor(dir, bus.address)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            std.sys.Clock.sleep(std.time.millis(50))
+            let s1 = monitor_text(mon)
+            assert count_occurrences(s1, "member=PropertiesChanged") == 1
+            assert s1.contains("Metadata") && s1.contains("CanSeek")
+            MediaControls.set_playback(true, 0.0)
+            std.sys.Clock.sleep(std.time.millis(50))
+            let s2 = monitor_text(mon)
+            assert count_occurrences(s2, "member=PropertiesChanged") == 2
+            let start = std.sys.Clock.now()
+            loop (i: u64 = 0) {
+                if i >= 30 { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+                let elapsed = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
+                MediaControls.set_playback(true, elapsed)
+                continue(i + 1)
+            }
+            let pos = get_prop(dir, bus.address, player, "Position", mut cmds)
+            std.sys.Clock.sleep(std.time.millis(50))
+            let s3 = monitor_text(mon)
+            assert count_occurrences(s3, "member=PropertiesChanged") == 2
+            assert count_occurrences(s3, "member=Seeked") == 0
+            assert json_data_u64(pos.stdout) > 150000
+            MediaControls.set_playback(false, 0.5)
+            std.sys.Clock.sleep(std.time.millis(40))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 3
+            MediaControls.set_volume(0.4)
+            std.sys.Clock.sleep(std.time.millis(40))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 4
+            MediaControls.set_volume(0.4)
+            std.sys.Clock.sleep(std.time.millis(30))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 4
+            MediaControls.set_shuffle(true)
+            std.sys.Clock.sleep(std.time.millis(40))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 5
+            MediaControls.set_shuffle(true)
+            std.sys.Clock.sleep(std.time.millis(30))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 5
+            MediaControls.set_loop_status(.Playlist)
+            std.sys.Clock.sleep(std.time.millis(40))
+            let s6 = monitor_text(mon)
+            assert count_occurrences(s6, "member=PropertiesChanged") == 6
+            assert s6.contains("LoopStatus")
+            MediaControls.set_loop_status(.Playlist)
+            std.sys.Clock.sleep(std.time.millis(30))
+            MediaControls.set_queue_state(false, false)
+            std.sys.Clock.sleep(std.time.millis(40))
+            let s7 = monitor_text(mon)
+            assert count_occurrences(s7, "member=PropertiesChanged") == 7
+            assert s7.contains("CanGoNext") && s7.contains("CanGoPrevious")
+            MediaControls.set_queue_state(false, false)
+            std.sys.Clock.sleep(std.time.millis(30))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 7
+            MediaControls.set_metadata(sample_track())
+            std.sys.Clock.sleep(std.time.millis(30))
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 7
+            let setv = set_prop(dir, bus.address, player, "Volume", "d", "0.65", mut cmds)
+            std.sys.Clock.sleep(std.time.millis(50))
+            assert setv.ok
+            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 8
+            let idle = MediaControls.poll()
+            stop_monitor(mon)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert idle.is_none()
+            assert cmds.len() == 1
+            match cmds[0] {
+                .SetVolume { volume } => assert volume > 0.64 && volume < 0.66
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "reconnects after the bus restarts and restores state" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("reconnect")
+            make_test_dir(dir)
+            let addr = "unix:path=$dir/bus.sock"
+            let bus1 = start_bus_at(addr) ?? TestBus { address: addr.clone(), pid: 0 }
+            let opened = MediaControls.open(.Some(addr.clone()))
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 5.0)
+            MediaControls.set_volume(0.42)
+            MediaControls.set_shuffle(true)
+            MediaControls.set_loop_status(.Track)
+            MediaControls.set_queue_state(false, true)
+            let connected_before = MediaControls.is_connected()
+            kill_quiet(bus1.pid)
+            std.sys.Clock.sleep(std.time.millis(40))
+            let disconnected = false
+            loop (i: u64 = 0) {
+                if i >= 60 { break }
+                drain_commands(mut cmds)
+                if !MediaControls.is_connected() {
+                    disconnected = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue(i + 1)
+            }
+            let bus2 = start_bus_at(addr) ?? TestBus { address: addr.clone(), pid: 0 }
+            let back = false
+            loop (i: u64 = 0) {
+                if i >= 200 { break }
+                drain_commands(mut cmds)
+                if MediaControls.is_connected() {
+                    back = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue(i + 1)
+            }
+            let fd_after = MediaControls.fd()
+            let count_after = MediaControls.reconnects()
+            let vol = get_prop(dir, addr, player, "Volume", mut cmds)
+            let sh = get_prop(dir, addr, player, "Shuffle", mut cmds)
+            let loop_prop = get_prop(dir, addr, player, "LoopStatus", mut cmds)
+            let status = get_prop(dir, addr, player, "PlaybackStatus", mut cmds)
+            let next = get_prop(dir, addr, player, "CanGoNext", mut cmds)
+            let prev = get_prop(dir, addr, player, "CanGoPrevious", mut cmds)
+            let meta = get_prop(dir, addr, player, "Metadata", mut cmds)
+            let pp = drive_busctl(dir, addr, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player, "PlayPause"], mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus2)
+            cleanup_dir(dir)
+
+            assert opened
+            assert connected_before
+            assert disconnected
+            assert back
+            assert fd_after >= 0
+            assert count_after >= 1
+            let v_rec = json_data_number(vol.stdout)
+            assert vol.ok && v_rec > 0.41 && v_rec < 0.43
+            assert sh.ok && sh.stdout.contains("\"data\":true")
+            assert loop_prop.ok && loop_prop.stdout.contains("Track")
+            assert status.ok && status.stdout.contains("Playing")
+            assert next.ok && next.stdout.contains("\"data\":false")
+            assert prev.ok && prev.stdout.contains("\"data\":true")
+            assert meta.ok && meta.stdout.contains("Harder, Better, Faster, Stronger")
+            assert pp.ok && idle.is_none()
+            assert cmds.len() == 1
+            assert cmds[0] == Command.Toggle
+        }
+    }
+}
+
+test "clear metadata restores NoTrack and NUL strings do not truncate" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("clear")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 5.0)
+            let before = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            MediaControls.clear_metadata()
+            MediaControls.set_stopped()
+            let after = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let can_seek = get_prop(dir, bus.address, player, "CanSeek", mut cmds)
+            let pos = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let title = ""
+            std.text.push_byte(mut title, 65u8)
+            std.text.push_byte(mut title, 0u8)
+            std.text.push_byte(mut title, 66u8)
+            let album = ""
+            std.text.push_byte(mut album, 67u8)
+            std.text.push_byte(mut album, 0u8)
+            std.text.push_byte(mut album, 68u8)
+            let nul_track = ytm.model.Track {
+                id: "nul",
+                title: title,
+                artists: "A",
+                album: .Some(album),
+                duration: .Some(10),
+                cover: .None,
+            }
+            MediaControls.set_metadata(nul_track)
+            let meta = get_prop(dir, bus.address, player, "Metadata", mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert before.ok && before.stdout.contains("tdQw4w9WgXcQ")
+            assert after.ok
+            assert after.stdout.contains("/org/mpris/MediaPlayer2/TrackList/NoTrack\"")
+            assert !after.stdout.contains("mpris:length") && !after.stdout.contains("mpris:artUrl")
+            assert !after.stdout.contains("xesam:title") && !after.stdout.contains("xesam:artist")
+            assert can_seek.ok && can_seek.stdout.contains("\"data\":false")
+            assert pos.ok && json_data_u64(pos.stdout) == 0
+            assert meta.ok && meta.stdout.contains("\"data\":\"A B\"")
+            assert meta.stdout.contains("\"data\":\"C D\"")
+            assert idle.is_none() && cmds.len() == 0
+        }
+    }
+}
+
+test "introspection exposes the MPRIS interfaces" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("introspect")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            let res = drive_busctl(dir, bus.address, ["introspect", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2"], mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert res.ok
+            assert res.stdout.contains("org.mpris.MediaPlayer2.Player")
+            assert res.stdout.contains("org.mpris.MediaPlayer2")
+            assert res.stdout.contains("Seeked")
+            assert res.stdout.contains("LoopStatus")
+            assert res.stdout.contains("Volume")
+            assert idle.is_none()
+        }
+    }
+}
+
+test "seek and set position clamp extreme offsets and positions" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("extremes")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(false, 10.0)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let path = "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ"
+            let cmds: Vec<Command> = []
+            let seek_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
+            let pos_max = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let seek_min = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-9223372036854775808"], mut cmds)
+            let pos_min = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let set_huge = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", path, "9223372036854775807"], mut cmds)
+            let pos_after_huge = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let big = ytm.model.Track {
+                id: "big",
+                title: "Big",
+                artists: "A",
+                album: .None,
+                duration: .None,
+                cover: .None,
+            }
+            MediaControls.set_metadata(big)
+            MediaControls.set_playback(false, 2000000000.0)
+            let pos_cap = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let big_path = "/io/github/heditwo/ytm/track/tbig"
+            let set_over = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "1000000000000001"], mut cmds)
+            let set_max = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", big_path.clone(), "9223372036854775807"], mut cmds)
+            let seek_uncapped = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm_blood", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "9223372036854775807"], mut cmds)
+            let pos_final = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert seek_max.ok && seek_min.ok && set_huge.ok && set_over.ok && set_max.ok && seek_uncapped.ok
+            assert pos_max.ok && json_data_u64(pos_max.stdout) == 224000000
+            assert pos_min.ok && json_data_u64(pos_min.stdout) == 0
+            assert pos_after_huge.ok && json_data_u64(pos_after_huge.stdout) == 0
+            assert pos_cap.ok && json_data_u64(pos_cap.stdout) == 1000000000000000
+            assert pos_final.ok && json_data_u64(pos_final.stdout) == 1000000000000000
+            assert idle.is_none()
+            assert cmds.len() == 3
+            assert cmds[0] == Command.Seek { offset_us: std.i64.MAX }
+            assert cmds[1] == Command.Seek { offset_us: std.i64.MIN }
+            assert cmds[2] == Command.Seek { offset_us: std.i64.MAX }
+        }
+    }
+}

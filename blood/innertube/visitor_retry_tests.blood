@@ -1,0 +1,80 @@
+namespace ytm.innertube
+
+priv fn player_requests(reply: str) -> (u64, bool, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Process } {
+    let root = "/tmp/opencode/ytm-visitor-retry-${std.sys.Process.pid()}"
+    std.sys.Env.Test.set("XDG_DATA_HOME", root)
+    defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+    let players = players_dir()
+    assert write_private_file("$players/aaaaaaaa.js", "x")
+    assert write_private_file("$players/aaaaaaaa.sts", "20000")
+    let visitor = r#"{"responseContext":{"visitorData":"V"}}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, reply))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, Solver.None } {
+        set_player_current("aaaaaaaa", current_secs())
+        let prof = prof_start()
+        let failed = try {
+            let _ = resolve_signed_out("dQw4w9WgXcQ", .Auto, true, false, mut prof)?
+            false
+        } catch { _ => true }
+        let n: u64 = 0
+        let redialed = true
+        for r in http.ClientStubCtrl.requests() {
+            if r.url.contains("/player") {
+                n += 1u64
+                // A request that asks to close never takes a kept connection.
+                let closes = match r.headers.get("connection") { .Some(x) => x == "close", .None => false }
+                if closes != (n > 1u64) { redialed = false }
+            }
+        }
+        (n, failed, redialed)
+    }
+}
+
+test "a bot-checked request is repeated on new connections, but an unavailable video is not retried" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let bot = player_requests(r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}"#)
+        assert bot.0 == VISITOR_ATTEMPTS && bot.1 && bot.2
+        let gone = player_requests(r#"{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}"#)
+        assert gone.0 == 1u64 && gone.1
+    }
+}
+
+/// (signed-out player requests, signed-in ones, X-Goog-AuthUser of the last signed-in one)
+priv fn signed_in_requests(prepared: bool) -> (u64, u64, str) needs { std.sys.Fs, std.sys.Env, std.sys.Env.TestControl, std.sys.Process } {
+    let root = "/tmp/opencode/ytm-signed-in-${std.sys.Process.pid()}-$prepared"
+    std.sys.Env.Test.set("XDG_DATA_HOME", root)
+    defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+    let players = players_dir()
+    if prepared { assert write_private_file("$players/aaaaaaaa.js", "x") }
+    assert write_private_file("$players/aaaaaaaa.sts", "20000")
+    let visitor = r#"{"responseContext":{"visitorData":"V"}}"#
+    let playable = r#"{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm","url":"https://r1.googlevideo.com/videoplayback?clen=10"}]}}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, visitor))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/player" }, 200u16, playable))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test, Solver.None } {
+        set_player_current("aaaaaaaa", current_secs())
+        let session = ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("2"), page_id: .Some("77") }
+        let _ = try { stream_detailed("dQw4w9WgXcQ", .Some(session))?; true } catch { _ => false }
+        let out = 0u64
+        let web = 0u64
+        let user = ""
+        for r in http.ClientStubCtrl.requests() {
+            if r.url.contains("www.youtube.com/youtubei/v1/player") { out += 1u64 }
+            if r.url.contains("music.youtube.com/youtubei/v1/player") {
+                web += 1u64
+                user = "${r.headers.get("x-goog-authuser") ?? ""}/${r.headers.get("x-goog-pageid") ?? ""}"
+            }
+        }
+        (out, web, user)
+    }
+}
+
+test "a signed-in track does not wait for the solver, and otherwise uses the active account" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        assert signed_in_requests(false) == (1u64, 0u64, "")
+        assert signed_in_requests(true) == (0u64, 1u64, "2/77")
+    }
+}

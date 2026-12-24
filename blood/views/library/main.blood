@@ -1,0 +1,58 @@
+namespace ytm.views.library
+
+priv fn parse_size(arg: str) -> (f32, f32) {
+    if arg.is_empty() { return (544.0, 604.0) }
+    let parts = arg.split("x")
+    if parts.len() == 2u64 {
+        let w = std.num.parse_u64(parts[0].trim()) ?? 544u64
+        let h = std.num.parse_u64(parts[1].trim()) ?? 604u64
+        return (w.to_f32(), h.to_f32())
+    }
+    (544.0, 604.0)
+}
+
+pub fn state_for(scene: str) -> State {
+    if scene == "library" { return fixture_library() }
+    if scene == "library-page" { return fixture_library_page() }
+    if scene == "library-page-songs" { return fixture_library_page_songs() }
+    if scene == "library-page-artists" { return fixture_library_page_artists() }
+    fixture_library_page()
+}
+
+priv fn snap(path: str, scene: str, w: f32, h: f32) -> u8 needs { ui.WindowHost } {
+    let st = state_for(scene)
+    let ok = ytm.theme.snapshot<State, Msg>(path, w, h, st, |s, mut v| {
+        view(s, mut v, w)
+    })
+    if ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let snap_path = ""
+    let scene = "library-page"
+    let size = ""
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if (arg == "--snap" || arg == "--headless-render") && i + 1u64 < args.len() {
+            snap_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--scene" && i + 1u64 < args.len() {
+            scene = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--size" && i + 1u64 < args.len() {
+            size = args[i + 1u64].clone()
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    if snap_path.is_empty() {
+        return 2u8
+    }
+    let (w, h) = parse_size(size)
+    provide { ui.WindowHost } {
+        snap(snap_path, scene, w, h)
+    }
+}

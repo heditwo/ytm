@@ -1,0 +1,49 @@
+namespace ytm.innertube
+
+test "one solver process answers every challenge and reloads for a new player" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Solver.Live } {
+        let td = std.r#test.TempDir.with_prefix("ytm-solver")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let first = std.path.join(td.path(), "a.js")
+        let second = std.path.join(td.path(), "b.js")
+        // The counter lives in the player, so it only grows while the same process keeps answering.
+        std.sys.write_text(first, "let calls = 0; _result.n = c => 'n:' + c + (++calls); _result.sig = c => 'sig:' + c;")?
+        std.sys.write_text(second, "_result.n = c => 'other:' + c; _result.sig = c => null;")?
+        assert Solver.warm("aaaaaaaa", first)
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .Some("y"))? == (Option.Some("n:x1"), Option.Some("sig:y"))
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .None)? == (Option.Some("n:x2"), Option<str>.None)
+        std.sys.Fs.remove(first)?
+        assert Solver.solve("aaaaaaaa", first, .Some("x"), .None)?.0 is .Some(r) && r == "n:x3"
+        assert Solver.solve("bbbbbbbb", second, .Some("x"), .None)?.0 is .Some(r) && r == "other:x"
+        let unsolved = try { let _ = Solver.solve("bbbbbbbb", second, .None, .Some("y"))?; false } catch { _ => true }
+        assert unsolved
+        assert Solver.solve("bbbbbbbb", second, .Some("z"), .None)?.0 is .Some(r) && r == "other:z"
+    }
+}
+
+test "the solver restarts after its process dies and cannot reach files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Solver.Live } {
+        let td = std.r#test.TempDir.with_prefix("ytm-solver-die")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = std.path.join(td.path(), "a.js")
+        let marker = std.path.join(td.path(), "marker")
+        std.sys.write_text(path, """
+let calls = 0;
+_result.n = c => { if (c === 'die') { (globalThis.Deno ?? globalThis.process).exit(1); } return c + (++calls); };
+_result.sig = c => { try { if (globalThis.Deno) { Deno.writeTextFileSync(c, 'x'); } else { process.getBuiltinModule('fs').writeFileSync(c, 'x'); } return 'wrote'; } catch (e) { return 'denied'; } };
+""")?
+        assert Solver.solve("aaaaaaaa", path, .Some("x"), .None)?.0 is .Some(r) && r == "x1"
+        let died = try { let _ = Solver.solve("aaaaaaaa", path, .Some("die"), .None)?; false } catch { _ => true }
+        assert died
+        assert Solver.solve("aaaaaaaa", path, .Some("x"), .None)?.0 is .Some(r) && r == "x1"
+        assert Solver.solve("aaaaaaaa", path, .None, .Some(marker.clone()))?.1 is .Some(r) && r == "denied"
+        assert !(std.sys.Fs.exists(marker)?)
+    }
+}
+
+test "the solver keeps the sandbox flags of each runtime" {
+    assert solver_run(.Some("d"), .Some("n"), .Some("q")) is .Some(r) && r.program == "d" && !r.args.contains("eval") && !r.args.contains("-A")
+    assert solver_run(.None, .Some("n"), .Some("q")) is .Some(r) && r.program == "n" && r.args.contains("--permission")
+    assert solver_run(.None, .None, .Some("q")) is .Some(r) && r.program == "q"
+    assert solver_run(.None, .None, .None) is .None
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "helper"
+    caps: []
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+    ]
+}

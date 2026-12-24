@@ -1,0 +1,1004 @@
+namespace ytm.innertube
+
+priv const COVER_PX: u64 = 160
+
+priv fn parse_json(text: str) -> std.json.Value fails { Error } {
+    try {
+        std.json.Value.parse(text)?
+    } catch {
+        _ => fail Error.Parse { detail: "invalid JSON" },
+    }
+}
+
+priv fn field(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    std.json.Value.get_view(v, key)
+}
+
+priv fn element(v: std.json.Value, i: u64) -> Option<view std.json.Value> {
+    std.json.Value.at_view(v, i)
+}
+
+priv fn first_value(v: std.json.Value) -> Option<view std.json.Value> {
+    match v {
+        .Object { values, .. } => {
+            if std.buf.len(values) > 0 {
+                .Some(std.buf.get(values, 0))
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+priv fn str_of(v: std.json.Value) -> str {
+    std.json.Value.as_str(v) ?? ""
+}
+
+priv fn field_str(v: std.json.Value, key: str) -> Option<str> {
+    if field(v, key) is .Some(x) {
+        std.json.Value.as_str(x)
+    } else {
+        .None
+    }
+}
+
+priv fn field_u64(v: std.json.Value, key: str) -> Option<u64> {
+    if field(v, key) is .Some(x) {
+        std.json.Value.as_u64(x)
+    } else {
+        .None
+    }
+}
+
+priv fn field_f64(v: std.json.Value, key: str) -> Option<f64> {
+    if field(v, key) is .Some(x) {
+        std.json.Value.as_f64(x)
+    } else {
+        .None
+    }
+}
+
+priv fn nested(v: std.json.Value, a: str, b: str) -> Option<view std.json.Value> {
+    if field(v, a) is .Some(x) {
+        field(x, b)
+    } else {
+        .None
+    }
+}
+
+priv fn get_u64(v: std.json.Value, key: str) -> Option<u64> {
+    field_u64(v, key)
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    try {
+        .Some(std.text.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+priv fn text_runs(v: std.json.Value) -> str {
+    if field(v, "runs") is .Some(runs) {
+        let out = ""
+        for i in 0..std.json.Value.len(runs) {
+            if element(runs, i) is .Some(run) {
+                if field(run, "text") is .Some(text) {
+                    out.push(str_of(text))
+                }
+            }
+        }
+        out
+    } else if field(v, "simpleText") is .Some(simple) {
+        str_of(simple)
+    } else {
+        str_of(v)
+    }
+}
+
+priv fn resize_cover_px(url: str, px: u64) -> str {
+    if !url.contains("googleusercontent.com") {
+        return url.clone()
+    }
+    let eq: u64 = url.rfind("=") catch { NotFound {} => url.len() }
+    if eq >= url.len() {
+        return url.clone()
+    }
+    let suffix: view str = url[eq + 1..url.len()]
+    if !suffix.starts_with("w") {
+        return url.clone()
+    }
+    let base: view str = url[0..eq]
+    "${base}=w${px}-h${px}-l90-rj"
+}
+
+priv fn resize_cover(url: str) -> str {
+    resize_cover_px(url, COVER_PX)
+}
+
+priv fn pick_cover_thumbs_px(thumbs: std.json.Value, px: u64) -> Option<str> {
+    let has_best = false
+    let best_url = ""
+    let best_width: u64 = 0
+    let has_largest = false
+    let largest_url = ""
+    let largest_width: u64 = 0
+    for i in 0..std.json.Value.len(thumbs) {
+        if element(thumbs, i) is .Some(thumb) {
+            let url = field_str(thumb, "url") ?? ""
+            if url.len() == 0 { continue }
+            let width = field_u64(thumb, "width") ?? 0
+            if width >= px && (!has_best || width < best_width) {
+                has_best = true
+                best_url = url.clone()
+                best_width = width
+            }
+            if !has_largest || width > largest_width {
+                has_largest = true
+                largest_url = url
+                largest_width = width
+            }
+        }
+    }
+    if has_best {
+        .Some(resize_cover_px(best_url, px))
+    } else if has_largest {
+        .Some(resize_cover_px(largest_url, px))
+    } else {
+        .None
+    }
+}
+
+priv fn pick_cover_thumbs(thumbs: std.json.Value) -> Option<str> {
+    pick_cover_thumbs_px(thumbs, COVER_PX)
+}
+
+priv fn cover_from_item_px(item: std.json.Value, px: u64) -> Option<str> {
+    if field(item, "thumbnailRenderer") is .Some(tr) {
+        if field(tr, "musicThumbnailRenderer") is .Some(mt) {
+            if field(mt, "thumbnail") is .Some(th) {
+                if field(th, "thumbnails") is .Some(thumbs) {
+                    return pick_cover_thumbs_px(thumbs, px)
+                }
+            }
+        }
+    }
+    if field(item, "thumbnail") is .Some(th) {
+        if field(th, "musicThumbnailRenderer") is .Some(mt) {
+            if field(mt, "thumbnail") is .Some(t2) {
+                if field(t2, "thumbnails") is .Some(thumbs) {
+                    return pick_cover_thumbs_px(thumbs, px)
+                }
+            }
+        }
+        if field(th, "thumbnails") is .Some(thumbs) {
+            return pick_cover_thumbs_px(thumbs, px)
+        }
+    }
+    .None
+}
+
+priv fn cover_from_item(item: std.json.Value) -> Option<str> {
+    cover_from_item_px(item, COVER_PX)
+}
+
+priv fn is_type_label(s: str) -> bool {
+    s == "Song" || s == "Video" || s == "Episode" || s == "Explicit" || s == "Clean"
+}
+
+priv fn is_metadata(s: str) -> bool {
+    let l = std.text.lower(s)
+    l.ends_with(" views")
+        || l.ends_with(" view")
+        || l.ends_with(" plays")
+        || l.ends_with(" likes")
+        || l.ends_with(" subscribers")
+        || l.ends_with(" subscriber")
+        || l.ends_with(" listeners")
+        || l.ends_with(" episodes")
+}
+
+priv fn parse_duration(s: str) -> Option<u32> {
+    let parts = s.split(":")
+    if parts.len() == 2 {
+        let .Some(minutes) = parse_u64_opt(parts[0].trim()) else { return .None }
+        let .Some(seconds) = parse_u64_opt(parts[1].trim()) else { return .None }
+        if minutes > 100000 || seconds > 59 { return .None }
+        .Some((minutes * 60 + seconds).to_u32())
+    } else if parts.len() == 3 {
+        let .Some(hours) = parse_u64_opt(parts[0].trim()) else { return .None }
+        let .Some(minutes) = parse_u64_opt(parts[1].trim()) else { return .None }
+        let .Some(seconds) = parse_u64_opt(parts[2].trim()) else { return .None }
+        if hours > 10000 || minutes > 59 || seconds > 59 { return .None }
+        .Some((hours * 3600 + minutes * 60 + seconds).to_u32())
+    } else {
+        .None
+    }
+}
+
+priv fn parse_meta_parts(parts: Vec<str>) -> (str, Option<str>, Option<u32>) {
+    let has_artists = false
+    let artists = ""
+    let has_album = false
+    let album = ""
+    let duration: Option<u32> = .None
+    for part in parts {
+        let s = part.trim()
+        if s.len() == 0 { continue }
+        if !has_artists && is_type_label(s) { continue }
+        if parse_duration(s) is .Some(secs) {
+            if duration.is_none() {
+                duration = .Some(secs)
+            }
+            continue
+        }
+        if is_metadata(s) { continue }
+        if !has_artists {
+            has_artists = true
+            artists = s
+        } else if !has_album {
+            has_album = true
+            album = s
+        }
+    }
+    if has_album {
+        (artists, .Some(album), duration)
+    } else {
+        (artists, .None, duration)
+    }
+}
+
+priv fn split_parts(columns: Vec<str>, start: u64) -> Vec<str> {
+    let parts = []
+    for ci in start..columns.len() {
+        for part in columns[ci].split("•") {
+            let t = part.trim()
+            if t.len() > 0 { parts.push(t.clone()) }
+        }
+    }
+    parts
+}
+
+priv fn artist_links_in(v: std.json.Value) -> Vec<ytm.model.ArtistLink> {
+    let out = []
+    let .Some(runs) = field(v, "runs") else { return out }
+    for i in 0..std.json.Value.len(runs) {
+        let .Some(run) = element(runs, i) else { continue }
+        let name = field_str(run, "text") ?? ""
+        let name = name.trim()
+        if name.len() == 0 { continue }
+        let .Some(ne) = field(run, "navigationEndpoint") else { continue }
+        let .Some(be) = field(ne, "browseEndpoint") else { continue }
+        let id = field_str(be, "browseId") ?? ""
+        if id.len() == 0 { continue }
+        let page_type = page_type_of_browse(be) ?? ""
+        if page_type != "MUSIC_PAGE_TYPE_ARTIST" && page_type != "MUSIC_PAGE_TYPE_USER_CHANNEL" { continue }
+        let dup = false
+        for existing in out {
+            if existing.name == name { dup = true }
+        }
+        if !dup {
+            out.push(ytm.model.ArtistLink { id: .Some(id.clone()), name: name.clone() })
+        }
+    }
+    out
+}
+
+priv fn album_id_in(v: std.json.Value) -> Option<str> {
+    let .Some(runs) = field(v, "runs") else { return .None }
+    for i in 0..std.json.Value.len(runs) {
+        let .Some(run) = element(runs, i) else { continue }
+        let .Some(ne) = field(run, "navigationEndpoint") else { continue }
+        let .Some(be) = field(ne, "browseEndpoint") else { continue }
+        let id = field_str(be, "browseId") ?? ""
+        if id.len() == 0 { continue }
+        let page_type = page_type_of_browse(be) ?? ""
+        if page_type == "MUSIC_PAGE_TYPE_ALBUM" {
+            return .Some(id.clone())
+        }
+    }
+    .None
+}
+
+priv fn page_type_of_browse(be: std.json.Value) -> Option<str> {
+    let .Some(cfg) = field(be, "browseEndpointContextSupportedConfigs") else { return .None }
+    let .Some(music) = field(cfg, "browseEndpointContextMusicConfig") else { return .None }
+    field_str(music, "pageType")
+}
+
+priv fn flex_texts(item: std.json.Value) -> Vec<str> {
+    let out = []
+    let .Some(cols) = field(item, "flexColumns") else { return out }
+    for i in 0..std.json.Value.len(cols) {
+        let .Some(col) = element(cols, i) else { continue }
+        let text = ""
+        if field(col, "musicResponsiveListItemFlexColumnRenderer") is .Some(renderer) {
+            if field(renderer, "text") is .Some(tv) {
+                text = text_runs(tv)
+            }
+        }
+        out.push(text)
+    }
+    out
+}
+
+priv fn fixed_texts(item: std.json.Value) -> Vec<str> {
+    let out = []
+    let .Some(cols) = field(item, "fixedColumns") else { return out }
+    for i in 0..std.json.Value.len(cols) {
+        let .Some(col) = element(cols, i) else { continue }
+        let text = ""
+        if field(col, "musicResponsiveListItemFixedColumnRenderer") is .Some(renderer) {
+            if field(renderer, "text") is .Some(tv) {
+                text = text_runs(tv)
+            }
+        }
+        out.push(text)
+    }
+    out
+}
+
+priv fn column_text_at(item: std.json.Value, index: u64) -> str {
+    let .Some(cols) = field(item, "flexColumns") else { return "" }
+    let .Some(col) = element(cols, index) else { return "" }
+    let .Some(renderer) = field(col, "musicResponsiveListItemFlexColumnRenderer") else { return "" }
+    let .Some(tv) = field(renderer, "text") else { return "" }
+    text_runs(tv)
+}
+
+priv fn artist_links_from_columns(item: std.json.Value) -> Vec<ytm.model.ArtistLink> {
+    let out = []
+    let .Some(cols) = field(item, "flexColumns") else { return out }
+    for i in 1..std.json.Value.len(cols) {
+        let .Some(col) = element(cols, i) else { continue }
+        let .Some(renderer) = field(col, "musicResponsiveListItemFlexColumnRenderer") else { continue }
+        let .Some(tv) = field(renderer, "text") else { continue }
+        for link in artist_links_in(tv) {
+            let dup = false
+            for existing in out {
+                if existing.name == link.name { dup = true }
+            }
+            if !dup { out.push(link.clone()) }
+        }
+    }
+    out
+}
+
+priv fn album_from_columns(item: std.json.Value) -> (Option<str>, Option<str>) {
+    let .Some(cols) = field(item, "flexColumns") else { return (.None, .None) }
+    for i in 1..std.json.Value.len(cols) {
+        let .Some(col) = element(cols, i) else { continue }
+        let .Some(renderer) = field(col, "musicResponsiveListItemFlexColumnRenderer") else { continue }
+        let .Some(tv) = field(renderer, "text") else { continue }
+        let .Some(runs) = field(tv, "runs") else { continue }
+        for ri in 0..std.json.Value.len(runs) {
+            let .Some(run) = element(runs, ri) else { continue }
+            let .Some(ne) = field(run, "navigationEndpoint") else { continue }
+            let .Some(be) = field(ne, "browseEndpoint") else { continue }
+            let id = field_str(be, "browseId") ?? ""
+            if id.len() == 0 { continue }
+            let pt = page_type_of_browse(be) ?? ""
+            if pt == "MUSIC_PAGE_TYPE_ALBUM" {
+                let name = field_str(run, "text") ?? ""
+                let trimmed = name.trim()
+                if trimmed.len() > 0 {
+                    return (.Some(trimmed), .Some(id))
+                }
+                return (.None, .Some(id))
+            }
+        }
+    }
+    (.None, .None)
+}
+
+priv fn responsive_video_id(item: std.json.Value) -> Option<str> {
+    if field(item, "playlistItemData") is .Some(pid) {
+        if field_str(pid, "videoId") is .Some(id) {
+            if id.len() > 0 { return .Some(id) }
+        }
+    }
+    if field(item, "overlay") is .Some(ov) {
+        if field(ov, "musicItemThumbnailOverlayRenderer") is .Some(r) {
+            if field(r, "content") is .Some(c) {
+                if field(c, "musicPlayButtonRenderer") is .Some(p) {
+                    if field(p, "playNavigationEndpoint") is .Some(ne) {
+                        if field(ne, "watchEndpoint") is .Some(we) {
+                            if field_str(we, "videoId") is .Some(id) {
+                                if id.len() > 0 { return .Some(id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if field(item, "flexColumns") is .Some(cols) {
+        if element(cols, 0) is .Some(col) {
+            if field(col, "musicResponsiveListItemFlexColumnRenderer") is .Some(renderer) {
+                if field(renderer, "text") is .Some(tv) {
+                    if field(tv, "runs") is .Some(runs) {
+                        for i in 0..std.json.Value.len(runs) {
+                            let .Some(run) = element(runs, i) else { continue }
+                            let .Some(ne) = field(run, "navigationEndpoint") else { continue }
+                            let .Some(we) = field(ne, "watchEndpoint") else { continue }
+                            if field_str(we, "videoId") is .Some(id) {
+                                if id.len() > 0 { return .Some(id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_responsive_track(item: std.json.Value) -> Option<ytm.model.Track> {
+    let .Some(id) = responsive_video_id(item) else { return .None }
+    let columns = flex_texts(item)
+    if columns.len() == 0 { return .None }
+    let title = columns[0].trim()
+    if title.len() == 0 { return .None }
+    for t in fixed_texts(item) {
+        columns.push(t.clone())
+    }
+    let parts = split_parts(columns, 1)
+    let (artists_raw, album, duration) = parse_meta_parts(parts)
+    let links = artist_links_from_columns(item)
+    let (album_from_link, album_id_from_link) = album_from_columns(item)
+    let album = if album is .Some(_) { album } else { album_from_link }
+    let album_id = album_id_from_link
+    let artists = artists_raw
+    if artists.len() == 0 && links.len() > 0 {
+        let joined = ""
+        for link in links {
+            if joined.len() > 0 { joined.push(", ") }
+            joined.push(link.name)
+        }
+        artists = joined
+    }
+    .Some(ytm.model.Track {
+        id: id,
+        title: title.clone(),
+        artists: artists,
+        artist_links: links,
+        album: album,
+        album_id: album_id,
+        duration: duration,
+        cover: cover_from_item(item),
+    })
+}
+
+priv fn parse_two_row_track(item: std.json.Value, video_id: str) -> Option<ytm.model.Track> {
+    let .Some(title_v) = field(item, "title") else { return .None }
+    let title = text_runs(title_v)
+    if title.len() == 0 { return .None }
+    let subtitle = if field(item, "subtitle") is .Some(sv) { text_runs(sv) } else { "" }
+    let parts = subtitle.split("•")
+    let trimmed = []
+    for p in parts {
+        let t = p.trim()
+        if t.len() > 0 { trimmed.push(t.clone()) }
+    }
+    let (artists, album, duration) = parse_meta_parts(trimmed)
+    let links = []
+    let album_id: Option<str> = .None
+    if field(item, "subtitle") is .Some(sv) {
+        links = artist_links_in(sv)
+        album_id = album_id_in(sv)
+    }
+    .Some(ytm.model.Track {
+        id: video_id.clone(),
+        title: title,
+        artists: artists,
+        artist_links: links,
+        album: album,
+        album_id: album_id,
+        duration: duration,
+        cover: cover_from_item(item),
+    })
+}
+
+priv fn mix_or_playlist(id: str) -> ytm.model.CollectionKind {
+    if id.starts_with("RD") { .Mix } else { .Playlist }
+}
+
+priv fn collection_kind_of(page_type: Option<str>, id: str) -> Option<ytm.model.CollectionKind> {
+    if page_type is .Some(pt) {
+        if pt == "MUSIC_PAGE_TYPE_ALBUM" { return .Some(.Album) }
+        if pt == "MUSIC_PAGE_TYPE_PLAYLIST" { return .Some(mix_or_playlist(id)) }
+        if pt == "MUSIC_PAGE_TYPE_ARTIST" { return .Some(.Artist) }
+        return .None
+    }
+    if id.starts_with("MPREb") { return .Some(.Album) }
+    if id.starts_with("UC") { return .Some(.Artist) }
+    if id.len() > 0 { return .Some(mix_or_playlist(id)) }
+    .None
+}
+
+priv fn collection_kind_for(page_type: Option<str>, id: str) -> Option<ytm.model.CollectionKind> {
+    if collection_kind_of(page_type, id) is .Some(k) {
+        return .Some(k)
+    }
+    if page_type is .Some(pt) {
+        if pt.starts_with("MUSIC_PAGE_TYPE_PODCAST") || pt == "MUSIC_PAGE_TYPE_AUDIOBOOK" {
+            return .Some(mix_or_playlist(id))
+        }
+    }
+    .None
+}
+
+priv fn strip_vl(id: str) -> str {
+    std.text.strip_prefix(id, "VL") catch { NotFound {} => id.clone() }
+}
+
+priv fn parse_two_row_collection(item: std.json.Value, id: str, kind: ytm.model.CollectionKind) -> ytm.model.Collection {
+    let title = if field(item, "title") is .Some(tv) { text_runs(tv).trim() } else { "" }
+    let raw = if field(item, "subtitle") is .Some(sv) { text_runs(sv).trim() } else { "" }
+    let subtitle = match kind {
+        .Album => album_subtitle(raw),
+        .Artist => "Artist",
+        .Playlist => playlist_subtitle(raw),
+        .Mix => playlist_subtitle(raw),
+    }
+    ytm.model.Collection {
+        id: id.clone(),
+        kind: kind,
+        title: title,
+        subtitle: subtitle,
+        cover: cover_from_item(item),
+    }
+}
+
+priv fn parse_two_row(item: std.json.Value) -> Option<ytm.model.ShelfItem> {
+    let endpoint: Option<view std.json.Value> = if field(item, "navigationEndpoint") is .Some(ne) {
+        if std.json.Value.is_object(ne) { .Some(ne) } else { .None }
+    } else {
+        .None
+    }
+    let ep = endpoint
+    if ep is .None {
+        if field(item, "title") is .Some(tv) {
+            if field(tv, "runs") is .Some(runs) {
+                for i in 0..std.json.Value.len(runs) {
+                    let .Some(run) = element(runs, i) else { continue }
+                    if field(run, "navigationEndpoint") is .Some(ne) {
+                        ep = .Some(ne)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let .Some(endpoint_v) = ep else { return .None }
+    if field(endpoint_v, "watchEndpoint") is .Some(we) {
+        if field_str(we, "videoId") is .Some(video_id) {
+            if video_id.len() > 0 {
+                if parse_two_row_track(item, video_id) is .Some(track) {
+                    return .Some(.Song { track: track })
+                }
+            }
+        }
+    }
+    if field(endpoint_v, "watchPlaylistEndpoint") is .Some(wpe) {
+        if field_str(wpe, "playlistId") is .Some(playlist_id) {
+            if playlist_id.len() > 0 {
+                let coll = parse_two_row_collection(item, playlist_id, .Mix)
+                return .Some(.Coll { collection: coll })
+            }
+        }
+    }
+    let .Some(be) = field(endpoint_v, "browseEndpoint") else { return .None }
+    let browse_id = field_str(be, "browseId") ?? ""
+    if browse_id.len() == 0 { return .None }
+    // Podcast episodes link to a page named after the video.
+    let episode_id = std.text.strip_prefix(browse_id, "MPED") catch { NotFound {} => "" }
+    if episode_id.len() > 0 {
+        let .Some(track) = parse_two_row_track(item, episode_id) else { return .None }
+        if track.artist_links.len() > 0 { track.artists = join_artists(track.artist_links) }
+        track.album = .None
+        return .Some(.Song { track: track })
+    }
+    let id = strip_vl(browse_id)
+    let page_type = page_type_of_browse(be)
+    let .Some(kind) = collection_kind_for(page_type, id) else { return .None }
+    let coll = parse_two_row_collection(item, id, kind)
+    .Some(.Coll { collection: coll })
+}
+
+priv fn parse_responsive_shelf_item(item: std.json.Value) -> Option<ytm.model.ShelfItem> {
+    if responsive_video_id(item) is .Some(_) {
+        if parse_responsive_track(item) is .Some(track) {
+            return .Some(.Song { track: track })
+        }
+    }
+    let .Some(ne) = field(item, "navigationEndpoint") else { return .None }
+    let .Some(be) = field(ne, "browseEndpoint") else { return .None }
+    let browse_id = field_str(be, "browseId") ?? ""
+    if browse_id.len() == 0 { return .None }
+    let id = strip_vl(browse_id)
+    let page_type = page_type_of_browse(be)
+    let .Some(kind) = collection_kind_for(page_type, id) else { return .None }
+    let columns = flex_texts(item)
+    if columns.len() == 0 { return .None }
+    let title = columns[0].trim()
+    if title.len() == 0 { return .None }
+    let meta = if columns.len() > 1 { columns[1].clone() } else { "" }
+    let subtitle = match kind {
+        .Album => album_subtitle(meta),
+        .Artist => "Artist",
+        .Playlist => playlist_subtitle(meta),
+        .Mix => playlist_subtitle(meta),
+    }
+    let coll = ytm.model.Collection {
+        id: id,
+        kind: kind,
+        title: title,
+        subtitle: subtitle,
+        cover: cover_from_item(item),
+    }
+    .Some(.Coll { collection: coll })
+}
+
+priv fn parse_shelf_item(item: std.json.Value) -> Option<ytm.model.ShelfItem> {
+    if field(item, "musicTwoRowItemRenderer") is .Some(two) {
+        return parse_two_row(two)
+    }
+    if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
+        return parse_responsive_shelf_item(ri)
+    }
+    .None
+}
+
+priv fn shelf_title(body: std.json.Value) -> str {
+    if field(body, "header") is .Some(header) {
+        if first_value(header) is .Some(h) {
+            if field(h, "title") is .Some(tv) {
+                let t = text_runs(tv)
+                if t.len() > 0 { return t }
+            }
+        }
+    }
+    if field(body, "title") is .Some(tv) {
+        return text_runs(tv)
+    }
+    ""
+}
+
+priv fn parse_home_section(section: std.json.Value) -> Option<ytm.model.Shelf> {
+    let body: Option<view std.json.Value> = if field(section, "musicCarouselShelfRenderer") is .Some(b) {
+        .Some(b)
+    } else if field(section, "musicImmersiveCarouselShelfRenderer") is .Some(b) {
+        .Some(b)
+    } else if field(section, "musicShelfRenderer") is .Some(b) {
+        .Some(b)
+    } else {
+        .None
+    }
+    let .Some(body_v) = body else { return .None }
+    let title = shelf_title(body_v)
+    if title.len() == 0 { return .None }
+    let .Some(contents) = field(body_v, "contents") else { return .None }
+    let items: Vec<ytm.model.ShelfItem> = []
+    for i in 0..std.json.Value.len(contents) {
+        let .Some(item) = element(contents, i) else { continue }
+        if parse_shelf_item(item) is .Some(parsed) {
+            items.push(parsed)
+        }
+    }
+    if items.len() == 0 { return .None }
+    .Some(ytm.model.Shelf { title: title, items: items })
+}
+
+priv fn continuation_from_list(conts: std.json.Value) -> Option<str> {
+    for i in 0..std.json.Value.len(conts) {
+        let .Some(entry) = element(conts, i) else { continue }
+        if field(entry, "nextContinuationData") is .Some(nd) {
+            if field_str(nd, "continuation") is .Some(t) {
+                if t.len() > 0 { return .Some(t) }
+            }
+        }
+        if field(entry, "nextRadioContinuationData") is .Some(nd) {
+            if field_str(nd, "continuation") is .Some(t) {
+                if t.len() > 0 { return .Some(t) }
+            }
+        }
+        if field(entry, "continuationCommand") is .Some(cc) {
+            if field_str(cc, "token") is .Some(t) {
+                if t.len() > 0 { return .Some(t) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn trailing_continuation(items: std.json.Value) -> Option<str> {
+    let n = std.json.Value.len(items)
+    if n == 0 { return .None }
+    let .Some(last) = element(items, n - 1) else { return .None }
+    let .Some(cir) = field(last, "continuationItemRenderer") else { return .None }
+    let .Some(ce) = field(cir, "continuationEndpoint") else { return .None }
+    let .Some(cc) = field(ce, "continuationCommand") else { return .None }
+    if field_str(cc, "token") is .Some(t) {
+        if t.len() > 0 { return .Some(t) }
+    }
+    .None
+}
+
+/// Next-page token from a shelf/grid/section-list container, including trailing continuation items.
+priv fn container_continuation(container: std.json.Value) -> Option<str> {
+    if field(container, "continuations") is .Some(conts) {
+        if continuation_from_list(conts) is .Some(t) {
+            return .Some(t)
+        }
+    }
+    if field(container, "contents") is .Some(items) {
+        if trailing_continuation(items) is .Some(t) {
+            return .Some(t)
+        }
+    }
+    if field(container, "items") is .Some(items) {
+        if trailing_continuation(items) is .Some(t) {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+priv fn root_visitor(root: std.json.Value) -> Option<str> {
+    if field(root, "responseContext") is .Some(rc) {
+        if field_str(rc, "visitorData") is .Some(v) {
+            if v.len() > 0 { return .Some(v) }
+        }
+    }
+    .None
+}
+
+@derive(Eq)
+pub struct HomePage {
+    pub shelves: Vec<ytm.model.Shelf> = []
+    pub continuation: Option<str> = .None
+    pub visitor: Option<str> = .None
+}
+
+pub fn parse_home_page(text: str) -> HomePage fails { Error } {
+    try {
+        sp_parse_home_page(text)?
+    } catch {
+        std.json.Bad { .. } => fail Error.Parse { detail: "invalid JSON" },
+    }
+}
+
+pub fn parse_home(text: str) -> Vec<ytm.model.Shelf> fails { Error } {
+    parse_home_page(text)?.shelves
+}
+
+priv fn metadata_parts(text: str) -> Vec<str> {
+    let out = []
+    for p in text.split("•") {
+        let t = p.trim()
+        if t.len() > 0 { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn is_collection_label(s: str) -> bool {
+    is_type_label(s) || s == "Album" || s == "Single" || s == "EP" || s == "Artist" || s == "Playlist" || s == "Profile" || s == "Podcast" || s == "Podcast episode"
+}
+
+priv fn strip_collection_label(text: str) -> str {
+    let parts = metadata_parts(text)
+    if parts.len() == 0 { return "" }
+    let out = ""
+    let skip_first = is_collection_label(parts[0])
+    for i in 0..parts.len() {
+        if i == 0 && skip_first { continue }
+        if out.len() > 0 { out.push(" • ") }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn parts_after_label(text: str) -> Vec<str> {
+    let parts = metadata_parts(text)
+    let out = []
+    for i in 0..parts.len() {
+        if i == 0 && is_collection_label(parts[i]) { continue }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn playlist_subtitle(text: str) -> str {
+    let parts = parts_after_label(text)
+    if parts.len() >= 2 {
+        let channel = parts[0]
+        if channel == "YouTube Music" || channel == "YouTube Music Premium" {
+            return parts[1].clone()
+        }
+        return channel.clone()
+    }
+    if parts.len() == 1 { return parts[0].clone() }
+    ""
+}
+
+priv fn album_subtitle(text: str) -> str {
+    let parts = parts_after_label(text)
+    let out = ""
+    for p in parts {
+        if out.len() > 0 { out.push(" • ") }
+        out.push(p)
+    }
+    out
+}
+
+priv fn artist_subscribers(text: str) -> Option<str> {
+    let parts = parts_after_label(text)
+    if parts.len() >= 1 {
+        let s = parts[0].trim()
+        if s.len() > 0 { return .Some(s) }
+    }
+    .None
+}
+
+priv fn push_unique_track(mut list: Vec<ytm.model.Track>, move track: ytm.model.Track) {
+    for existing in list {
+        if existing.id == track.id { return }
+    }
+    list.push(track)
+}
+
+priv fn push_unique_collection(mut list: Vec<ytm.model.Collection>, move coll: ytm.model.Collection) {
+    for existing in list {
+        if existing.id == coll.id { return }
+    }
+    list.push(coll)
+}
+
+priv fn push_unique_artist(mut list: Vec<ytm.model.ArtistSummary>, move artist: ytm.model.ArtistSummary) {
+    for existing in list {
+        if existing.id == artist.id { return }
+    }
+    list.push(artist)
+}
+
+priv fn parse_responsive_into(mut results: ytm.model.SearchResults, item: std.json.Value) {
+    if responsive_video_id(item) is .Some(video_id) {
+        let columns = flex_texts(item)
+        let meta = if columns.len() > 1 { columns[1].clone() } else { "" }
+        let parts = metadata_parts(meta)
+        let type_label = if parts.len() > 0 { parts[0].clone() } else { "" }
+        if type_label == "Episode" || type_label == "Podcast" { return }
+        if parse_responsive_track(item) is .Some(track) {
+            if track.title.len() == 0 { return }
+            if track.id.len() == 0 { track.id = video_id }
+            if type_label == "Video" {
+                push_unique_track(mut results.videos, move track)
+            } else {
+                push_unique_track(mut results.songs, move track)
+            }
+        }
+        return
+    }
+    let .Some(ne) = field(item, "navigationEndpoint") else { return }
+    let .Some(be) = field(ne, "browseEndpoint") else { return }
+    let browse_id = field_str(be, "browseId") ?? ""
+    if browse_id.len() == 0 { return }
+    let id = strip_vl(browse_id)
+    let page_type = page_type_of_browse(be)
+    let .Some(kind) = collection_kind_of(page_type, id) else { return }
+    let columns = flex_texts(item)
+    if columns.len() == 0 { return }
+    let title = columns[0].trim()
+    if title.len() == 0 { return }
+    let meta = if columns.len() > 1 { columns[1].clone() } else { "" }
+    match kind {
+        .Album => {
+            let coll = ytm.model.Collection {
+                id: id,
+                kind: .Album,
+                title: title,
+                subtitle: album_subtitle(meta),
+                cover: cover_from_item(item),
+            }
+            push_unique_collection(mut results.albums, move coll)
+        }
+        .Artist => {
+            let artist = ytm.model.ArtistSummary {
+                id: id,
+                name: title,
+                subscribers: artist_subscribers(meta),
+                cover: cover_from_item(item),
+            }
+            push_unique_artist(mut results.artists, move artist)
+        }
+        .Playlist | .Mix => {
+            let coll = ytm.model.Collection {
+                id: id,
+                kind: mix_or_playlist(id),
+                title: title,
+                subtitle: playlist_subtitle(meta),
+                cover: cover_from_item(item),
+            }
+            push_unique_collection(mut results.playlists, move coll)
+        }
+    }
+}
+
+priv fn parse_top_card(card: std.json.Value) -> Option<ytm.model.TopResult> {
+    let .Some(title_v) = field(card, "title") else { return .None }
+    let title = text_runs(title_v)
+    if title.len() == 0 { return .None }
+    let subtitle = if field(card, "subtitle") is .Some(sv) { text_runs(sv) } else { "" }
+    let cover = cover_from_item(card)
+    let .Some(on_tap) = field(card, "onTap") else { return .None }
+    if field(on_tap, "watchEndpoint") is .Some(we) {
+        let .Some(video_id) = field_str(we, "videoId") else { return .None }
+        let parts = metadata_parts(subtitle)
+        let (artists, album, duration) = parse_meta_parts(parts)
+        let links = []
+        let album_id: Option<str> = .None
+        if field(card, "subtitle") is .Some(sv) {
+            links = artist_links_in(sv)
+            album_id = album_id_in(sv)
+        }
+        let track = ytm.model.Track {
+            id: video_id,
+            title: title,
+            artists: artists,
+            artist_links: links,
+            album: album,
+            album_id: album_id,
+            duration: duration,
+            cover: cover,
+        }
+        return .Some(.Song { track: track })
+    }
+    let .Some(be) = field(on_tap, "browseEndpoint") else { return .None }
+    let browse_id = field_str(be, "browseId") ?? ""
+    if browse_id.len() == 0 { return .None }
+    let id = strip_vl(browse_id)
+    let page_type = page_type_of_browse(be)
+    let .Some(kind) = collection_kind_of(page_type, id) else { return .None }
+    match kind {
+        .Artist => {
+            let artist = ytm.model.ArtistSummary {
+                id: id,
+                name: title,
+                subscribers: artist_subscribers(subtitle),
+                cover: cover,
+            }
+            .Some(.Artist { artist: artist })
+        }
+        .Album => {
+            let coll = ytm.model.Collection {
+                id: id,
+                kind: .Album,
+                title: title,
+                subtitle: album_subtitle(subtitle),
+                cover: cover,
+            }
+            .Some(.Album { collection: coll })
+        }
+        .Playlist | .Mix => {
+            let coll = ytm.model.Collection {
+                id: id,
+                kind: mix_or_playlist(id),
+                title: title,
+                subtitle: playlist_subtitle(subtitle),
+                cover: cover,
+            }
+            .Some(.Playlist { collection: coll })
+        }
+    }
+}
+
+pub fn parse_search_response(query: str, text: str) -> ytm.model.SearchResults fails { Error } {
+    try {
+        sp_parse_search_response(text, query)?
+    } catch {
+        std.json.Bad { .. } => fail Error.Parse { detail: "invalid JSON" },
+    }
+}

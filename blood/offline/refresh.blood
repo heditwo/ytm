@@ -1,0 +1,47 @@
+namespace ytm.offline
+
+/// Re-resolves a stale stream URL for a track; the proxy calls this from its serving task.
+pub service StreamRefresher {
+    fn refresh(track_id: str) -> Option<ytm.model.Stream>
+}
+
+pub layer StreamRefresher.None: StreamRefresher {
+    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
+        Option.None
+    }
+}
+
+/// Re-resolves through ytm.innertube after dropping the stale URL-cache entry.
+pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.innertube.Solver } {
+    fn refresh(track_id: str) -> Option<ytm.model.Stream> {
+        let upath = ytm.auth.url_cache_path()
+        let urls = ytm.auth.load_urls(upath)
+        // The visitor ID that got a refused URL mostly gets another one.
+        let refused = urls.remove(track_id) is .Some(_)
+        if refused { ytm.auth.save_urls(upath, urls) catch { _ => () } }
+        let cpath = ytm.auth.cookies_path()
+        let sess: Option<ytm.auth.Session> = try { .Some(ytm.auth.identify(ytm.auth.load(cpath)?)) } catch { _ => .None }
+        try {
+            if refused { return .Some(ytm.innertube.stream_fresh(track_id, sess)?.stream) }
+            let first = ytm.innertube.stream_detailed(track_id, sess)?
+            if first.path is .YtDlp || ytm.innertube.validate(first.stream) {
+                .Some(first.stream)
+            } else {
+                .Some(ytm.innertube.stream_fresh(track_id, sess)?.stream)
+            }
+        } catch {
+            _ => .None,
+        }
+    }
+}
+
+/// Test layer: resolves to the URL stored in a file (for fake upstreams on ephemeral ports).
+pub layer RefreshFromFile(move path: str): StreamRefresher needs { std.sys.Fs } {
+    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
+        let url = std.sys.Fs.read_text(path.clone()) catch {
+            std.sys.IoError { .. } => return .None,
+            std.Malformed { .. } => return .None,
+        }
+        Option.Some(ytm.model.Stream { url, user_agent: Option.Some("agent"), gain_db: -2.5, expires_at: 0u64 })
+    }
+}

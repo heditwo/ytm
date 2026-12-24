@@ -1,0 +1,71 @@
+namespace bench.parse
+
+priv fn show_parse_error(err: ytm.innertube.Error) -> str {
+    std.text.show(err)
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$s\n"))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let path = "innertube/fixtures/search.json"
+    let iterations = 1u64
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--path" && i + 1u64 < args.len() {
+            path = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--iterations" && i + 1u64 < args.len() {
+            iterations = std.num.parse_u64(args[i + 1u64].trim()) ?? 1u64
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            say("read failed: $path")
+            return 1u8
+        },
+        std.Malformed { .. } => {
+            say("read failed: $path (invalid UTF-8)")
+            return 1u8
+        },
+    }
+    say("read ${text.len()} bytes")
+    let total_ns: u64 = 0u64
+    let total_allocs: u64 = 0u64
+    let n: u64 = 0u64
+    while n < iterations {
+        let a0 = std.perf.heap_allocs()
+        let t0 = std.perf.now_ns()
+        let res = try {
+            ytm.innertube.parse_search_response("daft punk", text)?
+        } catch {
+            err => {
+                say("parse failed: ${show_parse_error(err)}")
+                return 2u8
+            },
+        }
+        let t1 = std.perf.now_ns()
+        let a1 = std.perf.heap_allocs()
+        if n == 0u64 {
+            say("songs=${res.songs.len()} videos=${res.videos.len()} albums=${res.albums.len()} artists=${res.artists.len()} playlists=${res.playlists.len()}")
+        }
+        total_ns += t1 - t0
+        total_allocs += a1 - a0
+        n += 1u64
+    }
+    say("parse iterations=$iterations total_ns=$total_ns allocs_total=$total_allocs")
+    0u8
+}

@@ -1,0 +1,316 @@
+/// Positioned overlay popover surface with optional backdrop scrim and Escape dismissal.
+namespace ui.kit
+
+priv const POPOVER_MARGIN: f32 = 8.0
+priv const POPOVER_GAP: f32 = 8.0
+priv const POPOVER_SHADOW_BLUR: f32 = 14.0
+priv const POPOVER_SHADOW_DY: f32 = 6.0
+priv const POPOVER_SHADOW_ALPHA: f32 = 0.24
+priv const POPOVER_BORDER_ALPHA: f32 = 0.35
+priv const POPOVER_SCRIM_DARK_ALPHA: f32 = 0.22
+priv const POPOVER_SCRIM_LIGHT_ALPHA: f32 = 0.12
+
+/// Cross-axis alignment of a [[popover]] (and [[menu_with]]) panel along its chosen side.
+@derive(Copy, Eq, Hash, Show)
+pub enum PopoverAlign {
+    Start
+    Center
+    End
+}
+
+impl std.Default for ui.kit.PopoverAlign {
+    fn default() -> ui.kit.PopoverAlign { ui.kit.PopoverAlign.Start }
+}
+
+/// Edge preference for overlay placement in [[popover]], [[tooltip_with]], and [[menu_with]].
+@derive(Copy, Eq, Hash, Show)
+pub enum PopoverSide {
+    Top
+    Bottom
+    Left
+    Right
+}
+
+impl std.Default for ui.kit.PopoverSide {
+    fn default() -> ui.kit.PopoverSide { ui.kit.PopoverSide.Bottom }
+}
+
+/// Presentation and dismissal configuration for [[popover]].
+///
+/// Non-positive or non-finite `width` hugs content; non-positive or non-finite `max_height`
+/// leaves height unconstrained. Negative or non-finite `radius` and `pad` clamp to `0.0`.
+/// When `anchor` is `.Some(rect)` the panel is placed beside that node rect using
+/// `side`/`align` and the viewport margin, instead of against the viewport edge.
+/// `scrim` controls whether outside-click dismissal paints the dimming backdrop (the
+/// transparent click-catching backdrop remains whenever `dismiss_on_outside` is true).
+@derive(Copy, Eq, Show)
+pub struct PopoverConfig {
+    pub width: f32 = 280.0
+    pub max_height: f32 = 360.0
+    pub radius: f32 = 8.0
+    pub pad: f32 = 12.0
+    pub side: PopoverSide = .Bottom
+    pub align: PopoverAlign = .Start
+    pub dismiss_on_outside: bool = true
+    pub dismiss_on_escape: bool = true
+    pub scrim: bool = true
+    pub anchor: Option<ui.Rect> = .None
+}
+
+/// Controlled open/closed state for a [[popover]].
+@derive(Copy, Eq, Hash, Show, std.Default)
+pub struct PopoverState {
+    pub open: bool = false
+}
+
+/// Creates a closed [[PopoverState]].
+pub fn popover_state() -> PopoverState {
+    PopoverState.new()
+}
+
+/// Creates a closed [[PopoverState]].
+pub fn PopoverState.new() -> PopoverState {
+    PopoverState { open: false }
+}
+
+/// Sets whether `s` is open.
+pub fn PopoverState.set_open(mut s: PopoverState, open: bool) {
+    s.open = open
+}
+
+/// Opens `s`.
+pub fn popover_open(mut s: PopoverState) {
+    s.set_open(true)
+}
+
+/// Closes `s`.
+pub fn popover_close(mut s: PopoverState) {
+    s.close()
+}
+
+/// Flips `s` between open and closed.
+pub fn popover_toggle(mut s: PopoverState) {
+    s.toggle()
+}
+
+/// Flips `s` between open and closed.
+pub fn PopoverState.toggle(mut s: PopoverState) {
+    s.open = !s.open
+}
+
+/// Closes `s`.
+pub fn PopoverState.close(mut s: PopoverState) {
+    s.open = false
+}
+
+/// Spacer edges around the panel: `*_fill` edges take the remaining space, while `*_pt`
+/// edges leave a fixed offset from that side of the padded viewport frame.
+@derive(Copy)
+priv struct PopoverEdges {
+    top_fill: bool = false
+    top_pt: f32 = 0.0
+    bottom_fill: bool = false
+    bottom_pt: f32 = 0.0
+    left_fill: bool = false
+    left_pt: f32 = 0.0
+    right_fill: bool = false
+    right_pt: f32 = 0.0
+}
+
+/// Returns whether `(top, bottom, left, right)` flex spacers should be inserted for `(side, align)`.
+priv fn popover_spacers(side: PopoverSide, align: PopoverAlign) -> (bool, bool, bool, bool) {
+    let lead = align is .Center | .End
+    let trail = align is .Start | .Center
+    match side {
+        PopoverSide.Top => (false, true, lead, trail)
+        PopoverSide.Bottom => (true, false, lead, trail)
+        PopoverSide.Left => (lead, trail, false, true)
+        PopoverSide.Right => (lead, trail, true, false)
+    }
+}
+
+priv fn popover_finite(v: f32, fallback: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { fallback }
+}
+
+priv fn popover_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    std.num.min<f32>(hi, std.num.max<f32>(lo, v))
+}
+
+/// Computes absolute placement edges from an anchor rect, choosing `side`/`align` and
+/// clamping to the padded viewport. Hiding any overflow past the far edge is left to layout/normal
+/// popover sizing.
+priv fn popover_anchor_edges(config: PopoverConfig, vw: f32, vh: f32, panel_w_pt: f32, max_h_pt: f32) -> PopoverEdges {
+    let .Some(anchor) = config.anchor else {
+        let (pt, pb, pl, pr) = popover_spacers(config.side, config.align)
+        return PopoverEdges { top_fill: pt, bottom_fill: pb, left_fill: pl, right_fill: pr }
+    }
+    let m = POPOVER_MARGIN
+    let gap = POPOVER_GAP
+    let inner_w = std.num.max<f32>(0.0, popover_finite(vw, 0.0) - 2.0 * m)
+    let inner_h = std.num.max<f32>(0.0, popover_finite(vh, 0.0) - 2.0 * m)
+    let ax = popover_finite(anchor.x, 0.0) - m
+    let ay = popover_finite(anchor.y, 0.0) - m
+    let aw = std.num.max<f32>(0.0, popover_finite(anchor.w, 0.0))
+    let ah = std.num.max<f32>(0.0, popover_finite(anchor.h, 0.0))
+    let right_gap = popover_clamp(inner_w - (ax + aw), 0.0, inner_w)
+    let bottom_gap = popover_clamp(inner_h - (ay + ah), 0.0, inner_h)
+
+    let horiz: (bool, f32, bool, f32) = match config.align {
+        PopoverAlign.Start => (false, popover_clamp(ax, 0.0, inner_w), true, 0.0),
+        PopoverAlign.End => (true, 0.0, false, right_gap),
+        PopoverAlign.Center => if panel_w_pt > 0.0 {
+            let span = std.num.max<f32>(0.0, inner_w - panel_w_pt)
+            let left = popover_clamp(ax + (aw - panel_w_pt) * 0.5, 0.0, span)
+            (false, left, true, 0.0)
+        } else {
+            (false, popover_clamp(ax, 0.0, inner_w), true, 0.0)
+        },
+    }
+    let vert: (bool, f32, bool, f32) = match config.align {
+        PopoverAlign.Start => (false, popover_clamp(ay, 0.0, inner_h), true, 0.0),
+        PopoverAlign.End => (true, 0.0, false, bottom_gap),
+        PopoverAlign.Center => (false, popover_clamp(ay, 0.0, inner_h), true, 0.0),
+    }
+    let (left_fill, left_pt, right_fill, right_pt) = horiz
+    let (top_fill, top_pt, bottom_fill, bottom_pt) = vert
+    match config.side {
+        PopoverSide.Bottom => {
+            let below = popover_clamp(ay + ah + gap, 0.0, inner_h)
+            PopoverEdges {
+                top_fill: false, top_pt: below, bottom_fill: true, bottom_pt: 0.0
+                left_fill, left_pt, right_fill, right_pt
+            }
+        }
+        PopoverSide.Top => {
+            let above = popover_clamp(inner_h - (ay - gap), 0.0, inner_h)
+            PopoverEdges {
+                top_fill: true, top_pt: 0.0, bottom_fill: false, bottom_pt: above
+                left_fill, left_pt, right_fill, right_pt
+            }
+        }
+        PopoverSide.Right => {
+            let right = popover_clamp(ax + aw + gap, 0.0, inner_w)
+            PopoverEdges {
+                top_fill, top_pt, bottom_fill, bottom_pt
+                left_fill: false, left_pt: right, right_fill: true, right_pt: 0.0
+            }
+        }
+        PopoverSide.Left => {
+            let left = popover_clamp(inner_w - (ax - gap), 0.0, inner_w)
+            PopoverEdges {
+                top_fill, top_pt, bottom_fill, bottom_pt
+                left_fill: true, left_pt: 0.0, right_fill: false, right_pt: left
+            }
+        }
+    }
+}
+
+/// Renders a themed overlay popover panel when `open` is true.
+///
+/// Returns immediately without declaring any nodes when `open` is false. All colors derive from
+/// `kit_theme(theme)` and `Color.with_alpha(...)`. When `config.dismiss_on_outside` is true, a full-bleed
+/// decorative backdrop button emits `on_close.clone()` and blocks background hits; when false,
+/// hits outside the panel pass through.
+@inline
+pub fn popover<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    theme: ui.tokens.Theme,
+    config: PopoverConfig,
+    move on_close: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    if !open {
+        let _ = move on_close
+        return
+    }
+    let t = kit_theme(theme)
+    let border = t.subtle.with_alpha(POPOVER_BORDER_ALPHA)
+    let radius = ui.nonneg_f32(config.radius)
+    let pad = ui.nonneg_f32(config.pad)
+    let w_pt = ui.nonneg_f32(config.width)
+    let max_h_pt = ui.nonneg_f32(config.max_height)
+    let panel_w: ui.Sizing = if w_pt > 0.0 { .Fixed { pt: w_pt } } else { .Hug }
+    let has_max_h = max_h_pt > 0.0
+    let vp = v.vp()
+    let edges = popover_anchor_edges(config, vp.w, vp.h, w_pt, max_h_pt)
+
+    let scrim_alpha: f32 = if theme is .Dark { POPOVER_SCRIM_DARK_ALPHA } else { POPOVER_SCRIM_LIGHT_ALPHA }
+    let scrim_bg: Option<ui.Color> = if config.dismiss_on_outside && config.scrim {
+        .Some(kit_theme(.Dark).bg.with_alpha(scrim_alpha))
+    } else {
+        .None
+    }
+    let stack_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: config.dismiss_on_outside
+        bg: scrim_bg
+    })
+    v.stack(key, ui.Box { style: stack_st, w: .Fill, h: .Fill }, |mut v| {
+        if config.dismiss_on_escape {
+            v.key(.Escape, ui.Mods {}, on_close.clone())
+        }
+        if config.dismiss_on_outside {
+            let backdrop_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                pad: ui.Insets.zero()
+            })
+            v.rect("backdrop", ui.Box { style: backdrop_st, w: .Fill, h: .Fill })
+            v.on_click(on_close.clone())
+            v.decorative()
+        }
+        let frame_st = v.style(ui.Style { pad: ui.Insets.all(POPOVER_MARGIN) })
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, style: frame_st }, |mut v| {
+            if edges.top_fill {
+                v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            } else if edges.top_pt > 0.0 {
+                v.spacer("top", .Fixed { pt: 0.0 }, .Fixed { pt: edges.top_pt })
+            }
+            v.row("middle", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                if edges.left_fill {
+                    v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                } else if edges.left_pt > 0.0 {
+                    v.spacer("left", .Fixed { pt: edges.left_pt }, .Fixed { pt: 0.0 })
+                }
+                let panel_st = v.style(ui.Style {
+                    overlay: true
+                    blocks_input: true
+                    bg: .Some(t.surface)
+                    border_w: 1.0
+                    border: .Some(border)
+                    radius
+                    corners: if radius > 0.0 { .Rounded } else { .Sharp }
+                    pad: ui.Insets.all(pad)
+                    shadow_blur: POPOVER_SHADOW_BLUR
+                    shadow_dy: POPOVER_SHADOW_DY
+                    shadow_alpha: POPOVER_SHADOW_ALPHA
+                    clip_children: has_max_h
+                })
+                let panel_box = ui.Box {
+                    style: panel_st
+                    w: panel_w
+                    h: .Hug
+                    max_h: max_h_pt
+                    gap: POPOVER_GAP
+                }
+                v.col("panel", panel_box, |mut v| {
+                    v.describe(ui.EXPANDED, "popover")
+                    body(mut v)
+                })
+                if edges.right_fill {
+                    v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+                } else if edges.right_pt > 0.0 {
+                    v.spacer("right", .Fixed { pt: edges.right_pt }, .Fixed { pt: 0.0 })
+                }
+            })
+            if edges.bottom_fill {
+                v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+            } else if edges.bottom_pt > 0.0 {
+                v.spacer("bottom", .Fixed { pt: 0.0 }, .Fixed { pt: edges.bottom_pt })
+            }
+        })
+    })
+}

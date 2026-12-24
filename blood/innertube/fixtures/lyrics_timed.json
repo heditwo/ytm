@@ -1,0 +1,261 @@
+{
+ "contents": {
+  "elementRenderer": {
+   "newElement": {
+    "type": {
+     "componentType": {
+      "model": {
+       "timedLyricsModel": {
+        "lyricsData": {
+         "timedLyricsData": [
+          {
+           "lyricLine": "♪",
+           "cueRange": {
+            "startTimeMilliseconds": "0",
+            "endTimeMilliseconds": "31650",
+            "metadata": {
+             "id": "0"
+            }
+           }
+          },
+          {
+           "lyricLine": "Like the legend of the phoenix",
+           "cueRange": {
+            "startTimeMilliseconds": "31650",
+            "endTimeMilliseconds": "35840",
+            "metadata": {
+             "id": "1"
+            }
+           }
+          },
+          {
+           "lyricLine": "All ends with beginnings",
+           "cueRange": {
+            "startTimeMilliseconds": "35840",
+            "endTimeMilliseconds": "40200",
+            "metadata": {
+             "id": "2"
+            }
+           }
+          },
+          {
+           "lyricLine": "What keeps the planet spinning",
+           "cueRange": {
+            "startTimeMilliseconds": "40200",
+            "endTimeMilliseconds": "44240",
+            "metadata": {
+             "id": "3"
+            }
+           }
+          },
+          {
+           "lyricLine": "The force from the beginning (huh, look)",
+           "cueRange": {
+            "startTimeMilliseconds": "44240",
+            "endTimeMilliseconds": "47100",
+            "metadata": {
+             "id": "4"
+            }
+           }
+          },
+          {
+           "lyricLine": "We've come too far",
+           "cueRange": {
+            "startTimeMilliseconds": "49610",
+            "endTimeMilliseconds": "53090",
+            "metadata": {
+             "id": "5"
+            }
+           }
+          },
+          {
+           "lyricLine": "To give up who we are",
+           "cueRange": {
+            "startTimeMilliseconds": "53090",
+            "endTimeMilliseconds": "57550",
+            "metadata": {
+             "id": "6"
+            }
+           }
+          },
+          {
+           "lyricLine": "So let's raise the bar",
+           "cueRange": {
+            "startTimeMilliseconds": "57550",
+            "endTimeMilliseconds": "61320",
+            "metadata": {
+             "id": "7"
+            }
+           }
+          },
+          {
+           "lyricLine": "And our cups to the stars",
+           "cueRange": {
+            "startTimeMilliseconds": "61320",
+            "endTimeMilliseconds": "66420",
+            "metadata": {
+             "id": "8"
+            }
+           }
+          },
+          {
+           "lyricLine": "She's up all night 'til the sun",
+           "cueRange": {
+            "startTimeMilliseconds": "66420",
+            "endTimeMilliseconds": "68640",
+            "metadata": {
+             "id": "9"
+            }
+           }
+          },
+          {
+           "lyricLine": "I'm up all night to get some",
+           "cueRange": {
+            "startTimeMilliseconds": "68640",
+            "endTimeMilliseconds": "70790",
+            "metadata": {
+             "id": "10"
+            }
+           }
+          },
+          {
+           "lyricLine": "She's up all night for good fun",
+           "cueRange": {
+            "startTimeMilliseconds": "70790",
+            "endTimeMilliseconds": "72550",
+            "metadata": {
+             "id": "11"
+            }
+           }
+          },
+          {
+           "lyricLine": "I'm up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "72550",
+            "endTimeMilliseconds": "74680",
+            "metadata": {
+             "id": "12"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night 'til the sun",
+           "cueRange": {
+            "startTimeMilliseconds": "74680",
+            "endTimeMilliseconds": "76740",
+            "metadata": {
+             "id": "13"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get some",
+           "cueRange": {
+            "startTimeMilliseconds": "76740",
+            "endTimeMilliseconds": "78840",
+            "metadata": {
+             "id": "14"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night for good fun",
+           "cueRange": {
+            "startTimeMilliseconds": "78840",
+            "endTimeMilliseconds": "80800",
+            "metadata": {
+             "id": "15"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "80800",
+            "endTimeMilliseconds": "82790",
+            "metadata": {
+             "id": "16"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "82790",
+            "endTimeMilliseconds": "84850",
+            "metadata": {
+             "id": "17"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "84850",
+            "endTimeMilliseconds": "87240",
+            "metadata": {
+             "id": "18"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "87240",
+            "endTimeMilliseconds": "89310",
+            "metadata": {
+             "id": "19"
+            }
+           }
+          },
+          {
+           "lyricLine": "We're up all night to get lucky",
+           "cueRange": {
+            "startTimeMilliseconds": "89310",
+            "endTimeMilliseconds": "92080",
+            "metadata": {
+             "id": "20"
+            }
+           }
+          },
+          {
+           "lyricLine": "♪",
+           "cueRange": {
+            "startTimeMilliseconds": "92080",
+            "endTimeMilliseconds": "98030",
+            "metadata": {
+             "id": "21"
+            }
+           }
+          },
+          {
+           "lyricLine": "The present has no ribbon",
+           "cueRange": {
+            "startTimeMilliseconds": "98030",
+            "endTimeMilliseconds": "102160",
+            "metadata": {
+             "id": "22"
+            }
+           }
+          },
+          {
+           "lyricLine": "Your gift keeps on giving",
+           "cueRange": {
+            "startTimeMilliseconds": "102160",
+            "endTimeMilliseconds": "106650",
+            "metadata": {
+             "id": "23"
+            }
+           }
+          }
+         ],
+         "sourceMessage": "Source: Musixmatch"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

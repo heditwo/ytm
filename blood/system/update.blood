@@ -1,0 +1,503 @@
+/// Self-update checks against GitHub releases and verified download into the cache.
+namespace ytm.system
+
+pub const UPDATE_URL_ENV: str = "YTM_UPDATE_URL"
+/// The Rust app has its releases in the same repository, so `releases/latest` can be one of those.
+pub const DEFAULT_RELEASE_URL: str = "https://api.github.com/repos/heditwo/ytm/releases?per_page=100"
+/// Tags of this app's releases are `blood-vX.Y.Z`; the Rust app uses `vX.Y.Z`.
+pub const TAG_PREFIX: str = "blood-v"
+pub const CURRENT_VERSION: str = "0.1.0"
+pub const SHA256SUMS: str = "SHA256SUMS"
+pub const USER_AGENT_VALUE: str = "ytm/0.1.0"
+/// The Windows zip is over 80 MB with libmpv and yt-dlp; the HTTP client's own limit is lower.
+pub const MAX_ARCHIVE_BYTES: u64 = 536870912u64
+pub const LINUX_ASSET_NAME: str = "ytm-blood-linux-x86_64.tar.gz"
+
+pub struct UpdateError {
+    pub message: str
+}
+
+pub struct Release {
+    pub version: str
+    pub tag: str
+    pub notes_url: str
+    pub asset_name: str
+    pub asset_url: str
+    pub checksums_url: Option<str>
+}
+
+pub enum UpdateState {
+    Idle
+    Checking
+    Available { release: Release }
+    Downloading { pct: u8 }
+    Ready { release: Release }
+    NotifyOnly { release: Release }
+    Error { message: str }
+}
+
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub prerelease: Option<str>
+}
+
+@derive(std.Json)
+priv struct ReleaseAsset {
+    name: str = ""
+    browser_download_url: str = ""
+}
+
+@derive(std.Json)
+priv struct ReleaseJson {
+    tag_name: str = ""
+    html_url: str = ""
+    draft: bool = false
+    prerelease: bool = false
+    assets: Vec<ReleaseAsset> = []
+}
+
+pub fn current_version() -> str {
+    CURRENT_VERSION
+}
+
+priv fn find_byte(s: str, target: u8) -> u64 {
+    for i in 0u64..s.len() {
+        if s.byte(i) == target { return i }
+    }
+    s.len()
+}
+
+pub fn parse_version(text: str) -> Option<Version> {
+    let t = text.trim().clone()
+    if t.len() == 0 { return .None }
+    let start: u64 = if t.byte(0u64) == 118u8 || t.byte(0u64) == 86u8 { 1u64 } else { 0u64 }
+    if start >= t.len() { return .None }
+    let body = t[start..t.len()].clone()
+    let sep = body.len()
+    for i in 0u64..body.len() {
+        let b = body.byte(i)
+        if b == 45u8 || b == 43u8 {
+            sep = i
+            break
+        }
+    }
+    let core = body[0u64..sep].clone()
+    let prerelease: Option<str> = .None
+    if sep < body.len() {
+        let suffix = body[sep..body.len()].clone()
+        if suffix.starts_with("-") {
+            let rest = suffix[1u64..suffix.len()].clone()
+            let plus = find_byte(rest, 43u8)
+            let pre = rest[0u64..plus].clone()
+            if pre.len() > 0 { prerelease = .Some(pre) }
+        }
+    }
+    let parts = core.split(".")
+    if parts.len() != 3u64 { return .None }
+    let p0 = (parts.get_cloned(0u64) ?? "").clone()
+    let p1 = (parts.get_cloned(1u64) ?? "").clone()
+    let p2 = (parts.get_cloned(2u64) ?? "").clone()
+    let major = try { std.num.parse_u64(p0)? } catch {
+        std.Malformed { .. } => return Option.None,
+        std.Overflow { .. } => return Option.None,
+    }
+    let minor = try { std.num.parse_u64(p1)? } catch {
+        std.Malformed { .. } => return Option.None,
+        std.Overflow { .. } => return Option.None,
+    }
+    let patch = try { std.num.parse_u64(p2)? } catch {
+        std.Malformed { .. } => return Option.None,
+        std.Overflow { .. } => return Option.None,
+    }
+    .Some(Version { major, minor, patch, prerelease })
+}
+
+/// The version in a `blood-vX.Y.Z` tag; None for every other tag.
+pub fn parse_tag_version(tag: str) -> Option<Version> {
+    if !tag.starts_with(TAG_PREFIX) { return .None }
+    let rest = tag[TAG_PREFIX.len()..tag.len()].clone()
+    // parse_version also takes a leading v, which would accept blood-vv1.2.3.
+    if rest.is_empty() || !std.text.is_ascii_digit(rest.byte(0u64)) { return .None }
+    parse_version(rest)
+}
+
+pub fn version_text(v: Version) -> str {
+    let s = "${v.major}.${v.minor}.${v.patch}"
+    match v.prerelease {
+        Option.Some(pre) => { s.push("-"); s.push(pre); s },
+        Option.None => s,
+    }
+}
+
+pub fn str_compare(a: str, b: str) -> i32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0u64..n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y { return -1i32 } else if x > y { return 1i32 }
+    }
+    if a.len() == b.len() { 0i32 } else if a.len() < b.len() { -1i32 } else { 1i32 }
+}
+
+pub fn compare_versions(a: Version, b: Version) -> i32 {
+    if a.major != b.major { return if a.major < b.major { -1i32 } else { 1i32 } }
+    if a.minor != b.minor { return if a.minor < b.minor { -1i32 } else { 1i32 } }
+    if a.patch != b.patch { return if a.patch < b.patch { -1i32 } else { 1i32 } }
+    let pa = a.prerelease.clone()
+    let pb = b.prerelease.clone()
+    match (pa, pb) {
+        (Option.None, Option.None) => 0i32,
+        (Option.None, Option.Some(_)) => 1i32,
+        (Option.Some(_), Option.None) => -1i32,
+        (Option.Some(x), Option.Some(y)) => str_compare(x, y),
+    }
+}
+
+priv fn asset_url(release: ReleaseJson, name: str) -> Option<str> {
+    for asset in release.assets {
+        if asset.name == name && !asset.browser_download_url.is_empty() { return .Some(asset.browser_download_url.clone()) }
+    }
+    .None
+}
+
+/// `release` as an update from `current`. None for drafts, prereleases, the Rust app's releases, a
+/// release without `asset_name`, and versions that are not newer.
+priv fn as_update(release: ReleaseJson, current: Version, asset_name: str) -> Option<(Version, Release)> {
+    if release.draft || release.prerelease { return .None }
+    let version = parse_tag_version(release.tag_name) ?? return .None
+    if compare_versions(version, current) <= 0i32 { return .None }
+    let url = asset_url(release, asset_name) ?? return .None
+    let notes = if release.html_url.is_empty() {
+        "https://github.com/heditwo/ytm/releases/tag/${release.tag_name}"
+    } else {
+        release.html_url.clone()
+    }
+    let found = Release {
+        version: version_text(version),
+        tag: release.tag_name.clone(),
+        notes_url: notes,
+        asset_name: asset_name.clone(),
+        asset_url: url,
+        checksums_url: asset_url(release, SHA256SUMS),
+    }
+    .Some((version, found))
+}
+
+/// The newest update in GitHub's release JSON: a list of releases, or one release.
+pub fn parse_release_json(text: str, current: str, asset_name: str) -> Option<Release> fails { UpdateError } {
+    let releases: Vec<ReleaseJson> = try {
+        if text.trim().starts_with("[") {
+            std.json.decode<Vec<ReleaseJson>>(text)?
+        } else {
+            let one: Vec<ReleaseJson> = [std.json.decode<ReleaseJson>(text)?]
+            one
+        }
+    } catch {
+        std.json.Bad { .. } => fail UpdateError { message: "bad release json" },
+    }
+    let newest = match parse_version(current) {
+        Option.Some(v) => v,
+        Option.None => fail UpdateError { message: "bad running version ${current}" },
+    }
+    let best: Option<Release> = .None
+    for release in releases {
+        if as_update(release, newest, asset_name) is .Some((version, found)) {
+            newest = version
+            best = .Some(found)
+        }
+    }
+    best
+}
+
+pub fn download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
+    match total {
+        Option.Some(t) if t > 0u64 => {
+            let d = if downloaded < t { downloaded } else { t }
+            let pct = (d.to_f64() * 100.0 / t.to_f64()).to_u8()
+            .Some(pct)
+        },
+        _ => .None,
+    }
+}
+
+pub fn sha256_file(path: str) -> str needs { std.sys.Fs } fails { UpdateError } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, path: p } => fail UpdateError { message: "Couldn't read ${p}: ${kind.message()}" },
+    }
+    let digest = std.crypto.sha256(bytes.view_of())
+    std.enc.hex_str(digest)
+}
+
+pub fn verify_sha256(path: str, expected: str) -> () needs { std.sys.Fs } fails { UpdateError } {
+    let actual = sha256_file(path)?
+    let exp = expected.trim().clone()
+    if exp.len() == actual.len() && ascii_eq_ignore_case(exp, actual) { return () }
+    fail UpdateError { message: "checksum mismatch for ${path}: expected ${exp}, got ${actual}" }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        let x = lower_ascii(a.byte(i))
+        let y = lower_ascii(b.byte(i))
+        if x != y { return false }
+    }
+    true
+}
+
+priv fn lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn valid_hex(hash: str) -> bool {
+    if hash.len() != 64u64 { return false }
+    for i in 0u64..hash.len() {
+        let b = hash.byte(i)
+        let digit = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+        if !digit { return false }
+    }
+    true
+}
+
+pub fn checksum_for(sums: str, filename: str) -> Option<str> {
+    for raw in sums.lines() {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let tokens = std.text.split_whitespace(line)
+        if tokens.len() < 2u64 { continue }
+        let hash = (tokens.get_cloned(0u64) ?? "").clone()
+        let name0 = (tokens.get_cloned(1u64) ?? "").clone()
+        let name1 = if name0.starts_with("*") { name0[1u64..name0.len()].clone() } else { name0.clone() }
+        let name = if name1.starts_with("./") { name1[2u64..name1.len()].clone() } else { name1.clone() }
+        if name != filename { continue }
+        if !valid_hex(hash) { return .None }
+        let out = ""
+        for i in 0u64..hash.len() {
+            let b = lower_ascii(hash.byte(i))
+            if b < 128u8 { out.push_byte(b) }
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+pub fn release_url() -> str needs { std.sys.Env } {
+    let url = std.sys.Env.var_non_empty(UPDATE_URL_ENV) ?? ""
+    if url.trim().is_empty() { DEFAULT_RELEASE_URL } else { url }
+}
+
+/// Downloads a release archive, with no limit on the total time but one on stalls.
+priv fn fetch_archive(url: str) -> Vec<u8> needs { Native, http.Client } fails { UpdateError } {
+    let req = http.ClientRequest.get(url)
+        .with_max_response_bytes(MAX_ARCHIVE_BYTES)
+        .with_timeout(http.ClientTimeout.streaming())
+    fetch_request(move req, Option.None)?
+}
+
+priv fn fetch_bytes(url: str, accept: Option<str>) -> Vec<u8> needs { Native, http.Client } fails { UpdateError } {
+    fetch_request(http.ClientRequest.get(url), accept)?
+}
+
+priv fn fetch_request(move req: http.ClientRequest, accept: Option<str>) -> Vec<u8> needs { Native, http.Client } fails { UpdateError } {
+    let url = req.url.clone()
+    if std.os.target() is .Windows {
+        let got = Native.fetch(url, USER_AGENT_VALUE, accept ?? "", req.max_response_bytes)
+        if got.status < 0i32 { fail UpdateError { message: "request failed for ${url} (Windows error ${-got.status})" } }
+        if got.status < 200i32 || got.status >= 300i32 { fail UpdateError { message: "HTTP ${got.status} for ${url}" } }
+        return got.body.clone()
+    }
+    let with_ua = try { req.with_header("user-agent", USER_AGENT_VALUE)? } catch {
+        _ => fail UpdateError { message: "invalid user-agent header" },
+    }
+    let with_accept = match accept {
+        Option.Some(value) => try { with_ua.with_header("accept", value)? } catch {
+            _ => fail UpdateError { message: "invalid accept header" },
+        },
+        Option.None => with_ua,
+    }
+    // GitHub answers asset downloads with a redirect, which the client does not follow by itself.
+    let res = try { http.execute_with_redirects(with_accept, http.RedirectConfig {})? } catch {
+        _ => fail UpdateError { message: "request failed for ${url}" },
+    }
+    if res.status < 200u16 || res.status >= 300u16 {
+        fail UpdateError { message: "HTTP ${res.status} for ${url}" }
+    }
+    res.body.clone()
+}
+
+priv fn fetch_text(url: str, accept: Option<str>) -> str needs { Native, http.Client } fails { UpdateError } {
+    let bytes = fetch_bytes(url, accept)?
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => fail UpdateError { message: "response is not UTF-8" } }
+}
+
+pub fn check_for_version(current: str, asset_name: str) -> Option<Release> needs { Native, http.Client, std.sys.Env } fails { UpdateError } {
+    let url = release_url()
+    let text = fetch_text(url, .Some("application/vnd.github+json"))?
+    let found = parse_release_json(text, current, asset_name)?
+    found
+}
+
+pub fn check_latest() -> Option<Release> needs { Native, http.Client, std.sys.Env } fails { UpdateError } {
+    let found = check_for_version(CURRENT_VERSION, asset_name_for(std.os.target()))?
+    found
+}
+
+pub fn download_verified(release: Release, dir: str) -> str needs { Native, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { UpdateError } {
+    let checksums_url = match release.checksums_url {
+        Option.Some(u) => u,
+        Option.None => fail UpdateError { message: "no ${SHA256SUMS} asset in release ${release.version}" },
+    }
+    let sums = fetch_text(checksums_url, Option.None)?
+    let expected = match checksum_for(sums, release.asset_name) {
+        Option.Some(e) => e,
+        Option.None => fail UpdateError { message: "no ${SHA256SUMS} entry for ${release.asset_name}" },
+    }
+    let archive = fetch_archive(release.asset_url)?
+    ytm.auth.ensure_private_dir(dir) catch {
+        std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't create ${path}: ${kind.message()}" },
+    }
+    let stamp = std.sys.Clock.now()
+    let tmp = std.path.join(dir, ".${release.asset_name}.part-${std.sys.Process.pid()}-${stamp}")
+    ytm.auth.write_private_bytes(tmp, archive.view_of()) catch {
+        std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't write ${path}: ${kind.message()}" },
+    }
+    let verify_error = try {
+        verify_sha256(tmp, expected)?
+        ""
+    } catch {
+        UpdateError { message } => message,
+    }
+    if !verify_error.is_empty() {
+        let _ = try { std.sys.Fs.remove_tree(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        fail UpdateError { message: verify_error }
+    }
+    let final_path = std.path.join(dir, release.asset_name)
+    let _ = try { std.sys.Fs.remove_tree(final_path)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.rename(tmp, final_path) catch {
+        std.sys.IoError { kind, path } => {
+            let _ = try { std.sys.Fs.remove_tree(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            fail UpdateError { message: "Couldn't save ${path}: ${kind.message()}" }
+        },
+    }
+    final_path
+}
+
+pub fn state_for_release(move release: Release, mode: InstallMode) -> UpdateState {
+    if mode is InstallMode.NotifyOnly { UpdateState.NotifyOnly { release } } else { UpdateState.Available { release } }
+}
+
+pub fn state_downloading(downloaded: u64, total: Option<u64>) -> UpdateState {
+    UpdateState.Downloading { pct: download_percent(downloaded, total) ?? 0u8 }
+}
+
+pub fn state_ready(move release: Release) -> UpdateState {
+    UpdateState.Ready { release }
+}
+
+pub fn current_install_mode() -> InstallMode needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let dir = ytm.auth.exe_dir() ?? return InstallMode.NotifyOnly
+        return windows_install_mode_for(dir_writable(dir))
+    }
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return InstallMode.NotifyOnly }
+    install_mode_for(exe, true)
+}
+priv fn find_ytm_binary(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return Option.None }
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        if e.kind is std.sys.FileKind.Dir {
+            if find_ytm_binary(path) is Option.Some(found) { return Option.Some(found) }
+        } else if e.kind is std.sys.FileKind.File && e.name == "ytm" {
+            return Option.Some(path)
+        }
+    }
+    Option.None
+}
+
+priv fn write_executable(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { UpdateError } {
+    let f = std.sys.AtomicFile.create(path, 0o755) catch {
+        std.sys.IoError { kind, path: p } => fail UpdateError { message: "Couldn't write ${p}: ${kind.message()}" },
+    }
+    std.sys.AtomicFile.write_all(f, bytes) catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.AtomicFile.abort(move f)
+            fail UpdateError { message: "Couldn't write ${p}: ${kind.message()}" }
+        },
+    }
+    std.sys.AtomicFile.commit(move f) catch {
+        std.sys.IoError { kind, path: p } => fail UpdateError { message: "Couldn't replace ${p}: ${kind.message()}" },
+    }
+}
+
+/// Replaces target_exe with the ytm binary from a verified linux tar.gz archive.
+pub fn install_linux_archive(archive: str, target_exe: str) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { UpdateError } {
+    let parent = match std.path.parent_view(target_exe.clone()) {
+        Option.Some(v) => v.to_owned(),
+        Option.None => fail UpdateError { message: "no parent folder for ${target_exe}" },
+    }
+    let temp = std.path.join(parent, ".ytm-update-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir_mode(temp, 0o700) catch {
+        std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't create ${path}: ${kind.message()}" },
+    }
+    let result: Result<(), UpdateError> = try {
+        let cmd = std.sys.command("tar")
+        std.sys.arg(mut cmd, "-xzf")
+        std.sys.arg(mut cmd, archive)
+        std.sys.arg(mut cmd, "-C")
+        std.sys.arg(mut cmd, temp)
+        let out = try {
+            std.sys.Process.run_status(cmd)?
+        } catch {
+            std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't run tar: ${path}: ${kind.message()}" },
+        }
+        match out.status {
+            std.sys.Exit.Code { code: 0u8 } => (),
+            _ => fail UpdateError { message: "tar failed extracting ${archive}" },
+        }
+        let binary = match find_ytm_binary(temp) {
+            Option.Some(b) => b,
+            Option.None => fail UpdateError { message: "no ytm binary in ${archive}" },
+        }
+        let bytes = std.sys.Fs.read(binary) catch {
+            std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't read ${path}: ${kind.message()}" },
+        }
+        write_executable(target_exe, bytes.view_of())?
+        Result.Ok(())
+    } catch {
+        UpdateError { message } => Result.Err(UpdateError { message }),
+    }
+    let _ = try { std.sys.Fs.remove_tree(temp)?; true } catch { std.sys.IoError { .. } => false }
+    match result {
+        Result.Ok(()) => (),
+        Result.Err(err) => fail err,
+    }
+}
+
+/// Downloads and verifies a release archive into the updates cache, then installs it.
+pub fn download_and_install(release: Release, target_exe: str) -> () needs { Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { UpdateError } {
+    let dir = ytm.auth.updates_cache_dir()
+    let archive = download_verified(release, dir)?
+    let result: Result<(), UpdateError> = try {
+        if std.os.target() is .Windows {
+            let dir = match ytm.auth.exe_dir() {
+                Option.Some(d) => d,
+                Option.None => fail UpdateError { message: "no parent folder for ${target_exe}" },
+            }
+            install_windows_archive(windows_tar(), archive, dir)?
+        } else {
+            install_linux_archive(archive, target_exe)?
+        }
+        Result.Ok(())
+    } catch {
+        UpdateError { message } => Result.Err(UpdateError { message }),
+    }
+    let _ = try { std.sys.Fs.remove_tree(archive)?; true } catch { std.sys.IoError { .. } => false }
+    match result {
+        Result.Ok(()) => (),
+        Result.Err(err) => fail err,
+    }
+}
+

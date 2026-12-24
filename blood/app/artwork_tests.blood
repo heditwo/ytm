@@ -1,0 +1,152 @@
+namespace ytm
+
+priv fn shelf_of(name: str, songs: bool, count: u64) -> ytm.model.Shelf {
+    let items: Vec<ytm.model.ShelfItem> = []
+    for i in 0u64..count {
+        let url: Option<str> = .Some("https://yt3.googleusercontent.com/$name$i=w160-h160-l90-rj")
+        items.push(if songs {
+            ytm.model.ShelfItem.Song { track: ytm.model.Track { id: "$name$i", title: "", artists: "", cover: url } }
+        } else {
+            ytm.model.ShelfItem.Coll { collection: ytm.model.Collection { id: "$name$i", kind: .Playlist, title: "", subtitle: "", cover: url } }
+        })
+    }
+    ytm.model.Shelf { title: name.clone(), items: move items }
+}
+
+/// Runs the queue with a fetcher that fails each cover in `flaky` once.
+priv fn settle(mut s: AppState, flaky: str) -> u64 {
+    let cmds = ui.Cmds.new<Msg>()
+    let most = 0u64
+    let failed = false
+    loop {
+        sync_artwork(mut s)
+        if s.art_in_flight > most { most = s.art_in_flight }
+        let jobs = std.mem.replace(mut s.jobs, [])
+        if jobs.is_empty() { break }
+        for job in jobs {
+            if job is .Artwork { key } {
+                if !failed && !flaky.is_empty() && key.contains(flaky) {
+                    failed = true
+                    on(mut s, Msg.ArtworkFailed { url: key.clone() }, mut cmds)
+                } else {
+                    on(mut s, Msg.ArtworkLoaded { url: key.clone(), w: 1u32, h: 1u32, rgba: [0u8, 0u8, 0u8, 0u8] }, mut cmds)
+                }
+            }
+        }
+        for upload in s.pending_uploads { s.images.insert(upload.url.clone(), ui.ImageId.none()) }
+        s.pending_uploads = []
+    }
+    most
+}
+
+test "home, queue and sidebar keep no placeholder once their covers load" {
+    let s = AppState { live: true, home_loaded: true }
+    s.shelves = [shelf_of("listen", false, 20u64), shelf_of("quick", true, 20u64), shelf_of("holiday", false, 20u64), shelf_of("community", false, 12u64)]
+    let queue: Vec<ytm.model.Track> = []
+    for i in 0u64..30u64 { queue.push(ytm.model.Track { id: "q$i", title: "", artists: "", cover: .Some("https://i.ytimg.com/q$i") }) }
+    s.playback.queue = move queue
+    s.playback.current = .Some(0u64)
+    s.saved = [ytm.model.Collection { id: "p", kind: .Playlist, title: "", subtitle: "", cover: .Some("https://yt3.googleusercontent.com/p=w1") }]
+    assert artwork_missing(s).len() == 20u64 + 20u64 + 20u64 + 12u64 + 30u64 + 1u64
+    let most = settle(mut s, "community5")
+    assert most == ART_IN_FLIGHT
+    assert artwork_missing(s).is_empty() && s.art_failed.is_empty() && artwork_settled(s)
+}
+
+test "what is on screen loads first and a new page replaces the old queue" {
+    let s = AppState { live: true, home_loaded: true }
+    s.shelves = [shelf_of("a", false, 20u64), shelf_of("b", false, 20u64)]
+    let keys = wanted_covers(s)
+    assert keys[0].contains("/a0=") && keys[7].contains("/a7=") && keys[8].contains("/b0=") && keys[16].contains("/a8=")
+    sync_artwork(mut s)
+    assert s.jobs.len() == ART_IN_FLIGHT
+    s.jobs = []
+    s.art_in_flight = 0u64
+    s.page = .Collection
+    s.collection_loaded = true
+    s.collection = .Some(ytm.model.Collection { id: "c", kind: .Album, title: "", subtitle: "", cover: .Some("https://x/header") })
+    s.collection_tracks = [ytm.model.Track { id: "t", title: "", artists: "", cover: .Some("https://x/row") }]
+    sync_artwork(mut s)
+    assert s.jobs.len() == 2u64
+    assert s.jobs[0] is .Artwork { key } && key == "l:https://x/header"
+}
+
+test "the home fixture asks for every cover it draws" {
+    let s = fixtures.home_scene()
+    s.live = true
+    let want = 0u64
+    for shelf in s.shelves { for item in shelf.items {
+        let url = match item { .Song(t) => t.cover, .Coll(c) => c.cover }
+        if url is .Some(_) { want += 1u64 }
+    } }
+    assert wanted_covers(s).len() >= want
+    let _ = settle(mut s, "")
+    assert artwork_missing(s).is_empty()
+}
+
+test "covers are asked for at the size they are drawn and cropped to a square" {
+    assert art_source("https://yt3.googleusercontent.com/abc=w160-h160-l90-rj", 320u32) == "https://yt3.googleusercontent.com/abc=w320-h320-l90-rj"
+    assert art_source("https://i.ytimg.com/vi/x/hqdefault.jpg?a=w", 320u32) == "https://i.ytimg.com/vi/x/hqdefault.jpg?a=w"
+    let px: Vec<u8> = []
+    for i in 0u8..8u8 { for _c in 0u64..4u64 { px.push(i) } }
+    let out = crop_square(image.Image { w: 4u32, h: 2u32, pixels: move px })
+    assert out.w == 2u32 && out.h == 2u32
+    assert out.pixels[0] == 1u8 && out.pixels[4] == 2u8 && out.pixels[8] == 5u8 && out.pixels[12] == 6u8
+}
+
+test "a long liked list and library grid ask for the covers around the scroll position" {
+    let s = AppState { live: true, page: .Liked }
+    for i in 0u64..900u64 { s.browse_tracks.push(ytm.model.Track { id: "t$i", title: "", artists: "", cover: .Some("https://x/t$i") }) }
+    assert wanted_covers(s)[0] == "s:https://x/t0" && wanted_covers(s).len() < 100u64
+    s.library_scroll = 56.0 * 500.0
+    assert wanted_covers(s)[0] == "s:https://x/t500"
+    s.page = .Library
+    let data = ytm.model.LibraryData {}
+    for i in 0u64..900u64 { data.albums.push(ytm.model.Collection { id: "a$i", kind: .Album, title: "", subtitle: "", cover: .Some("https://x/a$i") }) }
+    s.library_data = .Some(move data)
+    s.library_section = .Albums
+    s.library_scroll_max = s.library_scroll
+    let keys = wanted_covers(s)
+    assert keys.contains("s:https://x/a899") && !keys.contains("s:https://x/a0")
+}
+
+test "search covers follow when a filtered search adds results" {
+    let s = AppState { live: true, search_loaded: true, query: "q" }
+    s.results = .Some(ytm.model.SearchResults { query: "q" })
+    sync_artwork(mut s)
+    assert s.jobs.is_empty()
+    s.results = .Some(ytm.model.SearchResults { query: "q", albums: [ytm.model.Collection { id: "a", kind: .Album, title: "", subtitle: "", cover: .Some("https://x/a") }] })
+    sync_artwork(mut s)
+    assert s.jobs.len() == 1u64
+}
+
+test "a playlist opened from a search loads its own covers, and a search from there shows its results" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = AppState { live: true, search_loaded: true, query: "q" }
+    s.results = .Some(ytm.model.SearchResults { query: "q", songs: [ytm.model.Track { id: "s", title: "", artists: "", cover: .Some("https://x/song") }] })
+    on(mut s, Msg.OpenCollectionId { id: "PL1" }, mut cmds)
+    s.collection_loaded = true
+    s.collection_tracks = [ytm.model.Track { id: "t", title: "", artists: "", cover: .Some("https://x/row") }]
+    assert wanted_covers(s) == ["s:https://x/row"]
+    on(mut s, Msg.QueryChanged { text: "new" }, mut cmds)
+    assert s.results is .None && has_query(s) && s.page is .Collection
+    on(mut s, Msg.Back, mut cmds)
+    assert !has_query(s) && s.page is .Collection && s.collection_tracks.len() == 1u64
+    on(mut s, Msg.Back, mut cmds)
+    assert s.query == "q" && s.results is .Some(_)
+}
+
+test "the app frees images before the GPU backends run out of slots" {
+    provide { std.sys.SystemFs } {
+        for path in ["vendor/ui/linux/wgpu_linux.c", "vendor/ui/win/d3d12_win.c"] {
+            let found = false
+            for line in std.sys.Fs.read_text(path)?.split("\n") {
+                if !line.starts_with("#define MAX_IMAGES ") { continue }
+                let slots = std.num.parse_u64(line["#define MAX_IMAGES ".len()..line.len()].trim().replace("u", "")) ?? 0u64
+                assert slots > MAX_IMAGES
+                found = true
+            }
+            assert found
+        }
+    }
+}

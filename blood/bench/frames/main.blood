@@ -1,0 +1,215 @@
+namespace bench.frames
+
+priv fn say(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$s\n"))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+@derive(Copy)
+struct FrameStat {
+    step_ns: u64,
+    present_ns: u64,
+    allocs: u64,
+    kind: ui.engine.FrameKind,
+    nodes: u64,
+}
+
+priv fn frame(mut sc: ui.Scene<ytm.Msg>, state: ytm.AppState, mut sh: ui.Window) -> FrameStat needs { ui.WindowHost } {
+    let a0 = std.perf.heap_allocs()
+    let t0 = std.perf.now_ns()
+    let kind = ui.Scene.step_host_with(mut sc, state, mut sh, |s, mut v| ytm.draw(s, mut v))
+    let t1 = std.perf.now_ns()
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    }
+    let t2 = std.perf.now_ns()
+    let a1 = std.perf.heap_allocs()
+    FrameStat {
+        step_ns: t1 - t0
+        present_ns: t2 - t1
+        allocs: a1 - a0
+        kind: kind
+        nodes: ui.Scene.node_count(sc)
+    }
+}
+
+priv fn emit(case_name: str, i: u64, fs: FrameStat) needs { std.sys.Stdio } {
+    let ktxt = ""
+    fs.kind.push_text(mut ktxt)
+    say("frame case=$case_name i=$i kind=$ktxt step_ns=${fs.step_ns} present_ns=${fs.present_ns} total_ns=${fs.step_ns + fs.present_ns} allocs=${fs.allocs} nodes=${fs.nodes}")
+}
+
+priv fn route_input(mut sc: ui.Scene<ytm.Msg>, mut st: ytm.AppState, ev: ui.Input) {
+    ui.Scene.input_with(
+        mut sc,
+        mut st,
+        ev,
+        |s, mut v| ytm.draw(s, mut v),
+        |mut s, move msg, move sink| {
+            let c = move sink
+            ytm.on(mut s, move msg, mut c)
+            c
+        },
+    )
+}
+
+pub fn big_search_state(n: u64) -> ytm.AppState {
+    let st = ytm.fixtures.demo_scene()
+    let songs: Vec<ytm.model.Track> = []
+    let i: u64 = 0u64
+    while i < n {
+        songs.push(ytm.model.Track {
+            id: "vid${i}"
+            title: "Track number ${i} with a fairly long title for wrapping"
+            artists: "Artist ${i}, Featured Artist"
+            album: .Some("Album ${i}")
+            duration: .Some(180u32 + (i % 120u64).to_u32())
+        })
+        i += 1u64
+    }
+    st.results = .Some(ytm.model.SearchResults {
+        query: "daft punk"
+        songs: songs
+    })
+    st.filter = ytm.SearchFilter.Songs
+    st
+}
+
+priv fn run_startup(w: f32, h: f32) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(w, h, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() {
+        say("error: window open failed")
+        return 2u8
+    }
+    ytm.theme.set_fonts(mut sh)
+    let st = ytm.fixtures.state_for("demo")
+    let sc = ui.Scene.new<ytm.Msg>(w, h)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| ytm.draw(s, mut v))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    let first_present_ns = std.perf.now_ns()
+    say("startup first_present_ns=$first_present_ns")
+    sh.close()
+    0u8
+}
+
+priv fn run_runner_idle(seconds: u64, w: f32, h: f32) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let r = ui.app.Runner.open_headless<ui.app.Main, ytm.Msg>(ui.BackingScale.Retina2x)
+    defer r.close()
+    r.set_idle_wait_ms(100u64)
+    let fs = ui.app.FontSet.new()
+    fs.add(ytm.theme.FACE_REG, ytm.theme.FONT_SANS, 0u8)
+    fs.add(ytm.theme.FACE_MED, ytm.theme.FONT_SANS, 1u8)
+    fs.add(ytm.theme.FACE_SEMI, ytm.theme.FONT_SANS, 2u8)
+    fs.add(ytm.theme.FACE_BOLD, ytm.theme.FONT_SANS, 3u8)
+    fs.add(ui.FACE_MONO, ytm.theme.FONT_MONO, 0u8)
+    r.set_fonts(fs)
+    let st = ytm.fixtures.demo_scene()
+    let start = std.sys.Clock.now()
+    let turns = 0u64
+    let deadline_ns = seconds * 1_000_000_000u64
+    while std.sys.Clock.now() - start < deadline_ns {
+        if !r.next(
+            mut st,
+            |_s, mut sh| {
+                sh.window(ui.app.MAIN, "ytm-idle", w, h)
+            },
+            |_id, s, mut v| ytm.draw(s, mut v),
+            |mut s, move msg, mut cmds| {
+                ytm.on(mut s, move msg, mut cmds)
+            },
+        ) {
+            break
+        }
+        turns += 1u64
+    }
+    let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000u64
+    say("runner-idle seconds=$seconds turns=$turns elapsed_ms=$elapsed_ms")
+    0u8
+}
+
+priv fn run_case(case_name: str, frames: u64, w: f32, h: f32) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(w, h, "ytm-bench", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() {
+        say("error: window open failed")
+        return 2u8
+    }
+    ytm.theme.set_fonts(mut sh)
+    let st = if case_name == "scroll" || case_name == "hover" {
+        ytm.fixtures.home_scene()
+    } else if case_name == "search200" {
+        big_search_state(200u64)
+    } else {
+        ytm.fixtures.demo_scene()
+    }
+    let sc = ui.Scene.new<ytm.Msg>(w, h)
+    sc.invalidate()
+    let cold = frame(mut sc, st, mut sh)
+    emit(case_name, 0u64, cold)
+    let cmds = ui.Cmds.new<ytm.Msg>()
+    let i: u64 = 1u64
+    while i <= frames {
+        if case_name == "invalidate" {
+            sc.invalidate()
+        } else if case_name == "scroll" {
+            let dy: f32 = if i % 2u64 == 0u64 { 48.0 } else { -48.0 }
+            route_input(mut sc, mut st, ui.Input.Wheel { x: 420.0, y: 400.0, dy: dy })
+        } else if case_name == "hover" {
+            let y: f32 = if i % 2u64 == 0u64 { 390.0 } else { 450.0 }
+            route_input(mut sc, mut st, ui.Input.Move { x: 400.0, y: y })
+        } else if case_name == "tick" {
+            let pos: f32 = 0.4 + (i.to_f32() * 0.02)
+            ytm.on(mut st, ytm.Msg.PlayerTick { pos: pos, duration: 320.0, paused: false }, mut cmds)
+            sc.invalidate()
+        }
+        let fs = frame(mut sc, st, mut sh)
+        emit(case_name, i, fs)
+        i += 1u64
+    }
+    sh.close()
+    0u8
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    let args = std.os.args()
+    let case_name = "demo"
+    let frames = 30u64
+    let seconds = 5u64
+    let w: f32 = 1120.0
+    let h: f32 = 740.0
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--case" && i + 1u64 < args.len() {
+            case_name = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg == "--frames" && i + 1u64 < args.len() {
+            frames = std.num.parse_u64(args[i + 1u64].trim()) ?? 30u64
+            i += 2u64
+        } else if arg == "--seconds" && i + 1u64 < args.len() {
+            seconds = std.num.parse_u64(args[i + 1u64].trim()) ?? 5u64
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    return provide { ui.WindowHost } {
+        if case_name == "startup" {
+            run_startup(w, h)
+        } else if case_name == "runner-idle" {
+            run_runner_idle(seconds, w, h)
+        } else if case_name == "tickprof" {
+            bench.frames.run_tick_prof(frames, w, h)
+        } else {
+            run_case(case_name, frames, w, h)
+        }
+    }
+}

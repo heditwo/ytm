@@ -1,0 +1,1722 @@
+namespace ytm
+
+pub fn load_session_from_disk() -> Option<ytm.auth.Session> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = ytm.auth.cookies_path()
+    let from = if path == ytm.auth.cookies_write_path() { "its own cookies.txt" } else { "the Rust app's cookies.txt" }
+    let now = std.time.wall_ns() / 1_000_000_000i64
+    let session = try {
+        ytm.auth.load_at(path, now)?
+    } catch {
+        ytm.auth.Error.Missing => {
+            ytm.auth.log("session: none; no readable cookies in $from")
+            return .None
+        },
+        ytm.auth.Error.Malformed => {
+            ytm.auth.log("session: none; no youtube.com cookies in $from")
+            return .None
+        },
+    }
+    ytm.auth.log("session: ${session.cookies.len()} cookies from $from, ${cookie_words(session)}")
+    .Some(ytm.auth.with_known_account(session))
+}
+
+/// Which of the cookies that make a session are there; their values stay out of the log.
+priv fn cookie_words(session: ytm.auth.Session) -> str {
+    let missing = ""
+    for name in ["SID", "SAPISID", "LOGIN_INFO", "__Secure-1PSIDTS"] {
+        let there = false
+        for c in session.cookies { if c.name == name { there = true } }
+        if !there { missing.push(if missing.is_empty() { name.clone() } else { ", $name" }) }
+    }
+    if missing.is_empty() { "none of the important ones missing" } else { "missing or expired: $missing" }
+}
+
+pub fn meta_expired(first: Option<bool>, retry: Option<bool>, account: Option<bool>) -> bool {
+    let (_, verdict) = ytm.auth.confirm_session_verdict(ytm.auth.SessionProbe {}, first, retry, account)
+    verdict is ytm.auth.SessionVerdict.Expired
+}
+
+priv fn absorb_signed_meta(session: ytm.auth.Session, meta: ytm.innertube.SignedInMeta, results: std.sync.Channel<Msg>) -> (ytm.auth.Session, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, http.Client } {
+    let updated = if meta.set_cookies.is_empty() { session } else { merge_cookies(session, meta.set_cookies) }
+    if !meta.set_cookies.is_empty() {
+        let _ = results.try_send(Msg.SessionUpdated { session: updated.clone() })
+    }
+    if meta.logged_in is .Some(false) {
+        let account = ytm.innertube.account_menu(updated)
+        if meta_expired(.Some(false), .Some(false), account) {
+            let _ = try { ytm.auth.clear_session_caches()?; true } catch { std.sys.IoError { .. } => false }
+            ytm.auth.log("session: YouTube says that these cookies are signed out")
+            let _ = results.try_send(Msg.SessionExpired)
+            return (updated, true)
+        }
+    }
+    (updated, false)
+}
+
+pub fn merge_cookies(session: ytm.auth.Session, cookies: Vec<str>) -> ytm.auth.Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if cookies.is_empty() { return session.clone() }
+    let now = std.time.wall_ns() / 1_000_000_000i64
+    try {
+        ytm.auth.merge_and_persist_session(session, cookies, "https://music.youtube.com/", now)?
+    } catch {
+        std.sys.IoError { .. } => session.clone(),
+    }
+}
+
+pub fn apply_loaded_settings(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    let path = ytm.auth.settings_path()
+    let settings = ytm.auth.load_settings(path)
+    let vol = settings.volume.to_f32()
+    s.playback.volume = if vol < 0.0 { 0.0 } else if vol > 100.0 { 100.0 } else { vol }
+    s.playback.muted = settings.muted
+    s.playback.shuffle = settings.shuffle
+    s.playback.repeat = if settings.repeat == "all" {
+        .All
+    } else if settings.repeat == "one" {
+        .One
+    } else {
+        .Off
+    }
+    let cross = settings.crossfade_seconds.to_f32()
+    s.playback.crossfade_seconds = if cross < 0.0 { 0.0 } else if cross > 12.0 { 12.0 } else { cross }
+    s.normalize_volume = settings.normalize_volume
+    s.audio_quality = ytm.player.audio_quality_from_name(settings.audio_quality)
+    s.report_history = settings.report_history
+    s.discord_presence = settings.discord_presence
+    s.auto_update = settings.auto_update
+    s.cache_limit_bytes = ytm.auth.clamp_audio_cache_limit(settings.audio_cache_limit_bytes)
+    s.query = settings.last_query.clone()
+    s.settings_dirty = false
+}
+
+pub fn persist_settings(s: AppState) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = ytm.auth.settings_path()
+    let settings = ytm.auth.load_settings(path)
+    settings.volume = s.playback.volume.to_f64()
+    settings.muted = s.playback.muted
+    settings.shuffle = s.playback.shuffle
+    settings.audio_quality = ytm.player.audio_quality_name(s.audio_quality)
+    settings.repeat = if s.playback.repeat is .All {
+        "all"
+    } else if s.playback.repeat is .One {
+        "one"
+    } else {
+        "off"
+    }
+    settings.crossfade_seconds = s.playback.crossfade_seconds.to_f64()
+    settings.normalize_volume = s.normalize_volume
+    settings.report_history = s.report_history
+    settings.discord_presence = s.discord_presence
+    settings.auto_update = s.auto_update
+    settings.audio_cache_limit_bytes = s.cache_limit_bytes
+    settings.last_query = s.query.clone()
+    try {
+        ytm.auth.save_settings(path, settings)?;
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv const ART_CACHE_BYTES: u64 = 209_715_200
+
+/// Pixels for each key prefix: rows, cards and page headers, round artist images.
+fn art_pixels(key: str) -> u32 {
+    if key.starts_with("s:") { 160u32 } else { 320u32 }
+}
+
+/// The cover URL at `px`. Only Google's image host takes a size; video thumbnails stay as they are.
+fn art_source(url: str, px: u32) -> str {
+    if !url.contains("googleusercontent.com") { return url.clone() }
+    let at = url.rfind("=w") catch { std.NotFound { .. } => return url.clone() }
+    "${url[0u64..at]}=w$px-h$px-l90-rj"
+}
+
+pub fn art_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(ytm.auth.cache_dir(), "art")
+}
+
+fn art_cache_path(source: str) -> str needs { std.sys.Env } {
+    let hash = ytm.theme.fnv1a(source)
+    std.path.join(art_cache_dir(), "$hash-${source.len()}")
+}
+
+/// Video thumbnails are 16:9 or 4:3; covers show their middle.
+fn crop_square(img: image.Image) -> image.Image {
+    if img.w == img.h { return image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() } }
+    let side = if img.w < img.h { img.w } else { img.h }
+    let left = ((img.w - side) / 2u32).to_u64()
+    let top = ((img.h - side) / 2u32).to_u64()
+    let row = img.w.to_u64() * 4u64
+    let n = side.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(n * n * 4u64)
+    for y in 0u64..n {
+        let from = (top + y) * row + left * 4u64
+        pixels.push_bytes(img.pixels.view_of()[from..from + n * 4u64])
+    }
+    image.Image { w: side, h: side, pixels: move pixels }
+}
+
+fn decode_art(bytes: Vec<u8>, key: str) -> Option<ArtUpload> {
+    let px = art_pixels(key)
+    try {
+        let img = crop_square(image.decode(bytes, image.Caps.default())?)
+        let out = if img.w == px { move img } else { image.resample(img, px, px, .Lanczos)? }
+        .Some(ArtUpload { url: key.clone(), w: out.w, h: out.h, rgba: out.pixels })
+    } catch {
+        _ => .None,
+    }
+}
+
+fn download_art(source: str) -> Option<Vec<u8>> needs { http.Client } {
+    try {
+        let req = http.ClientRequest.get(source).with_header("user-agent", ytm.innertube.BROWSER_UA)?
+        let timed = req.with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 8000u64, total_ms: 20000u64, idle_ms: 8000u64 })
+        let res = http.Client.execute(timed)?
+        if !res.is_ok() { return .None }
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(res.bytes())
+        .Some(bytes)
+    } catch {
+        _ => .None,
+    }
+}
+
+fn fetch_art(key: str) -> Option<ArtUpload> needs { http.Client, std.sys.Env, std.sys.Fs } {
+    let source = art_source(key[2u64..key.len()].clone(), art_pixels(key))
+    let path = art_cache_path(source)
+    let cached: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    if cached is .Some(bytes) && decode_art(bytes, key) is .Some(done) { return .Some(done) }
+    let bytes = download_art(source)?
+    let done = decode_art(bytes, key)?
+    let _ = try { ytm.auth.write_private_bytes(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    .Some(done)
+}
+
+/// Drops the oldest covers once the cache is over its limit.
+priv fn trim_art_cache() needs { std.sys.Env, std.sys.Fs } {
+    let dir = art_cache_dir()
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    let files: Vec<(i64, u64, str)> = []
+    let total = 0u64
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        total += st.len
+        files.push((st.modified.ns, st.len, path))
+    }
+    if total <= ART_CACHE_BYTES { return }
+    files.sort_by(|a, b| if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal })
+    for f in files {
+        if total <= ART_CACHE_BYTES * 4u64 / 5u64 { break }
+        let _ = try { std.sys.Fs.remove(f.2)?; true } catch { std.sys.IoError { .. } => false }
+        total = if total > f.1 { total - f.1 } else { 0u64 }
+    }
+}
+
+pub fn request_artist(mut s: AppState, id: str) {
+    s.artist_page = .None
+    s.artist_loaded = false
+    s.artist_failed = false
+    if !s.live { return }
+    s.artist_seq += 1u64
+    let seq = s.artist_seq
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Artist { seq: seq, id: id.clone(), session: sess })
+}
+
+pub fn request_explore(mut s: AppState) {
+    if !s.live || s.explore_loaded { return }
+    s.explore_seq += 1u64
+    let seq = s.explore_seq
+    let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+    s.jobs.push(Job.Explore { seq: seq, session: sess })
+}
+
+pub fn request_library_data(mut s: AppState) {
+    if !s.live || s.library_data_loaded { return }
+    if s.library_local && !s.signed_in { return }
+    s.library_data_seq += 1u64
+    let seq = s.library_data_seq
+    if s.signed_in {
+        match s.session.clone() {
+            .Some(sess) => s.jobs.push(Job.LibraryData { seq: seq, session: sess }),
+            .None => s.jobs.push(Job.LibraryLocal { seq: seq }),
+        }
+    } else {
+        s.jobs.push(Job.LibraryLocal { seq: seq })
+    }
+}
+
+pub fn request_suggestions(mut s: AppState) {
+    if !s.live || !s.query_focused || s.query.trim().is_empty() { return }
+    s.jobs.push(Job.Suggestions { seq: s.search_seq, query: s.query.trim().clone() })
+}
+
+pub fn ensure_lyrics(mut s: AppState) {
+    if !(s.right_tab is .Lyrics) { return }
+    let cur = match s.playback.index() {
+        .Some(i) => s.playback.queue[i].id.clone(),
+        .None => "",
+    }
+    if cur.is_empty() {
+        s.lyrics = .None
+        s.lyrics_track_id = ""
+        s.lyrics_loaded = false
+        s.lyrics_failed = false
+        return
+    }
+    if s.lyrics_track_id != cur {
+        s.lyrics_track_id = cur.clone()
+        s.lyrics = .None
+        s.lyrics_loaded = false
+        s.lyrics_failed = false
+    }
+    update_lyrics_position(mut s)
+    if s.live && !s.lyrics_loaded && !s.lyrics_failed {
+        s.lyrics_loaded = true
+        let sess: Option<ytm.auth.Session> = if s.signed_in { s.session.clone() } else { .None }
+        s.jobs.push(Job.Lyrics { seq: 1u64, track_id: cur, session: sess })
+    }
+}
+
+pub fn update_lyrics_position(mut s: AppState) {
+    let ms = s.playback.elapsed * 1000.0
+    if ms < 0.0 {
+        s.lyrics_position_ms = 0u32
+    } else if ms > 4294967295.0 {
+        s.lyrics_position_ms = 4294967295u32
+    } else {
+        s.lyrics_position_ms = ms.to_u32()
+    }
+}
+
+pub fn sleep_mode_set(mut s: AppState, mode: SleepMode) {
+    s.sleep_mode = mode
+    s.sleep_remaining = match mode {
+        .Off => 0u64
+        .M15 => 900u64
+        .M30 => 1800u64
+        .M45 => 2700u64
+        .M60 => 3600u64
+        .EndOfTrack => 0u64
+    }
+}
+
+pub fn effect_audio_quality_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_crossfade_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_normalize_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_report_history_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_auto_update_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_discord_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_cache_limit_changed(mut s: AppState) {
+    s.settings_dirty = true
+}
+
+pub fn effect_clear_cache(mut s: AppState) {
+    s.cache_clearing = false
+    s.cache_bytes = 0u64
+    s.cache_loaded = true
+    s.cache_notice = "Cache cleared."
+}
+
+pub fn effect_open_data_folder(mut s: AppState) {
+    s.cache_notice = "Data folder opened"
+}
+
+pub fn check_for_updates_now(mut s: AppState) {
+    if s.update.busy() { return }
+    if s.headless { return }
+    s.update = UpdateStatus.Checking
+    if s.live {
+        s.jobs.push(Job.CheckUpdates)
+    }
+}
+
+pub fn install_update(mut s: AppState) {
+    let avail: Option<(str, str)> = match s.update {
+        .Available { version, notes_url } => .Some((version.clone(), notes_url.clone())),
+        _ => .None,
+    }
+    match avail {
+        .Some(pair) => {
+            let version = pair.0
+            let notes = pair.1
+            let _ = (version, notes)
+            if s.headless { return }
+            s.update = UpdateStatus.Downloading { pct: 0u8 }
+            if s.live {
+                s.jobs.push(Job.InstallUpdate)
+            }
+        }
+        .None => (),
+    }
+}
+
+pub fn restart_for_update(mut s: AppState) {
+    if s.update is .Ready { .. } {
+        s.status = "Restarting…"
+    }
+}
+
+pub fn download_track_now(mut s: AppState, move track: ytm.model.Track) {
+    if s.live {
+        s.status = "Downloading…"
+        s.jobs.push(Job.DownloadTrack { track: track })
+        return
+    }
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id == track.id { return }
+    }
+    for i in 0..s.downloads.active.len() {
+        if s.downloads.active[i].track.id == track.id { return }
+    }
+    s.downloads.active.push(ytm.model.ActiveDownload {
+        track: track
+        state: ytm.model.ActiveDownloadState.Queued
+    })
+}
+
+pub fn remove_download_now(mut s: AppState, id: str) {
+    if s.live {
+        s.jobs.push(Job.RemoveDownload { id: id.clone() })
+        return
+    }
+    let tracks: Vec<ytm.model.DownloadedTrack> = []
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id != id { tracks.push(s.downloads.tracks[i].clone()) }
+    }
+    s.downloads.tracks = move tracks
+    let active: Vec<ytm.model.ActiveDownload> = []
+    for i in 0..s.downloads.active.len() {
+        if s.downloads.active[i].track.id != id { active.push(s.downloads.active[i].clone()) }
+    }
+    s.downloads.active = move active
+}
+
+pub fn download_collection_now(mut s: AppState, move collection: ytm.model.Collection) {
+    if s.live {
+        s.status = "Downloading collection…"
+        let tracks: Vec<ytm.model.Track> = []
+        match s.collection.clone() {
+            .Some(c) => {
+                if c.id == collection.id { tracks = s.collection_tracks.clone() }
+            }
+            .None => (),
+        }
+        s.jobs.push(Job.DownloadCollection { collection: collection, tracks: tracks })
+        return
+    }
+    let id = collection.id.clone()
+    let tracks: Vec<ytm.model.Track> = []
+    match s.collection.clone() {
+        .Some(c) => {
+            if c.id == id { tracks = s.collection_tracks.clone() }
+        }
+        .None => (),
+    }
+    for i in 0..tracks.len() {
+        let track = tracks[i].clone()
+        let exists = false
+        for j in 0..s.downloads.active.len() {
+            if s.downloads.active[j].track.id == track.id { exists = true }
+        }
+        for j in 0..s.downloads.tracks.len() {
+            if s.downloads.tracks[j].track.id == track.id {
+                exists = true
+                if !s.downloads.tracks[j].collection_ids.contains(id) {
+                    s.downloads.tracks[j].collection_ids.push(id.clone())
+                }
+            }
+        }
+        if !exists {
+            let ids: Vec<str> = [id.clone()]
+            s.downloads.active.push(ytm.model.ActiveDownload {
+                track: track
+                collection_ids: ids
+                state: ytm.model.ActiveDownloadState.Queued
+            })
+        }
+    }
+}
+
+pub fn remove_collection_download_now(mut s: AppState, id: str) {
+    if s.live {
+        s.jobs.push(Job.RemoveCollectionDownload { id: id.clone() })
+        return
+    }
+    let cols: Vec<ytm.model.DownloadedCollection> = []
+    for i in 0..s.downloads.collections.len() {
+        if s.downloads.collections[i].collection.id != id { cols.push(s.downloads.collections[i].clone()) }
+    }
+    s.downloads.collections = move cols
+    let active: Vec<ytm.model.ActiveDownload> = []
+    for i in 0..s.downloads.active.len() {
+        let keep = true
+        for j in 0..s.downloads.active[i].collection_ids.len() {
+            if s.downloads.active[i].collection_ids[j] == id { keep = false }
+        }
+        if keep { active.push(s.downloads.active[i].clone()) }
+    }
+    s.downloads.active = move active
+}
+
+priv fn home_first(session: Option<ytm.auth.Session>) -> (ytm.innertube.HomePage, ytm.innertube.SignedInMeta) needs { http.Client, std.sys.Clock } fails { ytm.innertube.Error } {
+    let first = ytm.innertube.home_page_with_meta(session, .None, .None)?
+    if first.1.logged_in is .Some(false) { ytm.innertube.home_page_with_meta(session, .None, .None)? } else { first }
+}
+
+/// YouTube Music sends the home page in parts.
+const HOME_PAGES: u64 = 3u64
+
+priv fn session_words(session: Option<ytm.auth.Session>, logged_in: Option<bool>) -> str {
+    let .Some(sess) = session else { return "without a session" }
+    let account = match sess.auth_user { .Some(user) => "account number $user", .None => "account not known" }
+    let seen = match logged_in { .Some(yes) => if yes { "signed in" } else { "signed out" }, .None => "no answer about the session" }
+    "$account, YouTube says: $seen"
+}
+
+priv fn worker_home(seq: u64, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let began = std.sys.Clock.now()
+    let (first, meta) = try {
+        home_first(session)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.HomeFailed { seq: seq, message: failed("your home page", std.text.show(err)) })
+            return
+        },
+    }
+    ytm.auth.log("home: ${first.shelves.len()} shelves in ${(std.sys.Clock.now() - began) / 1_000_000u64} ms, ${session_words(session, meta.logged_in)}")
+    if session is .Some(sess) {
+        let (_, expired) = absorb_signed_meta(sess, meta, results)
+        if expired { return }
+    }
+    let _ = results.try_send(Msg.HomeLoaded { seq: seq, shelves: first.shelves.clone() })
+    let token = first.continuation.clone()
+    for _page in 1u64..HOME_PAGES {
+        let .Some(next) = token else { break }
+        let more = try { ytm.innertube.home_more(next, first.visitor, session)? } catch { _ => return }
+        token = more.continuation.clone()
+        let _ = results.try_send(Msg.HomeMore { seq: seq, shelves: more.shelves })
+    }
+}
+
+priv fn catalog_filter(filter: SearchFilter) -> ytm.innertube.SearchFilter {
+    match filter {
+        .Top => .Top
+        .Songs => .Songs
+        .Videos => .Videos
+        .Albums => .Albums
+        .Artists => .Artists
+        .Playlists => .CommunityPlaylists
+    }
+}
+
+priv fn worker_search_filter(seq: u64, query: str, filter: SearchFilter, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock } {
+    let page = try {
+        match session {
+            .Some(sess) => ytm.innertube.search_filter_signed_in(sess, query, catalog_filter(filter), .None)?,
+            .None => ytm.innertube.search_filter(query, catalog_filter(filter), .None)?,
+        }
+    } catch {
+        _ => return,
+    }
+    let _ = results.try_send(Msg.SearchFilled { seq: seq, filter: filter, results: page.results })
+}
+
+priv fn worker_track_page(token: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let (more, meta) = try {
+        ytm.innertube.collection_more_meta(token, session)?
+    } catch {
+        _ => {
+            let _ = results.try_send(Msg.TrackPageFailed { token: token.clone() })
+            return
+        },
+    }
+    if session is .Some(sess) && !meta.set_cookies.is_empty() {
+        let _ = results.try_send(Msg.SessionUpdated { session: merge_cookies(sess, meta.set_cookies) })
+    }
+    let _ = results.try_send(Msg.TrackPageLoaded { token: token.clone(), page: more.page, next: more.continuation })
+}
+
+priv fn worker_search(seq: u64, query: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let found: ytm.model.SearchResults = match session {
+        .Some(sess) => {
+            let first = try {
+                ytm.innertube.search_signed_in_meta(sess, query)?
+            } catch {
+                err => {
+                    let _ = results.try_send(Msg.SearchFailed { seq: seq, message: failed("the search results", std.text.show(err)) })
+                    return
+                },
+            }
+            let pair = if first.1.logged_in is .Some(false) {
+                try {
+                    ytm.innertube.search_signed_in_meta(sess, query)?
+                } catch {
+                    err => {
+                        let _ = results.try_send(Msg.SearchFailed { seq: seq, message: failed("the search results", std.text.show(err)) })
+                        return
+                    },
+                }
+            } else {
+                first
+            }
+            let (_, expired) = absorb_signed_meta(sess, pair.1, results)
+            if expired { return }
+            pair.0
+        },
+        .None => try {
+            ytm.innertube.search(query)?
+        } catch {
+            err => {
+                let _ = results.try_send(Msg.SearchFailed { seq: seq, message: failed("the search results", std.text.show(err)) })
+                return
+            },
+        },
+    }
+    let _ = results.try_send(Msg.SearchLoaded { seq: seq, results: found })
+}
+
+/// A person waits for a clicked track, so it starts at once and the proxy checks the URL while it
+/// plays. A prefetched one is checked here, where a refused URL costs nobody time.
+priv fn resolve_stream_once(video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, prefetch: bool) -> ytm.innertube.StreamResult needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.innertube.Solver } fails { ytm.innertube.Error } {
+    if force { return ytm.innertube.stream_fresh_with_quality(video_id, session, quality)? }
+    let first = ytm.innertube.stream_detailed_with_quality(video_id, session, quality)?
+    if !prefetch || first.path is .YtDlp || ytm.innertube.validate(first.stream) { return first }
+    ytm.auth.trace("refused id=$video_id")
+    ytm.innertube.stream_fresh_with_quality(video_id, session, quality)?
+}
+
+priv fn worker_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.innertube.Solver } {
+    let prefetch = is_prefetch_gen(gen)
+    match ytm.offline.offline_stream(ytm.offline.downloads_root(), video_id) {
+        .Some(local) => {
+            let _ = results.try_send(Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local, path: "download" })
+            return
+        }
+        .None => (),
+    }
+    match ytm.offline.cached_stream(ytm.offline.audio_root(), video_id) {
+        .Some(local) => {
+            let _ = results.try_send(Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local, path: "local" })
+            return
+        }
+        .None => (),
+    }
+    let first = try {
+        resolve_stream_once(video_id, session, quality, force, prefetch)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.StreamFailed { gen: gen, id: video_id.clone(), message: failed("this song", std.text.show(err)), path: "yt-dlp" })
+            return
+        },
+    }
+    let result = if session is .Some(_) && first.logged_in is .Some(false) {
+        try {
+            resolve_stream_once(video_id, session, quality, force, prefetch)?
+        } catch {
+            err => {
+                let _ = results.try_send(Msg.StreamFailed { gen: gen, id: video_id.clone(), message: failed("this song", std.text.show(err)), path: "yt-dlp" })
+                return
+            },
+        }
+    } else { first }
+    match session {
+        .Some(sess) => {
+            let meta = ytm.innertube.SignedInMeta { set_cookies: result.set_cookies.clone(), logged_in: result.logged_in }
+            let (_, expired) = absorb_signed_meta(sess, meta, results)
+            if expired { return }
+        }
+        .None => (),
+    }
+    let base = match result.path {
+        .Cache => "cache"
+        .Direct => "direct"
+        .Challenge => "challenge"
+        .YtDlp => "yt-dlp"
+    }
+    let proxied = ytm.offline.Proxy.proxied_stream(proxy, video_id, result.stream)
+    if prefetch || force { ytm.offline.Proxy.mark_validated(proxy, video_id) }
+    let path = "proxy-$base"
+    let _ = results.try_send(Msg.StreamReady { gen: gen, id: video_id.clone(), stream: proxied, path: path })
+    if prefetch { ytm.offline.Proxy.preload(proxy, video_id) }
+    if !(result.path is .Cache) { ytm.innertube.cache_stream(video_id, result.stream) }
+}
+
+priv fn worker_keep(proxy: ytm.offline.Proxy, id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    // The proxy saves the track while mpv reads it; downloading it twice would slow the start down.
+    std.tasks.sleep(std.time.millis(1500i64)) catch { _ => () }
+    let _ = ytm.offline.Proxy.keep(proxy, id);
+}
+
+priv fn worker_downloads_refresh(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let p = ytm.offline.Downloads.open_default()
+    let snap = ytm.offline.Downloads.snapshot(p)
+    ytm.offline.Downloads.close(move p)
+    let _ = results.try_send(Msg.DownloadsUpdated { snapshot: snap })
+}
+
+priv fn worker_download_track(track: ytm.model.Track, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    let p = ytm.offline.Downloads.open_default()
+    let _ = ytm.offline.Downloads.download_track(p, track)
+    let _ = ytm.offline.Downloads.run_next(p)
+    let snap = ytm.offline.Downloads.snapshot(p)
+    ytm.offline.Downloads.close(move p)
+    let _ = results.try_send(Msg.DownloadsUpdated { snapshot: snap })
+}
+
+priv fn worker_download_collection(collection: ytm.model.Collection, tracks: Vec<ytm.model.Track>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    let p = ytm.offline.Downloads.open_default()
+    let _ = ytm.offline.Downloads.download_collection(p, collection, tracks)
+    let _ = ytm.offline.Downloads.run_next(p)
+    let snap = ytm.offline.Downloads.snapshot(p)
+    ytm.offline.Downloads.close(move p)
+    let _ = results.try_send(Msg.DownloadsUpdated { snapshot: snap })
+}
+
+priv fn worker_remove_download(id: str, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let p = ytm.offline.Downloads.open_default()
+    let status = ytm.offline.Downloads.track_status(p, id)
+    match status {
+        .Downloading | .Queued => { let _ = ytm.offline.Downloads.cancel(p, id) },
+        _ => { let _ = ytm.offline.Downloads.remove_track(p, id) },
+    }
+    let snap = ytm.offline.Downloads.snapshot(p)
+    ytm.offline.Downloads.close(move p)
+    let _ = results.try_send(Msg.DownloadsUpdated { snapshot: snap })
+}
+
+priv fn worker_remove_collection_download(id: str, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let p = ytm.offline.Downloads.open_default()
+    let _ = ytm.offline.Downloads.remove_collection(p, id)
+    let snap = ytm.offline.Downloads.snapshot(p)
+    ytm.offline.Downloads.close(move p)
+    let _ = results.try_send(Msg.DownloadsUpdated { snapshot: snap })
+}
+
+priv fn worker_cache_refresh(limit: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let root = ytm.offline.audio_root()
+    ytm.offline.evict_lru(root, limit)
+    let bytes = ytm.offline.usage(root)
+    let _ = results.try_send(Msg.CacheUpdated { bytes: bytes, notice: "" })
+    trim_art_cache()
+}
+
+priv fn worker_cache_clear(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let root = ytm.offline.audio_root()
+    ytm.offline.evict_lru(root, 0u64)
+    let bytes = ytm.offline.usage(root)
+    let _ = results.try_send(Msg.CacheUpdated { bytes: bytes, notice: "Cache cleared." })
+}
+
+priv fn worker_artist(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    match session {
+        .Some(sess) => {
+            let first = try {
+                ytm.innertube.artist_meta(id, .Some(sess.clone()))?
+            } catch {
+                err => {
+                    let _ = results.try_send(Msg.ArtistFailed { seq: seq, message: failed("this artist", std.text.show(err)) })
+                    return
+                },
+            }
+            let pair = if first.1.logged_in is .Some(false) {
+                try {
+                    ytm.innertube.artist_meta(id, .Some(sess.clone()))?
+                } catch {
+                    err => {
+                        let _ = results.try_send(Msg.ArtistFailed { seq: seq, message: failed("this artist", std.text.show(err)) })
+                        return
+                    },
+                }
+            } else {
+                first
+            }
+            let (page, meta) = pair
+            let (_, expired) = absorb_signed_meta(sess, meta, results)
+            if expired { return }
+            let _ = results.try_send(Msg.ArtistLoaded { seq: seq, page: page })
+        }
+        .None => {
+            let page = try {
+                ytm.innertube.artist(id, .None)?
+            } catch {
+                err => {
+                    let _ = results.try_send(Msg.ArtistFailed { seq: seq, message: failed("this artist", std.text.show(err)) })
+                    return
+                },
+            }
+            let _ = results.try_send(Msg.ArtistLoaded { seq: seq, page: page })
+        }
+    }
+}
+
+priv fn worker_explore(seq: u64, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let page = try {
+        ytm.innertube.explore()?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.ExploreFailed { seq: seq, message: failed("Explore", std.text.show(err)) })
+            return
+        },
+    }
+    let _ = results.try_send(Msg.ExploreLoaded { seq: seq, shelves: page.shelves, genres: page.genres })
+}
+
+priv fn worker_genre(seq: u64, params: str, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let shelves = try {
+        ytm.innertube.genre(params)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.GenreFailed { seq: seq, message: failed("this page", std.text.show(err)) })
+            return
+        },
+    }
+    let _ = results.try_send(Msg.GenreLoaded { seq: seq, shelves: shelves })
+}
+
+priv fn worker_lyrics(seq: u64, track_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let _ = seq
+    match session {
+        .Some(sess) => {
+            let first = try {
+                ytm.innertube.lyrics_signed_in_meta(sess, track_id)?
+            } catch {
+                err => {
+                    let _ = results.try_send(Msg.LyricsFailed { track_id: track_id.clone(), message: failed("the lyrics", std.text.show(err)) })
+                    return
+                },
+            }
+            let pair = if first.1.logged_in is .Some(false) {
+                try {
+                    ytm.innertube.lyrics_signed_in_meta(sess, track_id)?
+                } catch {
+                    err => {
+                        let _ = results.try_send(Msg.LyricsFailed { track_id: track_id.clone(), message: failed("the lyrics", std.text.show(err)) })
+                        return
+                    },
+                }
+            } else { first }
+            let (found, meta) = pair
+            let (_, expired) = absorb_signed_meta(sess, meta, results)
+            if expired { return }
+            let _ = results.try_send(Msg.LyricsLoaded { track_id: track_id.clone(), lyrics: found })
+        }
+        .None => {
+            let found = try {
+                ytm.innertube.lyrics(track_id)?
+            } catch {
+                err => {
+                    let _ = results.try_send(Msg.LyricsFailed { track_id: track_id.clone(), message: failed("the lyrics", std.text.show(err)) })
+                    return
+                },
+            }
+            let _ = results.try_send(Msg.LyricsLoaded { track_id: track_id.clone(), lyrics: found })
+        }
+    }
+}
+
+priv fn worker_suggestions(seq: u64, query: str, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock } {
+    let list = try {
+        ytm.innertube.suggestions(query)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.SuggestionsLoaded { seq: seq, query: query.clone(), suggestions: [] })
+            let _ = err
+            return
+        },
+    }
+    let _ = results.try_send(Msg.SuggestionsLoaded { seq: seq, query: query.clone(), suggestions: list })
+}
+
+priv fn worker_library(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let lists: Vec<ytm.model.Collection> = try {
+        ytm.innertube.saved_collections(session)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.LibraryFailed { seq: seq, message: failed("your playlists", std.text.show(err)) })
+            return
+        },
+    }
+    ytm.auth.log("sidebar: ${lists.len()} playlists and albums")
+    let _ = results.try_send(Msg.LibraryLoaded { seq: seq, playlists: lists })
+}
+
+priv fn worker_library_data(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let data: ytm.model.LibraryData = try {
+        ytm.innertube.library(session)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.LibraryDataFailed { seq: seq, message: failed("your library", std.text.show(err)) })
+            return
+        },
+    }
+    let _ = results.try_send(Msg.LibraryDataLoaded { seq: seq, data: data })
+}
+
+priv fn worker_recent(seq: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = try {
+        ytm.offline.Library.open_default()?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.RecentFailed { seq: seq, message: failed("the songs you played", std.text.show(err)) })
+            return
+        },
+    }
+    let tracks = try {
+        lib.recently_played(500u64)?
+    } catch {
+        err => {
+            ytm.offline.Library.close(move lib)
+            let _ = results.try_send(Msg.RecentFailed { seq: seq, message: failed("the songs you played", std.text.show(err)) })
+            return
+        },
+    }
+    ytm.offline.Library.close(move lib)
+    let _ = results.try_send(Msg.RecentLoaded { seq: seq, tracks: tracks })
+}
+
+/// Liked songs from the last run.
+priv fn read_liked() -> Vec<ytm.model.Track> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch { _ => return [] }
+    let tracks = lib.liked_tracks() catch { _ => [] }
+    ytm.offline.Library.close(move lib)
+    tracks
+}
+
+priv fn keep_liked(tracks: Vec<ytm.model.Track>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch { _ => return }
+    lib.set_liked(tracks) catch { _ => () }
+    ytm.offline.Library.close(move lib)
+}
+
+priv fn worker_liked(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let tracks: Vec<ytm.model.Track> = try {
+        ytm.innertube.liked_songs(session)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.LikedFailed { seq: seq, message: failed("your liked songs", std.text.show(err)) })
+            return
+        },
+    }
+    let _ = results.try_send(Msg.LikedLoaded { seq: seq, tracks: tracks.clone() })
+    keep_liked(tracks)
+}
+
+priv fn worker_record_play(track: ytm.model.Track, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = try {
+        ytm.offline.Library.open_default()?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.ShowToast { message: failed("your listening history", std.text.show(err)) })
+            return
+        },
+    }
+    let _played = try {
+        lib.record_play_now(track)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.ShowToast { message: failed("your listening history", std.text.show(err)) })
+            0i64
+        },
+    }
+    ytm.offline.Library.close(move lib)
+}
+
+priv fn worker_autoplay(seq: u64, video_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let tracks: Vec<ytm.model.Track> = match session {
+        .Some(sess) => try {
+            ytm.innertube.radio_page_signed_in(sess, video_id)?.tracks
+        } catch {
+            err => {
+                let _ = results.try_send(Msg.AutoplayFailed { seq: seq, message: failed("the next songs", std.text.show(err)) })
+                return
+            },
+        },
+        .None => try {
+            ytm.innertube.radio(video_id)?
+        } catch {
+            err => {
+                let _ = results.try_send(Msg.AutoplayFailed { seq: seq, message: failed("the next songs", std.text.show(err)) })
+                return
+            },
+        },
+    }
+    let _ = results.try_send(Msg.AutoplayLoaded { seq: seq, video_id: video_id.clone(), tracks: tracks })
+}
+
+priv fn worker_collection(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let first = try {
+        ytm.innertube.collection_page_meta(id, session)?
+    } catch {
+        err => {
+            let _ = results.try_send(Msg.CollectionFailed { seq: seq, id: id.clone(), message: failed("this page", std.text.show(err)) })
+            return
+        },
+    }
+    let pair = if first.1.logged_in is .Some(false) && session is .Some(_) {
+        try {
+            ytm.innertube.collection_page_meta(id, session)?
+        } catch {
+            err => {
+                let _ = results.try_send(Msg.CollectionFailed { seq: seq, id: id.clone(), message: failed("this page", std.text.show(err)) })
+                return
+            },
+        }
+    } else {
+        first
+    }
+    match session {
+        .Some(sess) => {
+            let (_, expired) = absorb_signed_meta(sess, pair.1, results)
+            if expired { return }
+        }
+        .None => (),
+    }
+    let _ = results.try_send(Msg.CollectionLoaded { seq: seq, id: id.clone(), page: pair.0.page.clone() })
+    if pair.0.continuation is .Some(token) {
+        let _ = results.try_send(Msg.CollectionContinues { seq: seq, id: id.clone(), token: token })
+    }
+}
+
+priv fn worker_art(key: str, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs } {
+    match fetch_art(key) {
+        .Some(upload) => {
+            let _ = results.try_send(Msg.ArtworkLoaded { url: upload.url, w: upload.w, h: upload.h, rgba: upload.rgba })
+        }
+        .None => {
+            let _ = results.try_send(Msg.ArtworkFailed { url: key.clone() })
+        }
+    }
+}
+
+priv fn worker_sign_in(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let _ = try { ytm.auth.clear_session_caches()?; true } catch { std.sys.IoError { .. } => false }
+    let session = try {
+        ytm.auth.sign_in_with_browser()?
+    } catch {
+        ytm.auth.SignInError { message } => {
+            let _ = results.try_send(Msg.SignInFailed { message: message })
+            return
+        }
+        std.sys.IoError { kind, path } => {
+            let _ = path
+            let _ = results.try_send(Msg.SignInFailed { message: kind.message() })
+            return
+        }
+    }
+    let _ = results.try_send(Msg.AuthLoaded { session: .Some(session) })
+}
+
+priv fn worker_sign_out(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    try {
+        ytm.auth.sign_out()?
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = results.try_send(Msg.ShowToast { message: "Sign-out cleanup failed" })
+        },
+    }
+}
+
+priv fn worker_check_updates(results: std.sync.Channel<Msg>) needs { ytm.system.Native, std.sys.Fs, http.Client, std.sys.Env, std.sys.Process } {
+    let found = try {
+        ytm.system.check_latest()?
+    } catch {
+        ytm.system.UpdateError { message } => {
+            let _ = results.try_send(Msg.UpdateFailed { message: message })
+            return
+        }
+    }
+    match found {
+        .Some(release) => {
+            if ytm.system.current_install_mode() is ytm.system.InstallMode.NotifyOnly {
+                let _ = results.try_send(Msg.UpdateNotifyOnly { version: release.version.clone(), notes_url: release.notes_url.clone() })
+            } else {
+                let _ = results.try_send(Msg.UpdateAvailable { version: release.version.clone(), notes_url: release.notes_url.clone() })
+            }
+        }
+        .None => {
+            let _ = results.try_send(Msg.UpdateNone)
+        },
+    }
+}
+
+priv fn worker_install_update(results: std.sync.Channel<Msg>) needs { ytm.system.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let found = try {
+        ytm.system.check_latest()?
+    } catch {
+        ytm.system.UpdateError { message } => {
+            let _ = results.try_send(Msg.UpdateFailed { message: message })
+            return
+        }
+    }
+    let release = match found {
+        .Some(r) => r,
+        .None => {
+            let _ = results.try_send(Msg.UpdateNone)
+            return
+        },
+    }
+    if ytm.system.current_install_mode() is ytm.system.InstallMode.NotifyOnly {
+        let _ = results.try_send(Msg.UpdateNotifyOnly { version: release.version.clone(), notes_url: release.notes_url.clone() })
+        return
+    }
+    let exe = try {
+        std.sys.Process.self_path()?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let _ = path
+            let _ = results.try_send(Msg.UpdateFailed { message: kind.message() })
+            return
+        }
+    }
+    try {
+        ytm.system.download_and_install(release, exe)?
+    } catch {
+        ytm.system.UpdateError { message } => {
+            let _ = results.try_send(Msg.UpdateFailed { message: message })
+            return
+        }
+    }
+    let _ = results.try_send(Msg.UpdateReady { version: release.version.clone(), notes_url: release.notes_url.clone() })
+}
+
+priv fn worker_set_liked(track: Option<ytm.model.Track>, id: str, liked: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = try {
+        ytm.offline.Library.open_default()?
+    } catch {
+        err => {
+            let _ = std.text.show(err)
+            return
+        },
+    }
+    let t = match track {
+        .Some(v) => v.clone(),
+        .None => ytm.model.Track { id: id.clone(), title: "", artists: "" },
+    }
+    let _wrote = try {
+        lib.set_liked_track(t, liked)?
+        true
+    } catch {
+        err => {
+            let _ = std.text.show(err)
+            false
+        },
+    }
+    ytm.offline.Library.close(move lib)
+}
+
+priv fn worker_import_rust(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let data = ytm.auth.data_dir()
+    let marker = std.path.join(data, "rust-imported")
+    if std.sys.Fs.exists(marker) catch { std.sys.IoError { .. } => true } { return }
+    let source = std.path.join(ytm.auth.legacy_data_dir(), "library.db")
+    if !(std.sys.Fs.exists(source) catch { std.sys.IoError { .. } => false }) { return }
+    let copy = std.path.join(data, "rust-library-import.db")
+    let copied = try {
+        let bytes = std.sys.Fs.read(source)?
+        ytm.auth.write_private_bytes(copy, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !copied { return }
+    let lib = ytm.offline.Library.open_default() catch {
+        err => {
+            let _ = std.sys.Fs.remove(copy) catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Temp cleanup failed" }) } }
+            let _ = std.text.show(err)
+            let _ = results.try_send(Msg.ShowToast { message: "Rust library import failed" })
+            return
+        },
+    }
+    let imported = try {
+        let stats = lib.import_rust(copy)?
+        let _ = stats
+        true
+    } catch {
+        err => {
+            let _ = std.text.show(err)
+            false
+        },
+    }
+    ytm.offline.Library.close(move lib)
+    let _ = std.sys.Fs.remove(copy) catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Temp cleanup failed" }) } }
+    if imported {
+        let _ = ytm.auth.write_private(marker, "1") catch { std.sys.IoError { .. } => { let _ = results.try_send(Msg.ShowToast { message: "Import marker failed" }) } }
+    }
+}
+
+priv fn worker_liked_local(seq: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch {
+        err => {
+            let _ = std.text.show(err)
+            let _ = results.try_send(Msg.LikedFailed { seq: seq, message: "Liked cache unavailable" })
+            return
+        },
+    }
+    let tracks = lib.liked_tracks() catch {
+        err => {
+            let _ = std.text.show(err)
+            ytm.offline.Library.close(move lib)
+            let _ = results.try_send(Msg.LikedFailed { seq: seq, message: "Liked cache unreadable" })
+            return
+        },
+    }
+    ytm.offline.Library.close(move lib)
+    let _ = results.try_send(Msg.LikedLoaded { seq: seq, tracks: tracks })
+}
+
+priv fn worker_library_local(seq: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch {
+        err => {
+            let _ = std.text.show(err)
+            let _ = results.try_send(Msg.LibraryDataFailed { seq: seq, message: "Library cache unavailable" })
+            return
+        },
+    }
+    let tracks = lib.liked_tracks() catch {
+        err => {
+            let _ = std.text.show(err)
+            ytm.offline.Library.close(move lib)
+            let _ = results.try_send(Msg.LibraryDataFailed { seq: seq, message: "Library cache unreadable" })
+            return
+        },
+    }
+    ytm.offline.Library.close(move lib)
+    let data = ytm.model.LibraryData { songs: tracks }
+    let _ = results.try_send(Msg.LocalLibraryLoaded { seq: seq, data: data })
+}
+
+/// What Discord should show: nothing when the setting is off or playback stopped.
+priv fn discord_now_playing(s: AppState) -> Option<ytm.system.DiscordNowPlaying> {
+    if !s.discord_presence || s.stopped { return .None }
+    let i = s.playback.index()?
+    let track = s.playback.queue[i].clone()
+    let duration = if s.playback.duration > 0.0 { s.playback.duration.to_f64() } else { (track.duration ?? 0u32).to_f64() }
+    .Some(ytm.system.DiscordNowPlaying { track, position: s.playback.elapsed.to_f64(), duration, paused: s.playback.paused })
+}
+
+/// The song's position moves by itself in Discord, so only a jump of it is news.
+priv const DISCORD_DRIFT_MS: f64 = 2_000.0
+
+/// Tells the presence task about a new song, a pause, a seek or a stop.
+pub fn sync_discord(mut s: AppState) {
+    if !s.live || s.headless { return }
+    let now_playing = discord_now_playing(s)
+    let started_ms = s.now_ms.to_f64() - (match now_playing { .Some(n) => n.position * 1000.0, .None => 0.0 })
+    let same = match (now_playing, s.discord_sent) {
+        (.Some(a), .Some(b)) => a.track.id == b.track.id && a.paused == b.paused && (a.duration - b.duration).abs() < 1.0
+            && (a.paused || (started_ms - s.discord_started_ms).abs() < DISCORD_DRIFT_MS),
+        (.None, .None) => true,
+        _ => false,
+    }
+    if same { return }
+    s.discord_started_ms = started_ms
+    s.discord_sent = now_playing.clone()
+    s.jobs.push(Job.Discord { now_playing: now_playing })
+}
+
+priv fn worker_find_account(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let _ = results.try_send(Msg.AccountFound { seq: seq, account: ytm.auth.find_account(session) })
+}
+
+priv fn run_job(move job: Job, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>, latest_search: std.sync.Atomic<u64>, latest_stream: std.sync.Atomic<u64>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+    match move job {
+        Job.Quit => return false,
+        Job.ReloadAuth => {
+            let session = load_session_from_disk()
+            let _ = results.try_send(Msg.AuthLoaded { session: session })
+        }
+        Job.ClearUrlCache => {
+            let _ = try {
+                ytm.auth.remove_if_exists(ytm.auth.url_cache_path())?;
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        }
+        Job.SignInBrowser => worker_sign_in(results),
+        Job.SignOutCleanup => worker_sign_out(results),
+        // Goes to the presence task instead.
+        Job.Discord { .. } => (),
+        Job.SetLiked { track, id, liked } => worker_set_liked(track, id, liked),
+        Job.ImportRust => worker_import_rust(results),
+        Job.LikedLocal { seq } => worker_liked_local(seq, results),
+        Job.LibraryLocal { seq } => worker_library_local(seq, results),
+        Job.Home { seq, session } => worker_home(seq, session, results),
+        Job.Search { seq, query, session } => {
+            if seq < std.sync.Atomic.load(latest_search, std.sync.Ordering.Acquire) { return true }
+            worker_search(seq, query, session, results)
+        }
+        Job.ResolveStream { gen, video_id, session, quality, force } => {
+            let is_prefetch = is_prefetch_gen(gen)
+            if !is_prefetch && gen < std.sync.Atomic.load(latest_stream, std.sync.Ordering.Acquire) { return true }
+            worker_stream(gen, video_id, session, quality, force, proxy, results)
+        }
+        Job.Library { seq, session } => worker_library(seq, session, results),
+        Job.LibraryData { seq, session } => worker_library_data(seq, session, results),
+        Job.Recent { seq } => worker_recent(seq, results),
+        Job.Liked { seq, session } => worker_liked(seq, session, results),
+        Job.LikedFirst { seq, session } => {
+            let tracks = ytm.innertube.liked_first_page(session) catch { _ => return true }
+            let _ = results.try_send(Msg.LikedFirstLoaded { seq: seq, tracks: tracks })
+        }
+        Job.ReportStarted { seq, id, tracking, session } => worker_play_started(seq, id, tracking, session, results),
+        Job.ReportStopped { play, session } => worker_play_stopped(play, session),
+        Job.FindAccount { seq, session } => worker_find_account(seq, session, results),
+        Job.LikedCache => {
+            let _ = results.try_send(Msg.LikedCached { tracks: read_liked() })
+        }
+        Job.Edit { edit, epoch, session } => {
+            let reply: (str, Option<str>) = try { (perform_edit(session, edit)?, .None) } catch { err => ("", .Some(edit_error_text(err))) }
+            let _ = results.try_send(Msg.EditDone { epoch: epoch, created: reply.0, error: reply.1 })
+        }
+        Job.RecordPlay { track } => worker_record_play(track, results),
+        Job.Autoplay { seq, video_id, session } => worker_autoplay(seq, video_id, session, results),
+        Job.Collection { seq, id, session } => worker_collection(seq, id, session, results),
+        Job.TrackPage { token, session } => worker_track_page(token, session, results),
+        Job.SearchFilter { seq, query, filter, session } => {
+            if seq < std.sync.Atomic.load(latest_search, std.sync.Ordering.Acquire) { return true }
+            worker_search_filter(seq, query, filter, session, results)
+        }
+        Job.Artist { seq, id, session } => worker_artist(seq, id, session, results),
+        Job.Explore { seq, session } => {
+            let _ = session
+            worker_explore(seq, results)
+        }
+        Job.Genre { seq, id, session } => {
+            let _ = session
+            worker_genre(seq, id, results)
+        }
+        Job.Lyrics { seq, track_id, session } => worker_lyrics(seq, track_id, session, results),
+        Job.Suggestions { seq, query } => worker_suggestions(seq, query, results),
+        Job.DownloadTrack { track } => worker_download_track(track, results),
+        Job.DownloadCollection { collection, tracks } => worker_download_collection(collection, tracks, results),
+        Job.RemoveDownload { id } => worker_remove_download(id, results),
+        Job.RemoveCollectionDownload { id } => worker_remove_collection_download(id, results),
+        Job.RefreshDownloads => worker_downloads_refresh(results),
+        Job.Keep { id } => worker_keep(proxy, id),
+        Job.RefreshCache { limit } => worker_cache_refresh(limit, results),
+        Job.ClearCache => worker_cache_clear(results),
+        Job.CheckUpdates => worker_check_updates(results),
+        Job.InstallUpdate => worker_install_update(results),
+        Job.WarmPlayer => ytm.innertube.warm_player(),
+        Job.Artwork { key } => worker_art(key, results),
+    }
+    true
+}
+
+priv fn job_label(job: Job) -> str {
+    match job {
+        .ResolveStream { gen, video_id, force, .. } => "stream gen=$gen id=$video_id force=$force"
+        .Artwork { key } => "art $key"
+        .Keep { id } => "keep $id"
+        .Autoplay { video_id, .. } => "autoplay $video_id"
+        .Collection { id, .. } => "collection $id"
+        .Home { .. } => "home"
+        .Search { .. } => "search"
+        .WarmPlayer => "warm"
+        _ => "other"
+    }
+}
+
+pub fn worker_loop(
+    jobs: std.sync.Channel<Job>,
+    proxy: ytm.offline.Proxy,
+    results: std.sync.Channel<Msg>,
+    quit: std.sync.Atomic<u64>,
+    done: std.sync.Atomic<u64>,
+    latest_search: std.sync.Atomic<u64>,
+    latest_stream: std.sync.Atomic<u64>,
+) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.offline.StreamRefresher, ytm.innertube.Solver, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Unix, ytm.system.Native } {
+    loop {
+        if std.sync.Atomic.load(quit, std.sync.Ordering.Acquire) != 0u64 { break }
+        let r = jobs.recv_timeout(50_000_000u64)
+        match move r {
+            .Ok(job) => {
+                let name = job_label(job)
+                let began = std.sys.Clock.now()
+                let more = run_job(job.clone(), proxy, results, latest_search, latest_stream)
+                ytm.auth.trace("job $name took ${(std.sys.Clock.now() - began) / 1_000_000u64}")
+                if !more { break }
+            }
+            .Err(.Timeout) => (),
+            .Err(.Closed) => break,
+        }
+    }
+    let _ = std.sync.Atomic.fetch_add(done, 1u64, std.sync.Ordering.Release)
+}
+
+pub fn pump_results(mut s: AppState, results: std.sync.Channel<Msg>, mut cmds: ui.Cmds<Msg>) {
+    loop {
+        match results.try_recv() {
+            .Ok(msg) => on(mut s, msg.clone(), mut cmds),
+            .Err(.Empty) => break,
+            .Err(.Closed) => break,
+        }
+    }
+}
+
+pub fn flush_jobs(
+    mut s: AppState,
+    stream_jobs: std.sync.Channel<Job>,
+    browse_jobs: std.sync.Channel<Job>,
+    art_jobs: std.sync.Channel<Job>,
+    dl_jobs: std.sync.Channel<Job>,
+    presence: std.sync.Channel<ytm.system.PresenceEvent>,
+    latest_stream: std.sync.Atomic<u64>,
+    latest_search: std.sync.Atomic<u64>,
+) {
+    if s.jobs.is_empty() { return }
+    let queued = ready_jobs(mut s)
+    for job in move queued {
+        match move job {
+            Job.Quit => {
+                let _ = browse_jobs.try_send(Job.Quit)
+                let _ = stream_jobs.try_send(Job.Quit)
+                let _ = art_jobs.try_send(Job.Quit)
+                let _ = dl_jobs.try_send(Job.Quit)
+            }
+            Job.ResolveStream { gen, video_id, session, quality, force } => {
+                let is_prefetch = is_prefetch_gen(gen)
+                if !is_prefetch {
+                    std.sync.Atomic.store(latest_stream, gen, std.sync.Ordering.Release)
+                }
+                let _ = stream_jobs.try_send(Job.ResolveStream {
+                    gen: gen
+                    video_id: video_id
+                    session: session
+                    quality: quality
+                    force: force
+                })
+            }
+            Job.Artwork { key } => {
+                let _ = art_jobs.try_send(Job.Artwork { key: key })
+            }
+            Job.RecordPlay { track } => {
+                let _ = dl_jobs.try_send(Job.RecordPlay { track: track })
+            }
+            Job.Discord { now_playing } => {
+                let _ = presence.try_send(ytm.system.PresenceEvent.Update { now_playing: now_playing })
+            }
+            Job.SetLiked { track, id, liked } => {
+                let _ = dl_jobs.try_send(Job.SetLiked { track: track, id: id, liked: liked })
+            }
+            Job.ImportRust => {
+                let _ = dl_jobs.try_send(Job.ImportRust)
+            }
+            Job.Keep { id } => {
+                let _ = dl_jobs.try_send(Job.Keep { id: id })
+            }
+            Job.DownloadTrack { track } => {
+                let _ = dl_jobs.try_send(Job.DownloadTrack { track: track })
+            }
+            Job.DownloadCollection { collection, tracks } => {
+                let _ = dl_jobs.try_send(Job.DownloadCollection { collection: collection, tracks: tracks })
+            }
+            Job.RemoveDownload { id } => {
+                let _ = dl_jobs.try_send(Job.RemoveDownload { id: id })
+            }
+            Job.RemoveCollectionDownload { id } => {
+                let _ = dl_jobs.try_send(Job.RemoveCollectionDownload { id: id })
+            }
+            Job.RefreshDownloads => {
+                let _ = dl_jobs.try_send(Job.RefreshDownloads)
+            }
+            Job.RefreshCache { limit } => {
+                let _ = dl_jobs.try_send(Job.RefreshCache { limit: limit })
+            }
+            Job.ClearCache => {
+                let _ = dl_jobs.try_send(Job.ClearCache)
+            }
+            Job.WarmPlayer => {
+                let _ = stream_jobs.try_send(Job.WarmPlayer)
+            }
+            Job.Search { seq, query, session } => {
+                std.sync.Atomic.store(latest_search, seq, std.sync.Ordering.Release)
+                let _ = browse_jobs.try_send(Job.Search { seq: seq, query: query, session: session })
+            }
+            other => {
+                let _ = browse_jobs.try_send(move other)
+            }
+        }
+    }
+}
+
+pub fn flush_player_ops(mut s: AppState) needs { ytm.player.Player } {
+    if s.player_ops.is_empty() { return }
+    let now_ns = s.now_ms * 1_000_000u64
+    let ops = std.mem.replace(mut s.player_ops, [])
+    for op in move ops {
+        match move op {
+            PlayerOp.Load { stream, id, gen } => {
+                if !ytm.player.engine_is_open(s.engine) {
+                    s.status = "Audio output unavailable"
+                    s.playback.paused = true
+                    continue
+                }
+                if ytm.player.engine_load(mut s.engine, stream, now_ns) {
+                    s.player_loaded_id = id
+                    s.player_loaded_gen = gen
+                    if !ytm.player.engine_set_volume(mut s.engine, effective_volume(s), now_ns) {
+                        s.status = "Playback error: volume"
+                    }
+                    if s.playback.paused {
+                        if !ytm.player.engine_set_paused(mut s.engine, true) {
+                            s.status = "Playback error: pause"
+                        }
+                    }
+                    if s.playback.elapsed > 0.05 {
+                        if !ytm.player.engine_seek(mut s.engine, s.playback.elapsed.to_f64()) {
+                            s.status = "Playback error: seek"
+                        }
+                    }
+                } else {
+                    s.status = "Playback error"
+                    s.playback.paused = true
+                }
+            }
+            PlayerOp.CrossfadeLoad { stream, id, gen, seconds } => {
+                let _ = (id, gen)
+                if !ytm.player.engine_is_open(s.engine) {
+                    s.crossfading = false
+                    s.status = "Audio output unavailable"
+                    continue
+                }
+                if !ytm.player.engine_crossfade_to(mut s.engine, stream, seconds.to_f64(), now_ns) {
+                    s.crossfading = false
+                    s.status = "Playback error"
+                } else if s.playback.paused {
+                    let _ = ytm.player.engine_set_paused(mut s.engine, true)
+                }
+            }
+            PlayerOp.SetPaused { paused } => {
+                if ytm.player.engine_is_open(s.engine) && !s.player_loaded_id.is_empty() {
+                    if !ytm.player.engine_set_paused(mut s.engine, paused) {
+                        s.status = "Playback error: pause"
+                    }
+                }
+            }
+            PlayerOp.Seek { seconds } => {
+                if ytm.player.engine_is_open(s.engine) && !s.player_loaded_id.is_empty() {
+                    if !ytm.player.engine_seek(mut s.engine, seconds.to_f64()) {
+                        s.status = "Playback error: seek"
+                    }
+                }
+            }
+            PlayerOp.SetVolume { volume } => {
+                if ytm.player.engine_is_open(s.engine) {
+                    let _ = ytm.player.engine_set_volume(mut s.engine, volume, now_ns)
+                }
+            }
+            PlayerOp.SetQuality { quality } => {
+                for slot in 0u64..2u64 {
+                    let h = ytm.player.engine_slot_handle(s.engine, slot)
+                    if h != 0u64 {
+                        if !ytm.player.Player.set_audio_quality(h, quality) {
+                            s.status = "Playback error: quality"
+                        }
+                    }
+                }
+            }
+            PlayerOp.SetNormalize { on } => {
+                for slot in 0u64..2u64 {
+                    let h = ytm.player.engine_slot_handle(s.engine, slot)
+                    if h != 0u64 {
+                        if !ytm.player.Player.set_normalize_volume(h, on) {
+                            s.status = "Playback error: normalize"
+                        }
+                    }
+                }
+            }
+            PlayerOp.Stop => {
+                if ytm.player.engine_is_open(s.engine) {
+                    ytm.player.engine_stop(mut s.engine)
+                }
+                s.player_loaded_id = ""
+                s.crossfading = false
+            }
+        }
+    }
+}
+
+pub fn pump_engine(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if !ytm.player.engine_is_open(s.engine) { return }
+    let now_ns = s.now_ms * 1_000_000u64
+    let events = ytm.player.engine_update(mut s.engine, now_ns)
+    let active = ytm.player.engine_active_slot(s.engine)
+    let h = ytm.player.engine_slot_handle(s.engine, active)
+    if h != 0u64 { s.player_handle = h }
+    for ev in events {
+        match ev {
+            .Position { seconds } => {
+                if !s.crossfading {
+                    let pos = if seconds < 0.0 { 0.0 } else { seconds.to_f32() }
+                    on(mut s, Msg.PlayerTick { pos: pos, duration: s.playback.duration, paused: s.playback.paused }, mut cmds)
+                }
+            }
+            .Duration { seconds } => {
+                if !s.crossfading && seconds > 0.0 && seconds.to_f32() != s.playback.duration {
+                    s.playback.duration = seconds.to_f32()
+                    s.ui_rev += 1u64
+                }
+            }
+            .Paused { paused } => {
+                if !s.crossfading { s.playback.paused = paused }
+            }
+            .Ended => {
+                s.last_end_reason = "eof"
+                s.end_count += 1u64
+                on(mut s, Msg.TrackEnded, mut cmds)
+            }
+            .EndedEarly { position } => {
+                let _ = position
+                s.last_end_reason = "early"
+                s.end_count += 1u64
+                on(mut s, Msg.PlaybackError, mut cmds)
+            }
+            .Failed => {
+                s.last_end_reason = "error"
+                s.end_count += 1u64
+                let info = ytm.player.Player.failure(h)
+                if !info.reresolve && info.http_status == 0 {
+                    s.status = "Playback error"
+                }
+                on(mut s, Msg.PlaybackError, mut cmds)
+            }
+            .Switched => {
+                on(mut s, Msg.CrossfadeSwitched, mut cmds)
+            }
+        }
+    }
+}
+
+pub fn handle_player_wake(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if !ytm.player.engine_is_open(s.engine) { return }
+    for slot in 0u64..2u64 {
+        let fd = ytm.player.engine_wakeup_fd(s.engine, slot)
+        if fd >= 0i32 { let _ = ytm.player.Player.drain_wakeup(fd) }
+    }
+    pump_engine(mut s, mut cmds)
+}
+
+pub fn probe_player(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if s.player_loaded_id.is_empty() && !s.crossfading { return }
+    pump_engine(mut s, mut cmds)
+}
+
+pub fn drain_mpris(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.mpris.MediaControls } {
+    loop {
+        let cmd = ytm.mpris.MediaControls.poll()
+        match cmd {
+            .Some(c) => match c {
+                .Play => on(mut s, Msg.SetPaused { paused: false }, mut cmds),
+                .Pause => on(mut s, Msg.SetPaused { paused: true }, mut cmds),
+                .Toggle => on(mut s, Msg.TogglePause, mut cmds),
+                .Stop => on(mut s, Msg.StopPlayback, mut cmds),
+                .Next => on(mut s, Msg.NextTrack, mut cmds),
+                .Previous => on(mut s, Msg.PrevTrack, mut cmds),
+                .Seek { offset_us } => {
+                    let delta = (offset_us.to_f64() / 1000000.0).to_f32()
+                    on(mut s, Msg.SeekBy { delta: delta }, mut cmds)
+                }
+                .SetPosition { us } => {
+                    let seconds = (us.to_f64() / 1000000.0).to_f32()
+                    on(mut s, Msg.Seek { seconds: seconds }, mut cmds)
+                }
+                .SetVolume { volume } => {
+                    on(mut s, Msg.SetVolume { volume: (volume * 100.0).to_f32() }, mut cmds)
+                }
+                .SetShuffle { on: flag } => {
+                    if s.playback.shuffle != flag {
+                        on(mut s, Msg.ToggleShuffle, mut cmds)
+                    }
+                }
+                .SetLoopStatus { status } => {
+                    let target = match status {
+                        .None => RepeatMode.Off
+                        .Playlist => RepeatMode.All
+                        .Track => RepeatMode.One
+                    }
+                    let guard = 0u64
+                    while s.playback.repeat != target && guard < 4u64 {
+                        on(mut s, Msg.CycleRepeat, mut cmds)
+                        guard += 1u64
+                    }
+                }
+                .Raise => (),
+                .Quit => (),
+                .OpenTrack { .. } => (),
+            },
+            .None => break,
+        }
+    }
+}
+
+pub fn sync_mpris(mut s: AppState) needs { ytm.mpris.MediaControls } {
+    if !s.mpris_enabled { return }
+    let idx = s.playback.index()
+    match idx {
+        .Some(i) => {
+            let id = s.playback.queue[i].id.clone()
+            if s.mpris_sent_id != id {
+                ytm.mpris.MediaControls.set_metadata(s.playback.queue[i].clone())
+                s.mpris_sent_id = id
+                s.mpris_sent_pos = -100.0
+            }
+            let playing = !s.playback.paused
+            let diff = s.mpris_sent_pos - s.playback.elapsed
+            let far = diff > 1.0 || diff < -1.0
+            if s.mpris_sent_paused != playing || far {
+                ytm.mpris.MediaControls.set_playback(playing, s.playback.elapsed.to_f64())
+                s.mpris_sent_paused = playing
+                s.mpris_sent_pos = s.playback.elapsed
+            }
+        }
+        .None => {
+            if !s.mpris_sent_id.is_empty() {
+                ytm.mpris.MediaControls.clear_metadata()
+                s.mpris_sent_id = ""
+                s.mpris_sent_pos = -100.0
+            }
+            ytm.mpris.MediaControls.set_stopped()
+            s.mpris_sent_paused = true
+        }
+    }
+    ytm.mpris.MediaControls.set_volume(Playback.volume_fraction(s.playback).to_f64())
+    ytm.mpris.MediaControls.set_shuffle(s.playback.shuffle)
+    let loop_status: ytm.mpris.LoopStatus = match s.playback.repeat {
+        .Off => ytm.mpris.LoopStatus.None
+        .All => ytm.mpris.LoopStatus.Playlist
+        .One => ytm.mpris.LoopStatus.Track
+    }
+    ytm.mpris.MediaControls.set_loop_status(loop_status)
+    let (can_next, can_prev): (bool, bool) = match idx {
+        .Some(i) => {
+            let n = s.playback.queue.len()
+            (i + 1u64 < n || s.playback.repeat is .All, i > 0u64 || s.playback.repeat is .All)
+        }
+        .None => (false, false),
+    }
+    ytm.mpris.MediaControls.set_queue_state(can_next, can_prev)
+}
+

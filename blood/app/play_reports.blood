@@ -1,0 +1,125 @@
+/// Plays reported to YouTube history, as the Rust client does: one ping when a song starts and one with
+/// the time listened when it ends, is skipped or is stopped.
+namespace ytm
+
+pub struct PlayReport {
+    /// The song that plays, also while reports are off.
+    pub started_id: str = ""
+    pub seq: u64 = 0u64
+    /// The last load that counted as a play; a finished song keeps sending ticks.
+    pub gen: u64 = 0u64
+    /// Ties the second ping to the first one.
+    pub cpn: str = ""
+    pub opened_ms: u64 = 0u64
+    pub tracking: Map<str, ytm.innertube.Tracking> = Map.new()
+}
+
+pub struct StoppedPlay {
+    pub id: str
+    pub seconds: f64
+    pub real_time: f64
+    /// Empty when the start was not reported.
+    pub cpn: str
+    pub tracking: Option<ytm.innertube.Tracking>
+}
+
+const TRACKING_KEPT: u64 = 200u64
+
+/// Screenshots and smoke runs play without sound; those are not plays.
+priv fn report_session(s: AppState) -> Option<ytm.auth.Session> {
+    if !s.live || s.headless || !s.report_history || !s.signed_in || !account_known(s) { return .None }
+    s.session.clone()
+}
+
+fn report_play_tick(mut s: AppState) {
+    if !s.report.started_id.is_empty() {
+        s.report.gen = s.player_loaded_gen
+        return
+    }
+    if s.player_loaded_gen == s.report.gen { return }
+    let .Some(i) = s.playback.index() else { return }
+    if s.player_loaded_id == s.playback.queue[i].id { report_play_started(mut s) }
+}
+
+fn report_play_started(mut s: AppState) {
+    let .Some(i) = s.playback.index() else { return }
+    let id = s.playback.queue[i].id.clone()
+    s.report.started_id = id.clone()
+    s.report.gen = s.player_loaded_gen
+    s.report.seq += 1u64
+    s.report.cpn = ""
+    let .Some(session) = report_session(s) else { return }
+    s.jobs.push(Job.ReportStarted { seq: s.report.seq, id: id, tracking: s.report.tracking.lookup(id), session: session })
+}
+
+fn play_report_opened(mut s: AppState, seq: u64, id: str, cpn: str, tracking: ytm.innertube.Tracking) {
+    if seq != s.report.seq { return }
+    if s.report.tracking.len() >= TRACKING_KEPT { s.report.tracking.clear() }
+    let _ = s.report.tracking.insert(id.clone(), tracking.clone())
+    if s.report.started_id != id { return }
+    s.report.cpn = cpn.clone()
+    s.report.opened_ms = s.now_ms
+}
+
+/// Runs before the position is reset. `ended` means the song played to its end.
+fn report_play_stopped(mut s: AppState, ended: bool) {
+    if s.report.started_id.is_empty() { return }
+    let id = s.report.started_id.clone()
+    let cpn = s.report.cpn.clone()
+    s.report.started_id = ""
+    s.report.cpn = ""
+    let .Some(session) = report_session(s) else { return }
+    let position = s.playback.elapsed.to_f64()
+    let duration = s.playback.duration.to_f64()
+    let seconds = if ended && duration > position { duration } else { position }
+    let real_time = if cpn.is_empty() { seconds } else { (s.now_ms - s.report.opened_ms).to_f64() / 1000.0 }
+    let play = StoppedPlay { id: id.clone(), seconds: seconds, real_time: real_time, cpn: cpn, tracking: s.report.tracking.lookup(id) }
+    s.jobs.push(Job.ReportStopped { play: play, session: session })
+}
+
+fn reset_play_reports(mut s: AppState) {
+    s.report.seq += 1u64
+    s.report.cpn = ""
+    s.report.tracking.clear()
+}
+
+priv fn is_accepted(status: u16) -> bool { status >= 200u16 && status < 300u16 }
+
+/// Own plays, so that they are not taken for plays on another device.
+priv fn keep_reported(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let lib = ytm.offline.Library.open_default() catch { _ => return }
+    let _ = lib.mark_reported_now(id) catch { _ => 0i64 }
+    ytm.offline.Library.close(move lib)
+}
+
+/// Reports a start. `opened` gets the play's token before the ping goes out.
+pub fn send_play_started(session: ytm.auth.Session, id: str, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let status = ytm.innertube.report_playback(tracking, cpn, session.cookie_header, "") catch { _ => return false }
+    if !is_accepted(status) { return false }
+    keep_reported(id)
+    true
+}
+
+/// Reports the time listened, when it is long enough to count.
+pub fn send_play_stopped(session: ytm.auth.Session, play: StoppedPlay, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sent = ytm.innertube.report_watchtime(tracking, cpn, play.seconds, play.real_time, session.cookie_header, "") catch { _ => return false }
+    let .Some(status) = sent else { return false }
+    if !is_accepted(status) { return false }
+    keep_reported(play.id)
+    true
+}
+
+fn worker_play_started(seq: u64, id: str, known: Option<ytm.innertube.Tracking>, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let links: Option<ytm.innertube.Tracking> = match known { .Some(t) => .Some(t.clone()), .None => ytm.innertube.fetch_tracking(session, id) }
+    let .Some(tracking) = links else { return }
+    let cpn = ytm.innertube.new_cpn() catch { _ => return }
+    let _ = results.try_send(Msg.PlayReportOpened { seq: seq, id: id.clone(), cpn: cpn.clone(), tracking: tracking.clone() })
+    let _ = send_play_started(session, id, tracking, cpn)
+}
+
+fn worker_play_stopped(play: StoppedPlay, session: ytm.auth.Session) needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    let links: Option<ytm.innertube.Tracking> = match play.tracking { .Some(t) => .Some(t.clone()), .None => ytm.innertube.fetch_tracking(session, play.id) }
+    let .Some(tracking) = links else { return }
+    let cpn = if play.cpn.is_empty() { ytm.innertube.new_cpn() catch { _ => return } } else { play.cpn.clone() }
+    let _ = send_play_stopped(session, play, tracking, cpn)
+}

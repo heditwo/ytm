@@ -1,0 +1,110 @@
+namespace ui.text_fit_tests
+
+@derive(Copy)
+priv struct App {}
+
+priv fn draw(_s: App, mut v: ui.View<u64>) {
+    let normal = v.style(ui.Style.plain())
+    v.col("root", ui.Box { w: .Fixed(320.0), h: .Fixed(200.0), gap: 4.0 }, |mut v| {
+        v.text_fit("short", "hello", normal, 200.0)
+        v.text_fit("long", "abcdefghij", normal, 30.0)
+        v.label_fit("abcdefghij", normal, 30.0)
+        v.text_box_fit("boxed", "abcdefghij", .Fixed { pt: 40.0 }, .Hug, normal, 30.0)
+        v.text_fit("space", "abc defgh", normal, 40.0)
+        v.label_fit("abcdefghij", normal, 0.0)
+    })
+}
+
+priv layer ByteMeasureHost(adv: f32): ui.engine.MeasureTextHost {
+    fn measure(_handle: u64, text: [u8], size_pt: f32, _face: u8) -> f32 {
+        let count: u64 = 0u64
+        for i in 0..text.len {
+            if ui.utf8_is_lead(text[i]) { count += 1u64 }
+        }
+        adv * (size_pt / 13.0) * count.to_f32()
+    }
+}
+
+priv fn node_len(w: ui.Scene<u64>, id: ui.Id) -> u64 {
+    let .Some(ix) = w.slab.v.decl.find(id) else {
+        assert false
+        return 0u64
+    }
+    w.slab.v.decl.text_len[ix].to_u64()
+}
+
+priv fn node_text_is(w: ui.Scene<u64>, id: ui.Id, text: str) -> bool {
+    let .Some(ix) = w.slab.v.decl.find(id) else {
+        assert false
+        return false
+    }
+    let at = w.slab.v.decl.text_at[ix].to_u64()
+    let len = w.slab.v.decl.text_len[ix].to_u64()
+    let bytes = w.slab.v.decl.bytes.view_of()[at..at + len]
+    let want = std.bytes.of_str(text)
+    std.bytes.eq(bytes, want.view_of())
+}
+
+test "View fit text leaves truncate on UTF-8 boundaries with an ellipsis and keep fitting text" {
+    let v = ui.View.empty<u64>(400.0, 300.0)
+    let st = v.style(ui.Style.plain())
+    // Fallback measure is 7.8 pt per scalar at 13 pt; "…" is 7.8 pt.
+    v.text_fit("long", "abcdefghij", st, 30.0)
+    v.text_fit("fits", "abcdefghij", st, 100.0)
+    v.text_fit("zero", "abcdefghij", st, 0.0)
+    v.text_fit("utf8", "éééé", st, 20.0)
+    v.text_fit("space", "abc defgh", st, 40.0)
+    v.label_fit("abcdefghij", st, 30.0)
+    v.text_box_fit("boxed", "abcdefghij", .Fixed { pt: 40.0 }, .Hug, st, 30.0)
+    v.finish_build()
+
+    let ids = [ui.key("long"), ui.key("fits"), ui.key("zero"), ui.key("utf8"), ui.key("space"), ui.key("boxed")]
+    let expect_len = [5u64, 10u64, 10u64, 5u64, 6u64, 5u64]
+    let expect_text = ["ab…", "abcdefghij", "abcdefghij", "é…", "abc…", "ab…"]
+    for i in 0..ids.len {
+        let .Some(ix) = v.decl.find(ids[i]) else { assert false; return }
+        let at = v.decl.text_at[ix].to_u64()
+        let len = v.decl.text_len[ix].to_u64()
+        assert len == expect_len[i]
+        let bytes = v.decl.bytes.view_of()[at..at + len]
+        let want = std.bytes.of_str(expect_text[i])
+        assert std.bytes.eq(bytes, want.view_of())
+    }
+    // Auto-keyed label_fit emitted "ab…" (5 bytes) after the keyed leaves.
+    assert v.decl.len() == 7u64
+    let at = v.decl.text_at[6u64].to_u64()
+    let len = v.decl.text_len[6u64]
+    assert len == 5u32
+    let want = std.bytes.of_str("ab…")
+    assert std.bytes.eq(v.decl.bytes.view_of()[at..at + len.to_u64()], want.view_of())
+}
+
+test "Scene renders fitted leaves, resolves live host measures before present, and stays zero-alloc warm" {
+    let w = ui.Scene.open<u64>(64u64, 320.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let ht = ui.engine.HostText { handle: 31u64, fallback_adv: 7.8, fontset_rev: 0u64 }
+    provide { ui.WindowHost, ByteMeasureHost(10.0) } {
+        let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
+        assert sh.presented == 1u64
+        let long_id = ui.key("root").child("long")
+        assert node_len(w, long_id) == 5u64 && node_text_is(w, long_id, "ab…")
+        let short_id = ui.key("root").child("short")
+        assert node_len(w, short_id) == 5u64 && node_text_is(w, short_id, "hello")
+        // 40 pt reserves 10 pt for "…" and fits three 10 pt scalars: "abc…".
+        let space_id = ui.key("root").child("space")
+        assert node_len(w, space_id) == 6u64 && node_text_is(w, space_id, "abc…")
+        // Warm rebuilds allocate zero heap memory.
+        w.invalidate()
+        let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
+        let check = warm_fit_rebuild(mut w, mut sh, ht)
+        assert check
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_fit_rebuild(mut w: ui.Scene<u64>, mut sh: ui.FakeShell, ht: ui.engine.HostText) -> bool needs { ui.WindowHost, ui.engine.MeasureTextHost } {
+    w.invalidate()
+    let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
+    true
+}

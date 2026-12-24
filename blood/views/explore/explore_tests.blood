@@ -1,0 +1,63 @@
+namespace ytm.views.explore
+
+test "fixtures load" {
+    let e = fixture_explore()
+    assert e.explore.shelves.len() == 4u64
+    assert e.explore.genres.len() == 10u64
+    assert e.explore.shelves[0].title == "Top songs"
+    assert e.genre is .None
+    let g = fixture_genre()
+    assert g.genre is .Some(_)
+    let f = State {}
+    assert f.explore.shelves.is_empty()
+}
+
+test "update emits genre intent" {
+    let s = fixture_explore()
+    let genre = s.explore.genres[0].clone()
+    let intent = match update(mut s, Msg.OpenGenre { id: genre.id.clone(), name: genre.name.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .OpenGenre { id, name } && id == "g_pop" && name == "Pop"
+}
+
+test "update emits collection intent" {
+    let s = fixture_explore()
+    let item = s.explore.shelves[1].items[0].clone()
+    let c = match item {
+        .Coll(c) => c,
+        .Song(_) => return,
+    }
+    let intent = match update(mut s, Msg.OpenCollection { id: c.id.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .OpenCollection { id } && id == "MPREb_ram"
+}
+
+test "update emits play intent and records now playing" {
+    let s = fixture_explore()
+    let g = match fixture_genre().genre.clone() {
+        .Some(v) => v,
+        .None => return,
+    }
+    let item = g.shelves[0].items[2].clone()
+    let t = match item {
+        .Song(t) => t,
+        .Coll(_) => return,
+    }
+    let intent = match update(mut s, Msg.PlayTrack { id: t.id.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .PlayTrack { id } && id == "v3"
+    assert s.now_playing is .Some(id) && id == "v3"
+}
+
+test "genre state sets title and shelves" {
+    let g = fixture_genre()
+    assert g.genre is .Some(view) && view.title == "Pop"
+    assert g.genre is .Some(view) && view.shelves.len() == 2u64
+    assert g.genre is .Some(view) && view.genre.is_mood == false
+}

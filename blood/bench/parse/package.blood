@@ -1,0 +1,9 @@
+Package {
+    name: "bench.parse"
+    version: "0.1.0"
+    entry: "bench.parse.main"
+    deps: [
+        Dep { name: "ytm.innertube", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ytm.model" }
+    ]
+}

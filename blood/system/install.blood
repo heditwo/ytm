@@ -1,0 +1,180 @@
+/// Desktop entry, icon and binary installation into XDG directories.
+namespace ytm.system
+
+@derive(std.Eq)
+pub struct InstallError {
+    pub message: str
+}
+
+@derive(std.Eq, Copy)
+pub enum InstallMode { InPlace, NotifyOnly }
+
+pub const APP_ID: str = "io.github.heditwo.ytm"
+
+pub const DESKTOP_ENTRY: str = "[Desktop Entry]\nType=Application\nName=YouTube Music\nGenericName=Music Player\nComment=YouTube Music client\nExec=ytm\nIcon=io.github.heditwo.ytm\nTerminal=false\nCategories=AudioVideo;Audio;Music;Player;\nKeywords=youtube;music;ytm;\nStartupWMClass=io.github.heditwo.ytm\n"
+
+pub const ICON_SVG: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FF3D5E"/>
+      <stop offset="0.55" stop-color="#D0186E"/>
+      <stop offset="1" stop-color="#6A1BD6"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.3" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#shine)"/>
+  <circle cx="512" cy="512" r="290" fill="none" stroke="#FFFFFF" stroke-width="56"/>
+  <path d="M436 372 L436 652 Q436 680 460 666 L676 534 Q700 520 676 506 L460 358 Q436 344 436 372 Z" fill="#FFFFFF"/>
+</svg>
+"##
+
+pub struct InstallPaths {
+    pub bin: str
+    pub desktop: str
+    pub icon_svg: str
+    pub data_dir: str
+    pub cache_dir: str
+    pub desktop_dir: str
+    pub hicolor_dir: str
+}
+
+/// Paths under home and optional XDG data/cache overrides.
+pub fn paths_for(home: str, data_home: Option<str>, cache_home: Option<str>) -> InstallPaths {
+    let data = match data_home {
+        Option.Some(v) => v,
+        Option.None => std.path.join(std.path.join(home, ".local"), "share"),
+    }
+    let cache = match cache_home {
+        Option.Some(v) => v,
+        Option.None => std.path.join(home, ".cache"),
+    }
+    let desktop_dir = std.path.join(data, "applications")
+    let hicolor_dir = std.path.join(std.path.join(data, "icons"), "hicolor")
+    InstallPaths {
+        bin: std.path.join(std.path.join(std.path.join(home, ".local"), "bin"), "ytm"),
+        desktop: std.path.join(desktop_dir, "${APP_ID}.desktop"),
+        icon_svg: std.path.join(std.path.join(std.path.join(hicolor_dir, "scalable"), "apps"), "${APP_ID}.svg"),
+        data_dir: std.path.join(data, "ytm-blood"),
+        cache_dir: std.path.join(cache, "ytm-blood"),
+        desktop_dir,
+        hicolor_dir,
+    }
+}
+
+pub fn paths_from_env() -> InstallPaths needs { std.sys.Env } fails { InstallError } {
+    let home = match std.sys.Env.var_non_empty("HOME") {
+        Option.Some(v) => v,
+        Option.None => fail InstallError { message: "HOME is not set" },
+    }
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME")
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME")
+    paths_for(home, data, cache)
+}
+
+/// Mirrors the Rust updater: /usr, Cargo target directories and read-only installs only notify.
+pub fn install_mode_for(exe: str, writable: bool) -> InstallMode {
+    if !writable || exe.starts_with("/usr") || has_cargo_target_dir(exe) { InstallMode.NotifyOnly } else { InstallMode.InPlace }
+}
+
+priv fn has_cargo_target_dir(path: str) -> bool {
+    let parts = path.split("/")
+    for i in 0u64..parts.len() {
+        if parts[i] == "target" && i + 1u64 < parts.len() {
+            let a = parts[i + 1u64]
+            if a == "debug" || a == "release" { return true }
+            if a.contains("-") && i + 2u64 < parts.len() {
+                let b = parts[i + 2u64]
+                if b == "debug" || b == "release" { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn io_error(action: str, path: str, kind: std.sys.IoKind) -> InstallError {
+    InstallError { message: "Couldn't ${action} ${path}: ${kind.message()}" }
+}
+
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    let ra = try { std.sys.Fs.resolve(a)? } catch { std.sys.IoError { .. } => return false }
+    let rb = try { std.sys.Fs.resolve(b)? } catch { std.sys.IoError { .. } => return false }
+    ra == rb
+}
+
+priv fn write_file(path: str, contents: [u8], mode: u32) needs { std.sys.Fs } fails { InstallError } {
+    let parent = match std.path.parent_view(path) {
+        Option.Some(v) => v.to_owned(),
+        Option.None => "",
+    }
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { kind, path: p } => fail io_error("create", p, kind) }
+    }
+    let f = std.sys.AtomicFile.create(path, mode) catch { std.sys.IoError { kind, path: p } => fail io_error("write", p, kind) }
+    std.sys.AtomicFile.write_all(f, contents) catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.AtomicFile.abort(move f)
+            fail io_error("write", p, kind)
+        },
+    }
+    std.sys.AtomicFile.commit(move f) catch { std.sys.IoError { kind, path: p } => fail io_error("write", p, kind) }
+}
+
+priv fn install_exe(exe: str, dest: str) needs { std.sys.Fs } fails { InstallError } {
+    if same_file(exe, dest) { return }
+    let bytes = std.sys.Fs.read(exe) catch { std.sys.IoError { kind, path: p } => fail io_error("read", p, kind) }
+    write_file(dest, bytes.view_of(), 0o755)?
+}
+
+pub fn install_at(paths: InstallPaths, exe: str) needs { std.sys.Fs, std.sys.Process } fails { InstallError } {
+    install_exe(exe, paths.bin)?
+    write_file(paths.desktop, std.bytes.of_str(DESKTOP_ENTRY), 0o644)?
+    write_file(paths.icon_svg, std.bytes.of_str(ICON_SVG), 0o644)?
+    refresh_caches(paths)
+}
+
+pub fn install_default() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
+    let paths = paths_from_env()?
+    let exe = std.sys.Process.self_path() catch {
+        std.sys.IoError { kind, path } => fail io_error("find executable", path, kind),
+    }
+    install_at(paths, exe)?
+}
+
+pub fn uninstall_at(paths: InstallPaths, purge: bool) needs { std.sys.Fs, std.sys.Process } fails { InstallError } {
+    remove_quiet(paths.bin)?
+    remove_quiet(paths.desktop)?
+    remove_quiet(paths.icon_svg)?
+    if purge {
+        remove_quiet(paths.data_dir)?
+        remove_quiet(paths.cache_dir)?
+    }
+    refresh_caches(paths)
+}
+
+pub fn uninstall_default(purge: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
+    let paths = paths_from_env()?
+    uninstall_at(paths, purge)?
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } fails { InstallError } {
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { kind, path: p } => fail io_error("remove", p, kind) }
+}
+
+priv fn run_quiet(program: str, args: Vec<str>, dir: str) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, dir)
+    let _ = try { std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn refresh_caches(paths: InstallPaths) needs { std.sys.Fs, std.sys.Process } {
+    let desktop_exists = std.sys.Fs.exists(paths.desktop_dir) catch { std.sys.IoError { .. } => false }
+    if desktop_exists { run_quiet("update-desktop-database", ["-q"], paths.desktop_dir) }
+    let icons_exist = std.sys.Fs.exists(paths.hicolor_dir) catch { std.sys.IoError { .. } => false }
+    if icons_exist { run_quiet("gtk-update-icon-cache", ["-q", "-t"], paths.hicolor_dir) }
+}

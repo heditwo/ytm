@@ -1,0 +1,179 @@
+/// Windows self-update: a running .exe or .dll cannot be overwritten, but it can be renamed, so old
+/// files become `NAME.old` and are deleted on the next start.
+namespace ytm.system
+
+pub const WINDOWS_ASSET_NAME: str = "ytm-blood-windows-x86_64.zip"
+priv const OLD_SUFFIX: str = ".old"
+
+/// The release archive for `os`.
+pub fn asset_name_for(os: std.os.Os) -> str {
+    match os {
+        .Windows => WINDOWS_ASSET_NAME.clone(),
+        _ => LINUX_ASSET_NAME.clone(),
+    }
+}
+
+pub fn windows_install_mode_for(writable: bool) -> InstallMode {
+    if writable { InstallMode.InPlace } else { InstallMode.NotifyOnly }
+}
+
+/// Whether a file can be created in `dir`, which `C:\Program Files` refuses for normal users.
+pub fn dir_writable(dir: str) -> bool needs { std.sys.Fs } {
+    let (pid, seed) = std.sys.Fs.temp_seed("ytm-write-test")
+    let probe = std.path.join(dir, ".ytm-write-test-$pid-$seed")
+    let made = try { std.sys.Fs.write(probe, [])?; true } catch { std.sys.IoError { .. } => false }
+    if made { let _ = try { std.sys.Fs.remove(probe)?; true } catch { std.sys.IoError { .. } => false } }
+    made
+}
+
+/// A file name from the archive, or None when it is not a plain name in the top folder.
+pub fn sanitize_entry_name(name: str) -> Option<str> {
+    let trimmed = name.trim()
+    let plain = if trimmed.starts_with("./") { trimmed[2u64..trimmed.len()].clone() } else { trimmed.clone() }
+    if plain.is_empty() || plain == "." || plain == ".." { return Option.None }
+    if plain.contains("/") || plain.contains("\\") || plain.contains(":") || plain.contains("\0") { return Option.None }
+    Option.Some(plain)
+}
+
+struct Replaced {
+    dest: str
+    /// Where the previous file went; None when there was none.
+    old: Option<str>
+}
+
+priv fn roll_back(done: Vec<Replaced>) needs { std.sys.Fs } {
+    let i = done.len()
+    while i > 0u64 {
+        i -= 1u64
+        let _ = try { std.sys.Fs.remove(done[i].dest)?; true } catch { std.sys.IoError { .. } => false }
+        if done[i].old is Option.Some(old) {
+            let _ = try { std.sys.Fs.rename(old, done[i].dest)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+}
+
+/// A free `NAME.old`, or `NAME.1.old` and so on while an older process still uses the earlier ones.
+priv fn free_old_name(dest: str) -> str needs { std.sys.Fs } {
+    for n in 1u64..10u64 {
+        let old = if n == 1u64 { "$dest$OLD_SUFFIX" } else { "$dest.${n - 1u64}$OLD_SUFFIX" }
+        let free = try { ytm.auth.remove_if_exists(old)?; true } catch { std.sys.IoError { .. } => false }
+        if free { return old }
+    }
+    "$dest$OLD_SUFFIX"
+}
+
+priv fn swap_in(temp: str, dest: str, mut done: Vec<Replaced>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old: Option<str> = .None
+    if std.sys.Fs.exists(dest)? {
+        let name = free_old_name(dest)
+        std.sys.Fs.rename(dest, name)?
+        old = .Some(name)
+    }
+    done.push(Replaced { dest: dest.clone(), old })
+    std.sys.Fs.rename(temp, dest)?
+}
+
+priv fn replace_file(file: FileCopy, dir: str, mut done: Vec<Replaced>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dest = std.path.join(dir, file.name)
+    let temp = std.path.join(dir, ".${file.name}.new-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    try {
+        // Copy first, so a full disk fails before the working file is touched.
+        let _ = std.sys.Fs.copy_file(file.source, temp)?
+        swap_in(temp, dest, mut done)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let _ = try { std.sys.Fs.remove(temp)?; true } catch { std.sys.IoError { .. } => false }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+}
+
+/// Puts `files` into `dir`, keeping replaced files as `NAME.old`. Restores them all on failure.
+fn replace_files(files: Vec<FileCopy>, dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    let done: Vec<Replaced> = []
+    for file in files {
+        replace_file(file, dir, mut done) catch {
+            std.sys.IoError { kind, path } => {
+                roll_back(done)
+                fail UpdateError { message: "Couldn't install ${file.name}: ${path}: ${kind.message()}" }
+            },
+        }
+    }
+}
+
+/// Files of an extracted archive, which must be flat and hold ytm.exe.
+fn extracted_files(dir: str) -> Vec<FileCopy> needs { std.sys.Fs } fails { UpdateError } {
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't read ${path}: ${kind.message()}" },
+    }
+    let files: Vec<FileCopy> = []
+    let has_exe = false
+    for e in entries {
+        let name = match sanitize_entry_name(e.name) {
+            Option.Some(n) => n,
+            Option.None => fail UpdateError { message: "unexpected zip entry ${e.name}" },
+        }
+        if e.kind != .File { fail UpdateError { message: "unexpected zip entry ${name}" } }
+        if name == WINDOWS_EXE { has_exe = true }
+        files.push(FileCopy { source: std.path.join(dir, name), name })
+    }
+    if !has_exe { fail UpdateError { message: "no ${WINDOWS_EXE} in the archive" } }
+    files
+}
+
+/// Installs a verified zip into `dir`. `tar` is a bsdtar, which reads zip files.
+pub fn install_windows_archive(tar: str, archive: str, dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { UpdateError } {
+    let temp = std.path.join(dir, ".ytm-update-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    std.sys.Fs.create_dir_mode(temp, 0o700) catch {
+        std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't create ${path}: ${kind.message()}" },
+    }
+    let result: Result<(), UpdateError> = try {
+        let cmd = std.sys.command(tar)
+        for a in ["-xf", archive.clone(), "-C", temp.clone()] { std.sys.arg(mut cmd, a) }
+        let out = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { kind, path } => fail UpdateError { message: "Couldn't run ${path}: ${kind.message()}" },
+        }
+        match out.status {
+            std.sys.Exit.Code { code: 0u8 } => (),
+            _ => fail UpdateError { message: "Couldn't extract ${archive}: ${out.stderr.trim()}" },
+        }
+        replace_files(extracted_files(temp)?, dir)?
+        Result.Ok(())
+    } catch {
+        UpdateError { message } => Result.Err(UpdateError { message }),
+    }
+    let _ = try { std.sys.Fs.remove_tree(temp)?; true } catch { std.sys.IoError { .. } => false }
+    match result {
+        Result.Ok(()) => (),
+        Result.Err(err) => fail err,
+    }
+}
+
+/// The bsdtar that ships with Windows 10 1803 and later.
+priv fn windows_tar() -> str needs { std.sys.Env } {
+    std.path.join(ytm.auth.env_dir("SystemRoot") ?? "C:/Windows", "System32/tar.exe")
+}
+
+/// `NAME` for `NAME.old` and `NAME.1.old`; None for other names.
+fn replaced_name(name: str) -> Option<str> {
+    if !name.ends_with(OLD_SUFFIX) { return .None }
+    let base = name[0u64..name.len() - OLD_SUFFIX.len()].clone()
+    let n = base.len()
+    if n > 2u64 && base.byte(n - 2u64) == '.' && base.byte(n - 1u64) >= '1' && base.byte(n - 1u64) <= '9' {
+        return .Some(base[0u64..n - 2u64].clone())
+    }
+    .Some(base)
+}
+
+/// Deletes the `NAME.old` files an update left in `dir`; a file still in use stays for the next start.
+pub fn cleanup_old_files(dir: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    let names: Vec<str> = []
+    for e in entries { names.push(e.name.clone()) }
+    for name in names {
+        let base = replaced_name(name) ?? continue
+        // Only files that an update replaced: ytm.exe can run from a folder with unrelated files.
+        if !names.contains(base) { continue }
+        let _ = try { std.sys.Fs.remove(std.path.join(dir, name))?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

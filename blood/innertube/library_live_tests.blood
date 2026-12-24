@@ -1,0 +1,76 @@
+namespace ytm.innertube
+
+priv fn live_say(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${s}\n"))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn live_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("YTM_LIVE") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+}
+
+priv fn live_session() -> ytm.auth.Session needs { std.sys.Clock, http.Client, std.sys.Env, std.sys.Fs } fails { ytm.auth.Error } {
+    let path = match std.sys.Env.var_non_empty("YTM_COOKIES") {
+        .Some(v) => v,
+        .None => ytm.auth.cookies_path(),
+    }
+    ytm.auth.identify(ytm.auth.load(path)?)
+}
+
+test "live signed-in library and history read only" {
+    provide { http.Client.Host } {
+        assert history_body().contains("FEmusic_history")
+        if live_enabled() {
+            let session = live_session()?
+            let data = library(session)?
+            live_say("library playlists=${data.playlists.len()} albums=${data.albums.len()} songs=${data.songs.len()} artists=${data.artists.len()} podcasts=${data.podcasts.len()} upload_tracks=${data.upload_tracks.len()} upload_albums=${data.upload_albums.len()}")
+            let shown = 0u64
+            for c in data.playlists {
+                if shown >= 5 { break }
+                live_say("  playlist: ${c.title} — ${c.subtitle}")
+                shown += 1
+            }
+            shown = 0u64
+            for c in data.albums {
+                if shown >= 5 { break }
+                live_say("  album: ${c.title} — ${c.subtitle}")
+                shown += 1
+            }
+            shown = 0u64
+            for t in data.songs {
+                if shown >= 5 { break }
+                live_say("  song: ${t.title} — ${t.artists}")
+                shown += 1
+            }
+            shown = 0u64
+            for a in data.artists {
+                if shown >= 5 { break }
+                live_say("  artist: ${a.name}")
+                shown += 1
+            }
+            let liked = liked_songs(session)?
+            live_say("liked songs=${liked.len()}")
+            shown = 0u64
+            for t in liked {
+                if shown >= 5 { break }
+                live_say("  liked: ${t.title} — ${t.artists}")
+                shown += 1
+            }
+            let recent = history(session)?
+            live_say("history=${recent.len()}")
+            shown = 0u64
+            for t in recent {
+                if shown >= 5 { break }
+                live_say("  history: ${t.title} — ${t.artists}")
+                shown += 1
+            }
+        }
+    }
+}

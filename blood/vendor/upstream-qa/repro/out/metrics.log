@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+repro.metrics_tests.13 pt body metrics line box (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in repro:repro.metrics_tests.13 pt body metrics line box#9811bbacb74b (pkg/repro/repro_metrics_tests.blood:8)
+1.50000000e+01 != 1.62500000e+01
+
+  rerun: blood test 'repro.metrics_tests.13 pt body metrics line box' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

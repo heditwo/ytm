@@ -1,0 +1,131 @@
+/// The sign-in window. Google refuses browsers with an open DevTools port, because the port sets
+/// `navigator.webdriver`, so the window runs without one. ytm learns that sign-in is done from the
+/// profile's History (Linux) or the window title (Windows, where the browser locks History), then
+/// closes the window so the browser saves its cookies.
+namespace ytm.auth
+
+pub const SIGNED_IN_URL: str = "https://music.youtube.com/%"
+pub const SIGNED_IN_TITLE: str = "YouTube Music"
+/// Chromium writes History about every 10 s, so faster polling gains nothing.
+priv const WINDOW_POLL_MS: i64 = 1_000i64
+priv const CLOSE_TIMEOUT_NS: u64 = 10_000_000_000u64
+/// Chromium counts microseconds from 1601-01-01.
+priv const CHROMIUM_EPOCH_US: i64 = 11_644_473_600_000_000i64
+
+/// Whether a Chromium History database image has a visit to `url_like` (SQL LIKE) after
+/// `since_unix_us`. Unreadable images count as no.
+pub fn history_has_visit(image: [u8], url_like: str, since_unix_us: i64) -> bool needs { std.sys.Fs } {
+    let since = since_unix_us + CHROMIUM_EPOCH_US
+    let pattern = url_like.replace("'", "''")
+    let db = bsqlite.Database.open_memory(image, bsqlite.Access.Reader) catch { _ => return false }
+    defer bsqlite.Database.close(move db)
+    let rows = db.query("SELECT 1 FROM visits v JOIN urls u ON u.id = v.url WHERE u.url LIKE '$pattern' AND v.visit_time > $since LIMIT 1") catch {
+        _ => return false,
+    }
+    rows.len() > 0u64
+}
+
+/// Reads a copy of History, because the running browser holds a lock on the file.
+priv fn visited_since(profile: str, since_unix_us: i64) -> bool needs { std.sys.Fs } {
+    let image = std.sys.Fs.read(std.path.join(profile, "Default/History")) catch { std.sys.IoError { .. } => return false }
+    history_has_visit(image.view_of(), SIGNED_IN_URL, since_unix_us)
+}
+
+/// PowerShell that exits 0 once the main window of `pid` shows YouTube Music, or 1 when it is gone.
+pub fn title_watch_script(pid: u32) -> str {
+    let out = r"while ($p = Get-Process -Id "
+    std.text.push_u64(mut out, pid.to_u64())
+    out.push(r" -ErrorAction SilentlyContinue) { if ($p.MainWindowTitle -like '")
+    out.push(SIGNED_IN_TITLE)
+    out.push("*') { exit 0 }; Start-Sleep -Seconds 1 }; exit 1")
+    out
+}
+
+priv fn quiet_options() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+}
+
+priv fn watch_title(pid: u32) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-Command"] { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, title_watch_script(pid))
+    std.sys.spawn_io(cmd, quiet_options())?
+}
+
+/// Starts the browser in a group that dies with it; on Windows also when ytm exits.
+priv fn spawn_browser(browser: str, flags: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(browser)
+    // Edge can relaunch itself, which looks like a closed window.
+    if browser.ends_with("msedge.exe") { std.sys.arg(mut cmd, "--edge-skip-compat-layer-relaunch") }
+    for f in flags { std.sys.arg(mut cmd, f) }
+    std.sys.spawn_io(cmd, quiet_options())?
+}
+
+priv fn browser_running(mut child: std.sys.IoChild) -> bool {
+    let exit = std.sys.IoChild.try_wait(mut child) catch { std.sys.IoError { .. } => return false }
+    exit is .None
+}
+
+/// Asks the browser to quit, so it saves its cookies. The caller kills what is left.
+priv fn close_window(mut child: std.sys.IoChild) needs { std.sys.Process } {
+    if !browser_running(mut child) { return }
+    let pid = std.sys.IoChild.pid(child)
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("taskkill.exe")
+        for a in ["/PID", "$pid"] { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, CLOSE_TIMEOUT_NS)
+        let _ = try { std.sys.run_bytes(cmd, 4_096u64)?; true } catch { std.sys.IoError { .. } => false }
+    } else {
+        let _ = try { std.sys.Process.kill(pid.to_u64(), 15i32)?; true } catch { std.os.Errno { .. } => false }
+    }
+    let _ = try { std.sys.IoChild.wait_within(mut child, CLOSE_TIMEOUT_NS)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn wait_for_history(mut window: std.sys.IoChild, profile: str, since_unix_us: i64, deadline: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    while browser_running(mut window) {
+        if visited_since(profile, since_unix_us) { return true }
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(WINDOW_POLL_MS))
+    }
+    true
+}
+
+priv fn wait_for_title(mut window: std.sys.IoChild, deadline: u64) -> bool needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let watcher = watch_title(std.sys.IoChild.pid(window))?
+    defer std.sys.IoChild.abort(move watcher)
+    while browser_running(mut window) {
+        if !browser_running(mut watcher) { return true }
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(WINDOW_POLL_MS))
+    }
+    true
+}
+
+/// Shows the sign-in page until YouTube Music opens or the user closes the window.
+priv fn run_sign_in_window(launch: BrowserLaunch) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { SignInError, std.sys.IoError } {
+    let opened_us = std.time.wall_ns() / 1_000i64
+    let deadline = std.sys.Clock.now() + launch.timeout_ms * 1_000_000u64
+    let window = spawn_browser(launch.browser, window_args(launch.profile, launch.app_url, launch.extra_flags))?
+    let finished: Result<bool, std.sys.IoError> = try {
+        if std.os.target() is .Windows {
+            Result<bool, std.sys.IoError>.Ok(wait_for_title(mut window, deadline)?)
+        } else {
+            Result<bool, std.sys.IoError>.Ok(wait_for_history(mut window, launch.profile, opened_us, deadline))
+        }
+    } catch {
+        err => Result<bool, std.sys.IoError>.Err(err),
+    }
+    close_window(mut window)
+    std.sys.IoChild.abort(move window)
+    kill_profile_processes(launch.profile, 3_000u64)
+    match finished {
+        Result.Ok(done) => if !done { fail SignInError { message: "sign-in timed out" } },
+        Result.Err(err) => fail err,
+    }
+}

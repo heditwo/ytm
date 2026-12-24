@@ -1,0 +1,263 @@
+namespace ytm.views.menus
+
+@derive(Copy)
+pub struct SeekHoverState {
+    pub elapsed: f32 = 0.0
+    pub duration: f32 = 0.0
+    pub hover_active: bool = false
+    pub hover_fraction: f32 = 0.0
+    pub seeking: bool = false
+}
+
+@derive(Copy)
+pub enum SeekHoverMsg {
+    Hover { x: f32, width: f32 }
+    Leave
+    Seek { fraction: f32 }
+    Drag { x: f32, width: f32 }
+    Tick { elapsed: f32, duration: f32 }
+}
+
+@derive(Copy)
+pub enum SeekHoverIntent {
+    Seek { seconds: f32 }
+}
+
+pub struct HoverGeometry {
+    pub fraction: f32
+    pub seconds: u32
+    pub time_label: str
+}
+
+const SEEK_BAR_W: f32 = 316.0
+const SEEK_TIME_W: f32 = 52.0
+const SEEK_GAP: f32 = 10.0
+const SEEK_ELEM_H: f32 = 22.0
+const SEEK_TRACK_H: f32 = 4.0
+const SEEK_TRACK_H_ACTIVE: f32 = 6.0
+const SEEK_KNOB: f32 = 12.0
+const TOOLTIP_W: f32 = 48.0
+const TOOLTIP_H: f32 = 20.0
+const TOOLTIP_ABOVE: f32 = 21.0
+const COMP_H: f32 = 50.0
+const COMP_BAR_TOP: f32 = 28.0
+const TOOLTIP_TOP: f32 = 7.0
+
+pub fn hover_fraction(x: f32, width: f32) -> f32 {
+    if width <= 0.0 { return 0.0 }
+    let f = x / width
+    if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+}
+
+pub fn hover_geometry(duration: f32, fraction: f32) -> HoverGeometry {
+    let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+    let d = if duration > 0.0 { duration } else { 0.0 }
+    let seconds_f = f * d
+    let seconds = seconds_f.to_u32()
+    let label = if d > 0.0 { ytm.theme.duration_text(seconds) } else { "" }
+    HoverGeometry { fraction: f, seconds, time_label: label }
+}
+
+pub fn tooltip_left(fraction: f32, bar_w: f32) -> f32 {
+    let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+    f * bar_w - TOOLTIP_W / 2.0
+}
+
+pub fn knob_left(fraction: f32, bar_w: f32) -> f32 {
+    let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+    f * bar_w - SEEK_KNOB / 2.0
+}
+
+pub fn seek_hover_update(mut s: SeekHoverState, move m: SeekHoverMsg) -> Option<SeekHoverIntent> {
+    match m {
+        SeekHoverMsg.Hover { x, width } => {
+            s.hover_active = true
+            s.hover_fraction = hover_fraction(x, width)
+            .None
+        }
+        SeekHoverMsg.Leave => {
+            s.hover_active = false
+            .None
+        }
+        SeekHoverMsg.Seek { fraction } => {
+            let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+            let d = if s.duration > 0.0 { s.duration } else { 0.0 }
+            s.elapsed = f * d
+            .Some(SeekHoverIntent.Seek { seconds: s.elapsed })
+        }
+        SeekHoverMsg.Drag { x, width } => {
+            let f = hover_fraction(x, width)
+            let d = if s.duration > 0.0 { s.duration } else { 0.0 }
+            s.seeking = true
+            s.hover_active = true
+            s.hover_fraction = f
+            s.elapsed = f * d
+            .Some(SeekHoverIntent.Seek { seconds: s.elapsed })
+        }
+        SeekHoverMsg.Tick { elapsed, duration } => {
+            s.elapsed = elapsed
+            s.duration = duration
+            .None
+        }
+    }
+}
+
+pub fn seek_hover_fixture() -> SeekHoverState {
+    SeekHoverState {
+        elapsed: 89.0
+        duration: 224.0
+        hover_active: true
+        hover_fraction: hover_fraction(155.0 / 224.0 * SEEK_BAR_W, SEEK_BAR_W)
+    }
+}
+
+priv fn track_style<Msg>(mut v: ui.View<Msg>, bar_w: f32, track_h: f32, lifted: bool) -> ui.StyleId {
+    let _ = (bar_w, lifted)
+    let pal = ytm.theme.palette()
+    v.style(ui.Style {
+        bg: .Some(pal.control_track)
+        radius: track_h / 2.0
+        corners: .Capsule
+        clip_children: true
+    })
+}
+
+priv fn seek_bar_visual<Msg>(
+    s: SeekHoverState,
+    mut v: ui.View<Msg>,
+    bar_w: f32,
+    progress: f32,
+    lifted: bool,
+    display_fraction: f32,
+) {
+    let pal = ytm.theme.palette()
+    let track_h = if lifted { SEEK_TRACK_H_ACTIVE } else { SEEK_TRACK_H }
+    let fill_w = bar_w * progress
+    let hover_w = if s.hover_active { bar_w * display_fraction } else { 0.0 }
+    v.stack("seek-bar", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: SEEK_ELEM_H } }, |mut v| {
+        let track_st = track_style(mut v, bar_w, track_h, lifted)
+        v.col(
+            "track-center",
+            ui.Box { w: .Fill, h: .Fill, justify: .Center },
+            |mut v| {
+                v.stack(
+                    "track",
+                    ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: track_st },
+                    |mut v| {
+                        if s.hover_active {
+                            let hover_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.28))
+                                corners: .Capsule
+                            })
+                            v.rect(
+                                "hover-fill",
+                                ui.Box { w: .Fixed { pt: hover_w }, h: .Fill, style: hover_st },
+                            )
+                        }
+                        let fill_st = v.style(ui.Style {
+                            bg: .Some(pal.accent)
+                            corners: .Capsule
+                        })
+                        v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+                    },
+                )
+            },
+        )
+        if lifted && s.duration > 0.0 {
+            let kx = knob_left(progress, bar_w)
+            let left = if kx < 0.0 { 0.0 } else if kx > bar_w - SEEK_KNOB { bar_w - SEEK_KNOB } else { kx }
+            let top = (SEEK_ELEM_H - SEEK_KNOB) / 2.0
+            v.col(
+                "knob-pos",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }
+                },
+                |mut v| {
+                    let knob_st = v.style(ui.Style { bg: .Some(pal.text), corners: .Circle, radius: SEEK_KNOB / 2.0 })
+                    v.rect(
+                        "knob",
+                        ui.Box { w: .Fixed { pt: SEEK_KNOB }, h: .Fixed { pt: SEEK_KNOB }, style: knob_st },
+                    )
+                },
+            )
+        }
+    })
+}
+
+pub fn seek_hover_view<Msg>(s: SeekHoverState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let dur = if s.duration > 0.0 { s.duration } else { 0.0 }
+    let progress = if dur > 0.0 {
+        let f = s.elapsed / dur
+        if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+    } else {
+        0.0
+    }
+    let lifted = s.hover_active || s.seeking
+    let hover = hover_geometry(dur, s.hover_fraction)
+    let comp_w = SEEK_TIME_W * 2.0 + SEEK_GAP * 2.0 + SEEK_BAR_W
+    let elapsed_str = if s.elapsed > 0.0 { ytm.theme.duration_text(s.elapsed.to_u32()) } else { "0:00" }
+    let total_str = if dur > 0.0 { ytm.theme.duration_text(dur.to_u32()) } else { "" }
+    let time_font_l = ytm.theme.mono_aligned(12.0, .Right)
+    let time_font_r = ytm.theme.mono(12.0)
+    let elapsed_st = v.style(ui.Style { font: time_font_l, color: .Some(pal.text_secondary) })
+    let total_st = v.style(ui.Style { font: time_font_r, color: .Some(pal.text_secondary) })
+    v.stack(
+        "seek-hover",
+        ui.Box { w: .Fixed { pt: comp_w }, h: .Fixed { pt: COMP_H } },
+        |mut v| {
+            v.col(
+                "seek-progress-pos",
+                ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: COMP_BAR_TOP, right: 0.0, bottom: 0.0 } },
+                |mut v| {
+                    v.row(
+                        "progress",
+                        ui.Box { w: .Fill, h: .Fixed { pt: SEEK_ELEM_H }, gap: SEEK_GAP, align: .Center },
+                        |mut v| {
+                            v.text_box("elapsed", elapsed_str.clone(), .Fixed { pt: SEEK_TIME_W }, .Hug, elapsed_st)
+                            seek_bar_visual(s, mut v, SEEK_BAR_W, progress, lifted, hover.fraction)
+                            v.text_box("total", total_str.clone(), .Fixed { pt: SEEK_TIME_W }, .Hug, total_st)
+                        },
+                    )
+                },
+            )
+            if s.hover_active && dur > 0.0 {
+                let tip_x = SEEK_TIME_W + SEEK_GAP + tooltip_left(hover.fraction, SEEK_BAR_W)
+                let tx = if tip_x < 0.0 { 0.0 } else if tip_x > comp_w - TOOLTIP_W { comp_w - TOOLTIP_W } else { tip_x }
+                v.col(
+                    "hover-time-pos",
+                    ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        pad: ui.Insets { left: tx, top: TOOLTIP_TOP, right: 0.0, bottom: 0.0 }
+                    },
+                    |mut v| {
+                        let tip_st = v.style(ui.Style {
+                            bg: .Some(pal.text)
+                            radius: 5.0
+                        })
+                        v.row(
+                            "hover-time",
+                            ui.Box {
+                                w: .Fixed { pt: TOOLTIP_W }
+                                h: .Fixed { pt: TOOLTIP_H }
+                                align: .Center
+                                justify: .Center
+                                style: tip_st
+                            },
+                            |mut v| {
+                                let ts = v.style(ui.Style {
+                                    font: ytm.theme.mono(12.0)
+                                    color: .Some(pal.bg)
+                                })
+                                v.label_styled(hover.time_label.clone(), ts)
+                            },
+                        )
+                    },
+                )
+            }
+        },
+    )
+}

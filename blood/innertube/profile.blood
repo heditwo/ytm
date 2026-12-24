@@ -1,0 +1,28 @@
+namespace ytm.innertube
+
+priv struct Mark {
+    name: str,
+    ms: u64,
+}
+
+priv struct Prof {
+    start_ns: u64,
+    marks: Vec<Mark>,
+}
+
+priv fn prof_start() -> Prof needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    Prof { start_ns: now, marks: [] }
+}
+
+priv fn prof_mark(mut p: Prof, name: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let elapsed = if now >= p.start_ns { (now - p.start_ns) / 1_000_000 } else { 0 }
+    p.marks.push(Mark { name: name.clone(), ms: elapsed })
+}
+
+priv fn prof_trace(what: str, p: Prof) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let line = what.clone()
+    for m in p.marks { line.push(" ${m.name}@${m.ms}") }
+    ytm.auth.trace(line)
+}

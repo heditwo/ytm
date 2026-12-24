@@ -1,0 +1,142 @@
+/// Which Google account the session is for. Finding out needs a page of YouTube, which can fail, so it
+/// runs beside everything else: requests wait for it a moment, then go out without the account, as in
+/// the Rust client, and the pages load again when the answer is another account.
+namespace ytm
+
+pub struct AccountLookup {
+    pub seq: u64 = 0u64
+    pub running: bool = false
+    pub attempts: u32 = 0u32
+    /// When to ask again; 0 for never.
+    pub due_ms: u64 = 0u64
+    /// Signed-in requests wait until then.
+    pub hold_until_ms: u64 = 0u64
+    /// Something was loaded without knowing the account.
+    pub guessed: bool = false
+}
+
+const ACCOUNT_HOLD_MS: u64 = 4_000u64
+const ACCOUNT_RETRY_MS: u64 = 5_000u64
+const ACCOUNT_RETRY_MAX_MS: u64 = 300_000u64
+
+pub fn account_known(s: AppState) -> bool {
+    match s.session { .Some(sess) => sess.auth_user is .Some(_), .None => false }
+}
+
+/// Call after the session changed and before its first requests.
+fn start_account_lookup(mut s: AppState) {
+    s.account = AccountLookup { seq: s.account.seq + 1u64 }
+    if !s.live || !s.signed_in || account_known(s) { return }
+    s.account.hold_until_ms = s.now_ms + ACCOUNT_HOLD_MS
+    ask_account(mut s)
+}
+
+priv fn ask_account(mut s: AppState) {
+    let .Some(session) = s.session.clone() else { return }
+    s.account.running = true
+    s.account.due_ms = 0u64
+    s.jobs.push(Job.FindAccount { seq: s.account.seq, session: session })
+}
+
+fn tick_account(mut s: AppState) {
+    if s.account.running || s.account.due_ms == 0u64 || s.now_ms < s.account.due_ms { return }
+    if s.signed_in && !account_known(s) { ask_account(mut s) }
+}
+
+priv fn account_retry_ms(attempts: u32) -> u64 {
+    let wait = ACCOUNT_RETRY_MS
+    for _i in 1u32..attempts { if wait < ACCOUNT_RETRY_MAX_MS { wait *= 3u64 } }
+    if wait < ACCOUNT_RETRY_MAX_MS { wait } else { ACCOUNT_RETRY_MAX_MS }
+}
+
+fn account_answer(mut s: AppState, seq: u64, account: Option<ytm.auth.Account>) {
+    if seq != s.account.seq { return }
+    s.account.running = false
+    s.account.hold_until_ms = 0u64
+    let .Some(found) = account else {
+        s.account.attempts += 1u32
+        s.account.due_ms = s.now_ms + account_retry_ms(s.account.attempts)
+        return
+    }
+    let .Some(session) = s.session.clone() else { return }
+    s.session = .Some(ytm.auth.with_account_of(session, found))
+    let first = found.auth_user == "0" && found.page_id is .None
+    if s.account.guessed && !first { reload_for_account(mut s) }
+    s.account.guessed = false
+    send_next_edit(mut s)
+}
+
+/// What is on screen came from the browser's first account, and the session is for another one.
+priv fn reload_for_account(mut s: AppState) {
+    s.liked_tracks.clear()
+    s.disliked_tracks.clear()
+    s.liked_loaded = false
+    s.library_data_loaded = false
+    request_home(mut s)
+    request_library(mut s)
+    request_library_data(mut s)
+    request_liked(mut s)
+    if has_query(s) { request_session_or_home(mut s) }
+    if s.page is .Collection && s.collection is .Some(c) {
+        s.collection_seq += 1u64
+        s.collection_failed = false
+        s.jobs.push(Job.Collection { seq: s.collection_seq, id: c.id.clone(), session: s.session.clone() })
+    }
+}
+
+/// Requests whose answer depends on the account and that a person can wait for.
+priv fn asks_as_account(job: Job) -> bool {
+    match job {
+        .Library { .. } | .LibraryData { .. } | .Liked { .. } | .LikedFirst { .. } => true
+        .Home { session, .. } | .Search { session, .. } | .SearchFilter { session, .. } | .Collection { session, .. }
+            | .TrackPage { session, .. } | .Artist { session, .. } | .Lyrics { session, .. } | .Autoplay { session, .. } => session is .Some(_)
+        _ => false
+    }
+}
+
+/// Takes the jobs that can go out now, with the account in their session.
+fn ready_jobs(mut s: AppState) -> Vec<Job> {
+    let queued = std.mem.replace(mut s.jobs, [])
+    let waiting = s.now_ms < s.account.hold_until_ms && !account_known(s)
+    let known: Option<ytm.auth.Session> = if account_known(s) { s.session.clone() } else { .None }
+    let out: Vec<Job> = []
+    for job in move queued {
+        if asks_as_account(job) && known is .None {
+            if waiting { s.jobs.push(job.clone()); continue }
+            s.account.guessed = true
+        }
+        out.push(with_account(job.clone(), known))
+    }
+    out
+}
+
+priv fn filled(session: ytm.auth.Session, known: Option<ytm.auth.Session>) -> ytm.auth.Session {
+    if session.auth_user is .None && known is .Some(k) && k.auth_user is .Some(user) {
+        return ytm.auth.with_account_of(session, ytm.auth.Account { auth_user: user.clone(), page_id: k.page_id.clone() })
+    }
+    session.clone()
+}
+
+priv fn filled_some(session: Option<ytm.auth.Session>, known: Option<ytm.auth.Session>) -> Option<ytm.auth.Session> {
+    match session { .Some(sess) => .Some(filled(sess, known)), .None => .None }
+}
+
+/// A job can be older than the answer.
+priv fn with_account(move job: Job, known: Option<ytm.auth.Session>) -> Job {
+    match move job {
+        Job.Home { seq, session } => Job.Home { seq: seq, session: filled_some(session, known) },
+        Job.Search { seq, query, session } => Job.Search { seq: seq, query: query, session: filled_some(session, known) },
+        Job.SearchFilter { seq, query, filter, session } => Job.SearchFilter { seq: seq, query: query, filter: filter, session: filled_some(session, known) },
+        Job.ResolveStream { gen, video_id, session, quality, force } => Job.ResolveStream { gen: gen, video_id: video_id, session: filled_some(session, known), quality: quality, force: force },
+        Job.Library { seq, session } => Job.Library { seq: seq, session: filled(session, known) },
+        Job.LibraryData { seq, session } => Job.LibraryData { seq: seq, session: filled(session, known) },
+        Job.Liked { seq, session } => Job.Liked { seq: seq, session: filled(session, known) },
+        Job.LikedFirst { seq, session } => Job.LikedFirst { seq: seq, session: filled(session, known) },
+        Job.Collection { seq, id, session } => Job.Collection { seq: seq, id: id, session: filled_some(session, known) },
+        Job.TrackPage { token, session } => Job.TrackPage { token: token, session: filled_some(session, known) },
+        Job.Artist { seq, id, session } => Job.Artist { seq: seq, id: id, session: filled_some(session, known) },
+        Job.Lyrics { seq, track_id, session } => Job.Lyrics { seq: seq, track_id: track_id, session: filled_some(session, known) },
+        Job.Autoplay { seq, video_id, session } => Job.Autoplay { seq: seq, video_id: video_id, session: filled_some(session, known) },
+        other => other,
+    }
+}

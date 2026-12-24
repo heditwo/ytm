@@ -1,0 +1,14 @@
+Package {
+    name: "repro_b2"
+    caps: []
+    entry: "repro_b2.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["repro_b2_*"]
+        linux: Link {
+            c_sources: ["use_wgpu.c"]
+            c_flags: ["-I/usr/local/include"]
+            libs: ["wgpu_native"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+        }
+    } }
+}

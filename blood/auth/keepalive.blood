@@ -1,0 +1,344 @@
+/// Session keep-alive: merge Set-Cookie updates into cookies.txt without signing out.
+namespace ytm.auth
+
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 128u8 { return s.clone() }
+        out.push_byte(lower_byte(b) & 127u8)
+    }
+    out
+}
+
+priv fn ci_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if lower_byte(a.byte(i)) != lower_byte(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn trim_leading_dots(s: str) -> str {
+    let i = 0u64
+    while i < s.len() && s.byte(i) == 46u8 { i += 1u64 }
+    s[i..s.len()].clone()
+}
+
+priv fn split_pair(s: str, sep: str) -> Option<std.text.Pair> {
+    let p = std.text.split_once(s, sep) catch { NotFound {} => return .None }
+    .Some(std.text.Pair { before: p.before.clone(), after: p.after.clone() })
+}
+
+priv fn parse_i64_opt(s: str) -> Option<i64> {
+    let t = s.trim().clone()
+    if t.len() == 0 { return .None }
+    let at = 0u64
+    let neg = false
+    if t.byte(0u64) == 45u8 { neg = true; at = 1u64 } else if t.byte(0u64) == 43u8 { at = 1u64 }
+    if at >= t.len() { return .None }
+    let value: i64 = 0i64
+    for i in at..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        value = value * 10i64 + (b - 48u8).to_i64()
+    }
+    if neg { .Some(-value) } else { .Some(value) }
+}
+
+priv fn parse_netscape_core(cookies_txt: str, now_secs: Option<i64>) -> Vec<Cookie> {
+    let cookies: Vec<Cookie> = []
+    for raw in cookies_txt.lines() {
+        let line = if raw.ends_with("\r") { raw[0u64..raw.len() - 1u64].clone() } else { raw.clone() }
+        let body = if line.starts_with("#HttpOnly_") { line[10u64..line.len()].clone() } else { line.clone() }
+        if body.is_empty() || body.starts_with("#") { continue }
+        let fields = body.split("\t")
+        if fields.len() != 7u64 { continue }
+        let domain = fields.get_cloned(0u64) ?? ""
+        if !is_youtube_domain(domain) { continue }
+        let name = fields.get_cloned(5u64) ?? ""
+        let value = fields.get_cloned(6u64) ?? ""
+        if value.is_empty() { continue }
+        let expires = match parse_i64_opt(fields.get_cloned(4u64) ?? "") {
+            Option.Some(v) => v,
+            Option.None => continue,
+        }
+        let secure = ci_eq(fields.get_cloned(3u64) ?? "", "true")
+        let cookie = Cookie {
+            domain,
+            path: fields.get_cloned(2u64) ?? "",
+            secure,
+            expires,
+            name,
+            value,
+        }
+        if cookie_expired(cookie.clone(), now_secs) { continue }
+        cookies.push(cookie)
+    }
+    cookies
+}
+
+/// Parses Netscape cookies.txt youtube lines into structured cookies.
+pub fn parse_netscape(cookies_txt: str) -> Vec<Cookie> {
+    parse_netscape_core(cookies_txt, Option.None)
+}
+
+/// Parses Netscape cookies.txt youtube lines, dropping cookies expired at `now_secs`.
+pub fn parse_netscape_at(cookies_txt: str, now_secs: i64) -> Vec<Cookie> {
+    parse_netscape_core(cookies_txt, Option.Some(now_secs))
+}
+
+pub fn prune_expired(cookies: Vec<Cookie>, now_secs: i64) -> Vec<Cookie> {
+    let kept: Vec<Cookie> = []
+    for i in 0..cookies.len() {
+        let c = cookies.get_cloned(i) ?? Cookie { domain: "", path: "", secure: false, expires: 0, name: "", value: "" }
+        if cookie_expired(c, Option.Some(now_secs)) { continue }
+        kept.push(c)
+    }
+    kept
+}
+
+/// The Cookie header rustypipe builds from these cookies.
+pub fn request_cookie(cookies: Vec<Cookie>) -> str {
+    let out = ""
+    for c in cookies {
+        if !cookie_in_request_scope(c) { continue }
+        if !out.is_empty() { out.push("; ") }
+        out.push(c.name)
+        out.push("=")
+        out.push(c.value)
+    }
+    out
+}
+
+priv fn session_from_jar(move cookies: Vec<Cookie>, now_secs: Option<i64>) -> Session {
+    let header = ""
+    let sapisid: Option<str> = .None
+    let fallback: Option<str> = .None
+    for c in cookies.clone() {
+        if c.name.is_empty() || !cookie_in_request_scope(c) { continue }
+        if cookie_expired(c, now_secs) { continue }
+        if !header.is_empty() { header.push("; ") }
+        header.push(c.name)
+        header.push("=")
+        header.push(c.value)
+        if c.name == "SAPISID" && !c.value.is_empty() {
+            sapisid = .Some(c.value.clone())
+        } else if c.name == "__Secure-3PAPISID" && !c.value.is_empty() {
+            fallback = .Some(c.value.clone())
+        }
+    }
+    let chosen = match sapisid {
+        Option.Some(v) => Option.Some(v),
+        Option.None => fallback,
+    }
+    Session { cookie_header: header, sapisid: chosen, cookies }
+}
+
+priv fn same_key(c: Cookie, domain: str, path: str, name: str) -> bool {
+    ci_eq(trim_leading_dots(c.domain), trim_leading_dots(domain))
+        && c.path == path
+        && c.name == name
+}
+
+priv fn split_url(url: str) -> Option<(str, str)> {
+    let rest = match split_pair(url, "://") {
+        Option.Some(p) => p.after.clone(),
+        Option.None => return .None,
+    }
+    let slash = rest.len()
+    for i in 0u64..rest.len() {
+        if rest.byte(i) == 47u8 { slash = i; break }
+    }
+    let authority = rest[0u64..slash].clone()
+    let raw_path = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let at = 0u64
+    for i in 0u64..authority.len() { if authority.byte(i) == 64u8 { at = i + 1u64 } }
+    let authority2 = authority[at..authority.len()].clone()
+    let host_end = authority2.len()
+    for i in 0u64..authority2.len() {
+        if authority2.byte(i) == 58u8 { host_end = i; break }
+    }
+    let host = ascii_lower(authority2[0u64..host_end].clone())
+    let path_end = raw_path.len()
+    for i in 0u64..raw_path.len() {
+        let b = raw_path.byte(i)
+        if (b == 63u8 || b == 35u8) && i < path_end { path_end = i }
+    }
+    let path = raw_path[0u64..path_end].clone()
+    if host.is_empty() { return .None }
+    .Some((host, path))
+}
+
+priv fn default_cookie_path(url: str) -> str {
+    match split_url(url) {
+        Option.Some(parts) => {
+            let path = parts.1.clone()
+            if path.is_empty() || !path.starts_with("/") || path == "/" { return "/" }
+            let last = 0u64
+            for i in 0u64..path.len() { if path.byte(i) == 47u8 { last = i } }
+            if last == 0u64 { "/" } else { path[0u64..last].clone() }
+        },
+        Option.None => "/",
+    }
+}
+
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2i64 { year - 1i64 } else { year }
+    let era = if y >= 0i64 { y } else { y - 399i64 } / 400i64
+    let yoe = y - era * 400i64
+    let mp = month + 9i64
+    let month_index = (mp % 12i64)
+    let doy = (153i64 * month_index + 2i64) / 5i64 + day - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+priv fn parse_http_date(value: str) -> Option<i64> {
+    let rest = value.trim().clone()
+    match split_pair(rest, ",") {
+        Option.Some(p) => rest = p.after.trim().clone(),
+        Option.None => (),
+    }
+    let parts = std.text.split_whitespace(rest)
+    if parts.len() < 4u64 { return .None }
+    let day = match parse_i64_opt((parts.get_cloned(0u64) ?? "").clone()) { Option.Some(v) => v, Option.None => return .None }
+    let m = ascii_lower((parts.get_cloned(1u64) ?? "").clone())
+    let month = if m == "jan" { 1i64 } else if m == "feb" { 2i64 } else if m == "mar" { 3i64 } else if m == "apr" { 4i64 } else if m == "may" { 5i64 } else if m == "jun" { 6i64 } else if m == "jul" { 7i64 } else if m == "aug" { 8i64 } else if m == "sep" { 9i64 } else if m == "oct" { 10i64 } else if m == "nov" { 11i64 } else if m == "dec" { 12i64 } else { return .None }
+    let year = match parse_i64_opt((parts.get_cloned(2u64) ?? "").clone()) { Option.Some(v) => v, Option.None => return .None }
+    let time = (parts.get_cloned(3u64) ?? "").clone().split(":")
+    if time.len() != 3u64 { return .None }
+    let hour = match parse_i64_opt((time.get_cloned(0u64) ?? "").clone()) { Option.Some(v) => v, Option.None => return .None }
+    let minute = match parse_i64_opt((time.get_cloned(1u64) ?? "").clone()) { Option.Some(v) => v, Option.None => return .None }
+    let second = match parse_i64_opt((time.get_cloned(2u64) ?? "").clone()) { Option.Some(v) => v, Option.None => return .None }
+    if day < 1i64 || day > 31i64 || hour > 23i64 || minute > 59i64 || second > 60i64 { return .None }
+    .Some(days_from_civil(year, month, day) * 86400i64 + hour * 3600i64 + minute * 60i64 + second)
+}
+
+/// Applies one Set-Cookie header to the jar; returns the changed cookie name, if any.
+pub fn apply_set_cookie_header(mut cookies: Vec<Cookie>, header: str, url: str, now_secs: i64) -> Option<str> {
+    let segments = header.split(";")
+    if segments.len() == 0u64 { return .None }
+    let first = (segments.get_cloned(0u64) ?? "").trim().clone()
+    let pair = match split_pair(first, "=") { Option.Some(p) => p, Option.None => return .None }
+    let name = pair.before.trim().clone()
+    let value = pair.after.trim().clone()
+    if name.is_empty() { return .None }
+    let domain_attr: Option<str> = .None
+    let path_attr: Option<str> = .None
+    let secure = false
+    let expires_attr: Option<i64> = .None
+    let max_age_attr: Option<i64> = .None
+    for i in 1u64..segments.len() {
+        let raw = (segments.get_cloned(i) ?? "").trim().clone()
+        if raw.is_empty() { continue }
+        match split_pair(raw, "=") {
+            Option.Some(kv) => {
+                let key = ascii_lower(kv.before.trim().clone())
+                let val = kv.after.trim().clone()
+                if key == "domain" {
+                    if !val.is_empty() { domain_attr = .Some(val) }
+                } else if key == "path" {
+                    if !val.is_empty() { path_attr = .Some(val) }
+                } else if key == "secure" {
+                    secure = true
+                } else if key == "max-age" {
+                    match parse_i64_opt(val) { Option.Some(v) => max_age_attr = .Some(v), Option.None => () }
+                } else if key == "expires" {
+                    match parse_http_date(val) { Option.Some(v) => expires_attr = .Some(v), Option.None => () }
+                }
+            },
+            Option.None => {
+                if ascii_lower(raw) == "secure" { secure = true }
+            },
+        }
+    }
+    let domain = match domain_attr {
+        Option.Some(d) => {
+            let host = trim_leading_dots(ascii_lower(d))
+            if !is_youtube_domain(host) { return .None }
+            ".${host}"
+        },
+        Option.None => {
+            let host = match split_url(url) { Option.Some(u) => u.0.clone(), Option.None => return .None }
+            if !is_youtube_domain(host) { return .None }
+            ".${host}"
+        },
+    }
+    let path = match path_attr { Option.Some(p) => p, Option.None => default_cookie_path(url) }
+    let remove = false
+    let expires: i64 = 0i64
+    if value.is_empty() {
+        remove = true
+    } else {
+        match max_age_attr {
+            Option.Some(seconds) => {
+                if seconds <= 0i64 { remove = true } else { expires = now_secs + seconds }
+            },
+            Option.None => match expires_attr {
+                Option.Some(ts) => {
+                    if ts <= now_secs { remove = true } else { expires = ts }
+                },
+                Option.None => (),
+            },
+        }
+    }
+    let name_out = name.clone()
+    if remove {
+        let before = cookies.len()
+        let kept: Vec<Cookie> = []
+        for j in 0u64..cookies.len() {
+            let c = cookies[j].clone()
+            if !same_key(c, domain, path, name) { kept.push(c) }
+        }
+        cookies = kept
+        if cookies.len() != before { .Some(name_out) } else { .None }
+    } else {
+        let fresh = Cookie { domain: domain.clone(), path: path.clone(), secure, expires, name: name.clone(), value: value.clone() }
+        let found = false
+        for i in 0u64..cookies.len() {
+            if same_key(cookies[i].clone(), domain, path, name) {
+                found = true
+                if cookies[i] == fresh { return .None }
+                cookies[i] = fresh.clone()
+            }
+        }
+        if !found { cookies.push(fresh) }
+        .Some(name_out)
+    }
+}
+
+/// Merges Set-Cookie headers from a youtube.com response into the session jar, dropping
+/// expired cookies and rebuilding a scoped Cookie header.
+pub fn merge_set_cookies(session: Session, headers: Vec<str>, url: str, now_secs: i64) -> Session {
+    let jar = prune_expired(session.cookies, now_secs)
+    for header in headers {
+        let _ = apply_set_cookie_header(mut jar, header, url, now_secs)
+    }
+    let merged = session_from_jar(move jar, Option.Some(now_secs))
+    merged.auth_user = session.auth_user.clone()
+    merged.page_id = session.page_id.clone()
+    merged
+}
+
+/// Writes the session's cookies atomically, mode 600.
+pub fn persist_cookies(session: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = to_netscape(session.cookies)
+    write_private(path, text)?
+}
+
+/// Persists to ytm-blood's cookies.txt.
+pub fn persist_session(session: Session) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    persist_cookies(session, cookies_write_path())?
+}
+
+/// Merges Set-Cookie updates and persists the updated jar to cookies.txt.
+pub fn merge_and_persist_session(session: Session, headers: Vec<str>, url: str, now_secs: i64) -> Session needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let updated = merge_set_cookies(session, headers, url, now_secs)
+    persist_session(updated)?
+    updated
+}

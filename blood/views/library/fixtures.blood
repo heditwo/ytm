@@ -1,0 +1,186 @@
+namespace ytm.views.library
+
+priv fn track(id: str, title: str, artists: str, secs: u32) -> ytm.model.Track {
+    ytm.model.Track {
+        id: id.clone()
+        title: title.clone()
+        artists: artists.clone()
+        duration: .Some(secs)
+    }
+}
+
+priv fn linked_track(
+    id: str,
+    title: str,
+    artists: [(str, str)],
+    album: Option<(str, str)>,
+    secs: u32,
+) -> ytm.model.Track {
+    let names: str = ""
+    let links: Vec<ytm.model.ArtistLink> = []
+    let i: u64 = 0u64
+    while i < artists.len() {
+        let pair = artists[i].clone()
+        if i > 0u64 { names.push(", ") }
+        links.push(ytm.model.ArtistLink { id: .Some(pair.0.clone()), name: pair.1.clone() })
+        names.push(pair.1)
+        i += 1u64
+    }
+    let album_name: Option<str> = .None
+    let album_id: Option<str> = .None
+    if album is .Some(pair) {
+        album_name = .Some(pair.0.clone())
+        album_id = .Some(pair.1.clone())
+    }
+    ytm.model.Track {
+        id: id.clone()
+        title: title.clone()
+        artists: names
+        artist_links: links
+        album: album_name
+        album_id: album_id
+        duration: .Some(secs)
+    }
+}
+
+pub fn collection(
+    id: str,
+    kind: ytm.model.CollectionKind,
+    title: str,
+    subtitle: str,
+) -> ytm.model.Collection {
+    ytm.model.Collection {
+        id: id.clone()
+        kind
+        title: title.clone()
+        subtitle: subtitle.clone()
+    }
+}
+
+pub fn daft_linked_tracks() -> Vec<ytm.model.Track> {
+    [
+        linked_track("a", "One More Time", [("UC_daft", "Daft Punk")], .Some(("Discovery", "MPREb_discovery")), 320u32),
+        linked_track(
+            "b",
+            "Harder, Better, Faster, Stronger",
+            [("UC_daft", "Daft Punk")],
+            .Some(("Discovery", "MPREb_discovery")),
+            224u32,
+        ),
+        linked_track(
+            "c",
+            "Instant Crush (feat. Julian Casablancas)",
+            [("UC_daft", "Daft Punk"), ("UC_julian", "Julian Casablancas")],
+            .Some(("Random Access Memories", "MPREb_ram")),
+            337u32,
+        ),
+        linked_track("d", "Around the World", [("UC_daft", "Daft Punk")], .Some(("Homework", "MPREb_homework")), 429u32),
+        linked_track("e", "Digital Love", [("UC_daft", "Daft Punk")], .Some(("Discovery", "MPREb_discovery")), 301u32),
+        linked_track("f", "Veridis Quo", [("UC_daft", "Daft Punk")], .Some(("Discovery", "MPREb_discovery")), 345u32),
+        linked_track(
+            "g",
+            "Something About Us",
+            [("UC_daft", "Daft Punk")],
+            .Some(("Discovery", "MPREb_discovery")),
+            232u32,
+        ),
+        linked_track(
+            "h",
+            "Get Lucky (feat. Pharrell Williams)",
+            [("UC_daft", "Daft Punk"), ("UC_pharrell", "Pharrell Williams"), ("UC_nile", "Nile Rodgers")],
+            .Some(("Random Access Memories", "MPREb_ram")),
+            369u32,
+        ),
+    ]
+}
+
+pub fn quick_picks() -> Vec<ytm.model.Track> {
+    [
+        track("a", "One More Time", "Daft Punk", 320u32),
+        track("b", "Harder, Better, Faster, Stronger", "Daft Punk", 224u32),
+        track("c", "Instant Crush (feat. Julian Casablancas)", "Daft Punk, Julian Casablancas", 337u32),
+        track("d", "Around the World", "Daft Punk", 429u32),
+        track("e", "Digital Love", "Daft Punk", 301u32),
+        track("f", "Veridis Quo", "Daft Punk", 345u32),
+        track("g", "Something About Us", "Daft Punk", 232u32),
+        track("h", "Get Lucky (feat. Pharrell Williams)", "Daft Punk, Pharrell Williams, Nile Rodgers", 369u32),
+    ]
+}
+
+pub fn library_data() -> ytm.model.LibraryData {
+    let playlists: Vec<ytm.model.Collection> = [
+        collection("PL_late_night", .Playlist, "Late Night Drive", "12 songs"),
+        collection("LM", .Playlist, "Liked Music", "Auto playlist"),
+        collection("PL_focus", .Playlist, "Deep Focus", "48 songs"),
+        collection("PL_roadtrip", .Playlist, "Road Trip Classics", "36 songs"),
+        collection("PL_sunday", .Playlist, "Sunday Morning", "24 songs"),
+        collection("PL_workout", .Playlist, "Workout Mix", "19 songs"),
+        collection("PL_electro", .Playlist, "French Touch Essentials", "YouTube Music"),
+        collection("PL_robots", .Playlist, "Robots & Synths", "48 songs"),
+        collection("PL_sample", .Playlist, "Sample Platter", "15 songs"),
+        collection("PL_kpop", .Playlist, "K-pop Favorites", "12 songs"),
+    ]
+    let albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_homework", .Album, "Homework", "Daft Punk • 1997"),
+        collection("MPREb_cross", .Album, "Cross", "Justice • 2007"),
+        collection("MPREb_bloom", .Album, "Bloom", "Beach House • 2012"),
+    ]
+    let artists: Vec<ytm.model.ArtistSummary> = [
+        ytm.model.ArtistSummary { id: "UC_daft", name: "Daft Punk", subscribers: .Some("12.4M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_justice", name: "Justice", subscribers: .Some("2.8M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_m83", name: "M83", subscribers: .Some("1.7M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_mgmt", name: "MGMT", subscribers: .Some("4.1M subscribers") },
+        ytm.model.ArtistSummary {
+            id: "UC_lcd"
+            name: "LCD Soundsystem"
+            subscribers: .Some("1.9M subscribers")
+        },
+        ytm.model.ArtistSummary { id: "UC_glass", name: "Glass Beach", subscribers: .Some("49.7K subscribers") },
+    ]
+    let podcasts: Vec<ytm.model.Collection> = [
+        collection("PL_pod_1", .Playlist, "The Music Show", "Podcast • Channel"),
+        collection("PL_pod_2", .Playlist, "Studio Stories", "Podcast • Channel"),
+    ]
+    ytm.model.LibraryData {
+        playlists
+        albums
+        songs: quick_picks()
+        artists
+        podcasts
+        upload_tracks: []
+        upload_albums: []
+    }
+}
+
+pub fn fixture_library() -> State {
+    let lib = ytm.model.LibraryData { songs: daft_linked_tracks() }
+    State {
+        library: lib
+        section: .Songs
+        liked: true
+        playing_id: .Some("b")
+    }
+}
+
+pub fn fixture_library_page() -> State {
+    State {
+        library: library_data()
+        section: .Playlists
+        sort: .Recent
+        playing_id: .Some("b")
+    }
+}
+
+pub fn fixture_library_page_songs() -> State {
+    let s = fixture_library_page()
+    let _ = update(mut s, Msg.SelectSection { section: .Songs })
+    s
+}
+
+pub fn fixture_library_page_artists() -> State {
+    let s = fixture_library_page()
+    let _ = update(mut s, Msg.SelectSection { section: .Artists })
+    s
+}

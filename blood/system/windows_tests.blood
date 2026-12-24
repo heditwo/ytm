@@ -1,0 +1,266 @@
+/// Windows logic that runs on every OS: paths, install, zip update and the Discord pipe.
+namespace ytm.system
+
+struct FakeNative {
+    connects: Vec<str> = []
+    sent: Vec<u8> = []
+    replies: Vec<u8> = []
+    open: bool = false
+    /// The only pipe that exists; empty for none.
+    server: str = ""
+    shortcuts: Vec<str> = []
+    registry: Vec<str> = []
+}
+
+priv fn fake_native() -> std.sync.Shared<std.sync.Mutex<FakeNative>> {
+    std.sync.Shared.new_mutex<FakeNative>(FakeNative {})
+}
+
+layer Native.Fake(move state: std.sync.Shared<std.sync.Mutex<FakeNative>>): Native {
+    fn create_shortcut(shortcut: Shortcut) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| {
+            st.shortcuts.push("${shortcut.path}|${shortcut.target}|${shortcut.dir}|${shortcut.app_id}")
+        })
+        0i32
+    }
+    fn reg_set(key: str, name: str, value: str) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| {
+            st.registry.push("$name=$value")
+        })
+        let _ = key
+        0i32
+    }
+    fn reg_delete(_key: str) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| { st.registry.clear() })
+        0i32
+    }
+    fn fetch(_url: str, _user_agent: str, _accept: str, _max_bytes: u64) -> Fetched { Fetched { status: -1i32, body: [] } }
+    fn pipe_connect(path: str) -> bool {
+        std.sync.Shared.with_mutex<FakeNative, bool>(state, |mut st: FakeNative| {
+            st.connects.push(path.clone())
+            st.open = path == st.server
+            st.open
+        })
+    }
+    fn pipe_disconnect() {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| { st.open = false })
+    }
+    fn pipe_write(bytes: [u8]) -> bool {
+        std.sync.Shared.with_mutex<FakeNative, bool>(state, |mut st: FakeNative| {
+            for i in 0u64..bytes.len() { st.sent.push(bytes[i]) }
+            st.open
+        })
+    }
+    fn pipe_receive(mut into: std.bytes.Bytes) -> bool {
+        let got = std.sync.Shared.with_mutex<FakeNative, (Vec<u8>, bool)>(state, |mut st: FakeNative| {
+            let replies = std.mem.replace(mut st.replies, [])
+            (move replies, st.open)
+        })
+        into.push_bytes(got.0)
+        got.1
+    }
+}
+
+priv fn reply(mut out: Vec<u8>, op: u32, json: str) {
+    let frame = encode_frame(op, std.bytes.of_str(json))
+    for b in frame { out.push(b) }
+}
+
+test "Discord pipe paths are pipe names on Windows" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        let paths = candidate_paths()
+        assert paths.len() == 10u64
+        assert paths[0u64] == r"\\.\pipe\discord-ipc-0"
+        assert paths[9u64] == r"\\.\pipe\discord-ipc-9"
+    }
+}
+
+test "the Discord pipe layer reads what has arrived and reports a closed pipe" {
+    let state = fake_native()
+    let replies: Vec<u8> = []
+    reply(mut replies, OP_PING, "{\"nonce\":\"p\"}")
+    reply(mut replies, OP_FRAME, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}")
+    std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| {
+        st.server = "b"
+        st.replies = replies.clone()
+    })
+    provide { Native.Fake(state.share()) } {
+        assert !Native.pipe_connect("a") && Native.pipe_connect("b")
+        provide { IpcStream.Pipe } {
+            let p = Presence {}
+            assert start_handshake(mut p, 0u64)
+            assert presence_step(mut p, 1u64, 1u64, 7u32) && p.ready
+            assert presence_step(mut p, 2u64, 2u64, 7u32)
+        }
+        Native.pipe_disconnect()
+        provide { IpcStream.Pipe } {
+            let p = Presence {}
+            assert !presence_step(mut p, 3u64, 3u64, 7u32)
+        }
+    }
+    let sent = std.sync.Shared.with_mutex<FakeNative, Vec<u8>>(state, |mut st: FakeNative| st.sent.clone())
+    let second_at = 8u64 + handshake_json().len()
+    assert decode_frame(sent.view_of()) is Option.Some(f) && f.0 == OP_HANDSHAKE
+    assert decode_frame(sent.view_of()[second_at..sent.len()]) is Option.Some(f) && f.0 == OP_PONG
+    std.sync.Shared.release_mutex(move state)
+}
+
+test "Windows install paths and uninstall entry" {
+    let p = windows_paths_for("C:/Users/me/AppData/Local", "C:/Users/me/AppData/Roaming")
+    assert p.install_dir == "C:/Users/me/AppData/Local/Programs/ytm"
+    assert p.exe == "C:/Users/me/AppData/Local/Programs/ytm/ytm.exe"
+    assert p.shortcut == "C:/Users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/YouTube Music.lnk"
+    assert p.data_dir == "C:/Users/me/AppData/Local/ytm-blood"
+    let entries = uninstall_entries(p, "1.2.3")
+    assert entries[1u64].1 == r#""C:\Users\me\AppData\Local\Programs\ytm\ytm.exe",0"#
+    assert entries[2u64].1 == r#""C:\Users\me\AppData\Local\Programs\ytm\ytm.exe" uninstall"#
+    assert entries[5u64].1 == "1.2.3"
+    assert delayed_rmdir_command("C:/a b/ytm") == r#"ping -n 3 127.0.0.1 >NUL & rmdir /S /Q "C:\a b\ytm""#
+    assert same_windows_path(r"C:\Users\Me\ytm.exe", "c:/users/me/ytm.exe")
+    assert !same_windows_path("C:/a/ytm.exe", "C:/b/ytm.exe")
+}
+
+test "Windows paths come from LOCALAPPDATA and APPDATA" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        std.sys.Env.Test.set("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
+        std.sys.Env.Test.set("APPDATA", r"C:\Users\me\AppData\Roaming\")
+        let p = windows_paths_from_env()?
+        assert p.install_dir == "C:/Users/me/AppData/Local/Programs/ytm"
+        assert p.shortcut.starts_with("C:/Users/me/AppData/Roaming/Microsoft/")
+        std.sys.Env.Test.unset("APPDATA")
+        let message = try { let _ = windows_paths_from_env()?; "" } catch { InstallError { message } => message }
+        assert message == "APPDATA is not set"
+    }
+}
+
+test "each OS has its own release asset and install mode" {
+    assert asset_name_for(std.os.Os.Windows) == "ytm-blood-windows-x86_64.zip"
+    assert asset_name_for(std.os.Os.Linux) == "ytm-blood-linux-x86_64.tar.gz"
+    assert windows_install_mode_for(true) is .InPlace
+    assert windows_install_mode_for(false) is .NotifyOnly
+}
+
+test "zip entries must be plain file names" {
+    assert sanitize_entry_name("ytm.exe") == Option.Some("ytm.exe")
+    assert sanitize_entry_name("./qjs.exe") == Option.Some("qjs.exe")
+    for bad in ["", ".", "..", "../ytm.exe", "a/b", r"a\b", "C:evil.exe", "ytm.exe:stream"] {
+        assert sanitize_entry_name(bad) is Option.None
+    }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn make_zip(from: str, archive: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("bsdtar")
+    for a in ["--format", "zip", "-cf", archive.clone(), "-C", from.clone(), "."] { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    out.status is std.sys.Exit.Code { code: 0u8 }
+}
+
+test "zip update renames old files, adds new ones, and the next start deletes the old ones" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("ytm-zip")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        for d in ["$root/new", "$root/app"] { std.sys.Fs.make_dir_all(d)? }
+        put("$root/new/ytm.exe", "new exe")?
+        put("$root/new/libmpv-2.dll", "new dll")?
+        put("$root/new/qjs.exe", "qjs")?
+        put("$root/app/ytm.exe", "old exe")?
+        put("$root/app/libmpv-2.dll", "old dll")?
+        put("$root/app/ytm.exe.old", "older exe")?
+        put("$root/app/holiday.old", "not ours")?
+        if !make_zip("$root/new", "$root/u.zip") { return }
+        install_windows_archive("bsdtar", "$root/u.zip", "$root/app")?
+        assert std.sys.Fs.read_text("$root/app/ytm.exe")? == "new exe"
+        assert std.sys.Fs.read_text("$root/app/libmpv-2.dll")? == "new dll"
+        assert std.sys.Fs.read_text("$root/app/qjs.exe")? == "qjs"
+        assert std.sys.Fs.read_text("$root/app/ytm.exe.old")? == "old exe"
+        assert std.sys.Fs.list("$root/app")?.len() == 6u64
+        cleanup_old_files("$root/app")
+        assert std.sys.Fs.list("$root/app")?.len() == 4u64
+        assert std.sys.Fs.read_text("$root/app/holiday.old")? == "not ours"
+        assert dir_writable("$root/app")
+        assert !dir_writable("$root/missing")
+        assert std.sys.Fs.list("$root/app")?.len() == 4u64
+    }
+}
+
+test "an old file that cannot be deleted does not block the next update" {
+    assert replaced_name("ytm.exe.old") == Option.Some("ytm.exe")
+    assert replaced_name("ytm.exe.2.old") == Option.Some("ytm.exe")
+    assert replaced_name("ytm.exe") is Option.None
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("ytm-old-busy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        std.sys.Fs.make_dir_all("$root/app/ytm.exe.old/busy")?
+        put("$root/ytm.exe", "new")?
+        put("$root/app/ytm.exe", "old")?
+        replace_files([FileCopy { source: "$root/ytm.exe", name: "ytm.exe" }], "$root/app")?
+        assert std.sys.Fs.read_text("$root/app/ytm.exe")? == "new"
+        assert std.sys.Fs.read_text("$root/app/ytm.exe.1.old")? == "old"
+        cleanup_old_files("$root/app")
+        assert !std.sys.Fs.exists("$root/app/ytm.exe.1.old")?
+    }
+}
+
+test "a failed zip update restores every file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("ytm-zip-bad")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        for d in ["$root/new/sub", "$root/app"] { std.sys.Fs.make_dir_all(d)? }
+        put("$root/new/ytm.exe", "new exe")?
+        put("$root/app/ytm.exe", "old exe")?
+        let files: Vec<FileCopy> = [
+            FileCopy { source: "$root/new/ytm.exe", name: "ytm.exe" },
+            FileCopy { source: "$root/new/extra.dll", name: "extra.dll" },
+        ]
+        let message = try { replace_files(files, "$root/app")?; "" } catch { UpdateError { message } => message }
+        assert message.contains("extra.dll")
+        assert std.sys.Fs.read_text("$root/app/ytm.exe")? == "old exe"
+        assert std.sys.Fs.list("$root/app")?.len() == 1u64
+        put("$root/new/sub/x", "x")?
+        if !make_zip("$root/new", "$root/u.zip") { return }
+        let nested = try { install_windows_archive("bsdtar", "$root/u.zip", "$root/app")?; "" } catch { UpdateError { message } => message }
+        assert nested.contains("unexpected zip entry sub")
+        assert std.sys.Fs.list("$root/app")?.len() == 1u64
+    }
+}
+
+test "Windows install copies the runtime files and uninstall removes them" {
+    let state = fake_native()
+    defer std.sync.Shared.release_mutex(move state)
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, Native.Fake(state.share()) } {
+        let t = std.r#test.TempDir.with_prefix("ytm-win-install")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        std.sys.Fs.make_dir_all("$root/unzipped")?
+        let paths = windows_paths_for("$root/Local", "$root/Roaming")
+        let exe = "$root/unzipped/ytm (1).exe"
+        put(exe, "exe")?
+        let message = try { windows_install_at(paths, exe, "9.9.9")?; "" } catch { InstallError { message } => message }
+        assert message.contains("missing libmpv-2.dll, yt-dlp.exe")
+        for name in WINDOWS_RUNTIME_FILES { if name != WINDOWS_EXE { put("$root/unzipped/$name", name)? } }
+        windows_install_at(paths, exe, "9.9.9")?
+        assert std.sys.Fs.read_text(paths.exe)? == "exe"
+        assert std.sys.Fs.list(paths.install_dir)?.len() == WINDOWS_RUNTIME_FILES.len()
+        let shortcuts = std.sync.Shared.with_mutex<FakeNative, Vec<str>>(state, |mut st: FakeNative| st.shortcuts.clone())
+        assert shortcuts.len() == 1u64 && shortcuts[0u64].ends_with("|io.github.heditwo.ytm")
+        let values = std.sync.Shared.with_mutex<FakeNative, Vec<str>>(state, |mut st: FakeNative| st.registry.clone())
+        assert values.contains("DisplayName=YouTube Music") && values.contains("DisplayVersion=9.9.9")
+        put(paths.shortcut, "lnk")?
+        std.sys.Fs.make_dir_all(paths.data_dir)?
+        assert !windows_uninstall_at(paths, exe, false)?
+        assert !std.sys.Fs.exists(paths.install_dir)?
+        assert !std.sys.Fs.exists(paths.shortcut)?
+        assert std.sys.Fs.exists(paths.data_dir)?
+        assert !windows_uninstall_at(paths, exe, true)?
+        assert !std.sys.Fs.exists(paths.data_dir)?
+    }
+}

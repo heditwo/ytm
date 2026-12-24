@@ -1,0 +1,15 @@
+namespace bench.frames
+
+test "search 200 row fixture has 200 song tracks" {
+    let st = big_search_state(200u64)
+    assert st.query == "daft punk"
+    assert st.filter is ytm.SearchFilter.Songs
+    let res = st.results
+    if res is .Some(r) {
+        assert r.songs.len() == 200u64
+        assert r.songs[0].album is .Some(_)
+        assert r.songs[199].duration is .Some(_)
+    } else {
+        assert false
+    }
+}

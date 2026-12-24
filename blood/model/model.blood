@@ -1,0 +1,199 @@
+/// Plain data shared by the client, player and UI. Mirrors crates/ytm-core model types.
+namespace ytm.model
+
+@derive(Eq)
+pub struct ArtistLink {
+    pub id: Option<str>
+    pub name: str
+}
+
+@derive(Eq)
+pub struct Track {
+    pub id: str
+    pub title: str
+    pub artists: str
+    pub artist_links: Vec<ArtistLink> = []
+    pub album: Option<str> = .None
+    pub album_id: Option<str> = .None
+    /// Seconds; unknown for some tracks on artist pages.
+    pub duration: Option<u32> = .None
+    pub cover: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum CollectionKind { Album, Playlist, Mix, Artist }
+
+@derive(Eq)
+pub struct Collection {
+    pub id: str
+    pub kind: CollectionKind
+    pub title: str
+    pub subtitle: str
+    pub cover: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct ArtistSummary {
+    pub id: str
+    pub name: str
+    pub subscribers: Option<str> = .None
+    pub cover: Option<str> = .None
+}
+
+@derive(Eq)
+pub enum ShelfItem {
+    Song { track: Track }
+    Coll { collection: Collection }
+}
+
+@derive(Eq)
+pub struct Shelf {
+    pub title: str
+    pub items: Vec<ShelfItem>
+}
+
+@derive(Eq)
+pub enum TopResult {
+    Song { track: Track }
+    Album { collection: Collection }
+    Artist { artist: ArtistSummary }
+    Playlist { collection: Collection }
+}
+
+@derive(Eq)
+pub struct SearchResults {
+    pub query: str
+    pub corrected_query: Option<str> = .None
+    pub top_result: Option<TopResult> = .None
+    pub songs: Vec<Track> = []
+    pub videos: Vec<Track> = []
+    pub albums: Vec<Collection> = []
+    pub artists: Vec<ArtistSummary> = []
+    pub playlists: Vec<Collection> = []
+}
+
+/// A playable audio URL.
+@derive(Eq)
+pub struct Stream {
+    pub url: str
+    /// googlevideo.com can refuse a URL fetched with another client's user agent.
+    pub user_agent: Option<str> = .None
+    /// YouTube loudness normalization, as mpv `volume-gain` in dB.
+    pub gain_db: f64 = 0.0
+    /// Unix seconds; 0 = never.
+    pub expires_at: u64 = 0
+}
+
+@derive(Eq)
+pub struct ArtistPage {
+    pub id: str
+    pub name: str
+    pub cover: Option<str> = .None
+    /// Display text, such as "12.4M subscribers".
+    pub subscribers: Option<str> = .None
+    pub description: Option<str> = .None
+    pub tracks: Vec<Track> = []
+    pub albums: Vec<Collection> = []
+    pub singles: Vec<Collection> = []
+    pub videos: Vec<Track> = []
+    pub featured: Vec<Collection> = []
+    pub similar: Vec<ArtistSummary> = []
+    pub subscribed: bool = false
+    /// The channel to subscribe to; it can differ from the page's own id.
+    pub channel_id: str = ""
+}
+
+@derive(Eq)
+pub struct Genre {
+    /// Opaque YouTube Music params token for this genre.
+    pub id: str
+    pub name: str
+    pub is_mood: bool = false
+    /// Packed ARGB.
+    pub color: Option<u32> = .None
+}
+
+@derive(Eq)
+pub struct ExplorePage {
+    pub shelves: Vec<Shelf> = []
+    pub genres: Vec<Genre> = []
+}
+
+@derive(Eq)
+pub struct LibraryData {
+    pub playlists: Vec<Collection> = []
+    pub albums: Vec<Collection> = []
+    pub songs: Vec<Track> = []
+    pub artists: Vec<ArtistSummary> = []
+    pub podcasts: Vec<Collection> = []
+    pub upload_tracks: Vec<Track> = []
+    pub upload_albums: Vec<Collection> = []
+}
+
+@derive(Eq)
+pub struct LyricLine {
+    /// Milliseconds from track start; 0 for plain lyrics.
+    pub start_ms: u32 = 0
+    pub text: str
+}
+
+@derive(Eq)
+pub struct Lyrics {
+    pub lines: Vec<LyricLine> = []
+    pub synced: bool = false
+    /// Such as "Source: Musixmatch".
+    pub source: str = ""
+}
+
+@derive(Eq)
+pub struct DownloadedTrack {
+    pub track: Track
+    pub size: u64 = 0
+    pub collection_ids: Vec<str> = []
+    pub individual: bool = false
+}
+
+@derive(Eq)
+pub struct DownloadedCollection {
+    pub collection: Collection
+    pub track_ids: Vec<str> = []
+    pub downloaded: u64 = 0
+}
+
+@derive(Eq)
+pub enum ActiveDownloadState {
+    Queued
+    Downloading
+    Failed { reason: str }
+}
+
+@derive(Eq)
+pub struct ActiveDownload {
+    pub track: Track
+    pub collection_ids: Vec<str> = []
+    pub bytes: u64 = 0
+    pub total: Option<u64> = .None
+    pub state: ActiveDownloadState = ActiveDownloadState.Queued
+}
+
+@derive(Eq)
+pub struct DownloadsSnapshot {
+    pub tracks: Vec<DownloadedTrack> = []
+    pub collections: Vec<DownloadedCollection> = []
+    pub active: Vec<ActiveDownload> = []
+    pub total_bytes: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum AudioQuality { Auto, High, Normal, DataSaver }
+pub fn format_duration(secs: u32) -> str {
+    let m = secs / 60
+    let s = secs % 60
+    if s < 10 { "$m:0$s" } else { "$m:$s" }
+}
+
+test "formats durations" {
+    assert format_duration(224) == "3:44"
+    assert format_duration(65) == "1:05"
+    assert format_duration(0) == "0:00"
+}

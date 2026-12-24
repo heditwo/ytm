@@ -1,0 +1,67 @@
+/// Host differences the other packages share: path spelling, the running program and helpers.
+///
+/// Paths use `/` on every OS. Windows accepts it, and `std.path.join` and `std.path.parent_view`
+/// only know `/`; use `native_path` for text that another Windows program reads.
+namespace ytm.auth
+
+/// `path` with `/` separators when `windows`; Linux names can hold a backslash, so they stay as is.
+pub fn slash_path_in(windows: bool, path: str) -> str {
+    if windows { path.replace("\\", "/") } else { path.clone() }
+}
+
+/// `path` with `\` separators when `windows`.
+pub fn native_path_in(windows: bool, path: str) -> str {
+    if windows { path.replace("/", "\\") } else { path.clone() }
+}
+
+pub fn native_path(path: str) -> str {
+    native_path_in(std.os.target() is .Windows, path)
+}
+
+/// A folder from an environment variable, without a trailing separator.
+pub fn env_dir(name: str) -> Option<str> needs { std.sys.Env } {
+    let raw = std.sys.Env.var_non_empty(name) ?? return .None
+    let path = slash_path_in(std.sys.host_is_windows(), raw)
+    while path.len() > 1u64 && path.ends_with("/") {
+        path = path[0u64..path.len() - 1u64].clone()
+    }
+    .Some(path)
+}
+
+/// `%LOCALAPPDATA%`, the per-user folder that does not roam.
+pub fn local_app_data() -> Option<str> needs { std.sys.Env } {
+    if env_dir("LOCALAPPDATA") is .Some(dir) { return .Some(dir) }
+    let profile = env_dir("USERPROFILE") ?? return .None
+    .Some(std.path.join(profile, "AppData/Local"))
+}
+
+/// The running program's path.
+pub fn exe_path() -> Option<str> needs { std.sys.Process } {
+    let raw = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
+    if raw.is_empty() { return .None }
+    .Some(slash_path_in(std.os.target() is .Windows, raw))
+}
+
+/// The folder that holds the running program and, on Windows, its bundled helpers.
+pub fn exe_dir() -> Option<str> needs { std.sys.Process } {
+    let exe = exe_path() ?? return .None
+    match std.path.parent_view(exe) {
+        .Some(dir) => .Some(dir.to_owned()),
+        .None => .None,
+    }
+}
+
+priv fn is_plain_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == .File
+}
+
+/// A Windows program by name without `.exe`: next to ytm.exe (`dir`) first, then on `PATH`.
+pub fn find_windows_program(dir: Option<str>, name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if dir is .Some(d) {
+        let bundled = std.path.join(d, "$name.exe")
+        if is_plain_file(bundled) { return .Some(bundled) }
+    }
+    let found = std.sys.which_for(std.path.PathFlavor.Windows, "$name.exe", std.sys.WhichMode.BinaryOnly) ?? return .None
+    .Some(slash_path_in(true, found))
+}

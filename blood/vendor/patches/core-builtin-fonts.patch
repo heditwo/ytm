@@ -1,0 +1,413 @@
+diff -ruN a/vendor/ui/builtin_font_tests.blood b/vendor/ui/builtin_font_tests.blood
+--- a/vendor/ui/builtin_font_tests.blood	1969-12-31 19:00:00.000000000 -0500
++++ b/vendor/ui/builtin_font_tests.blood	2026-12-23 13:33:51.766219710 -0500
+@@ -0,0 +1,30 @@
++namespace ui.builtin_font_tests
++
++priv fn width(text: ui.engine.HostText, s: str, font: ui.Font) -> f32 needs { ui.WindowHost } {
++    let bytes: Vec<u8> = []
++    for i in 0..s.len() { bytes.push(s.byte(i)) }
++    text.line(font, bytes, 0u32, s.len().to_u32()).w
++}
++
++test "built-in faces load without the system's fonts and keep a 1.25 em line" {
++    provide { ui.WindowHost } {
++        let sh = ui.Window.open(80.0, 80.0, "fonts", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
++        if !sh.is_open() { return }
++        defer sh.close()
++        for weight in [0u8, 1u8, 2u8, 3u8] { assert sh.font(ui.FACE_USER + weight, "builtin:Inter", weight) }
++        assert sh.font(ui.FACE_USER + 4u8, "builtin:IBM Plex Mono", 0u8)
++        assert !sh.font(ui.FACE_USER + 5u8, "builtin:Nope", 0u8)
++        assert !sh.font(ui.FACE_USER + 5u8, "builtin:", 0u8)
++        let .Some(m) = sh.font_metrics(16.0, ui.FACE_USER) else {
++            assert false
++            return
++        }
++        assert (m.line_h() - 20.0).abs() < 0.2
++        // Layout measures the same faces that draw: only the mono one is mono.
++        let text = ui.Window.host_text(sh)
++        let mono = ui.Font.sized(16.0, ui.FACE_USER + 4u8)
++        let sans = ui.Font.sized(16.0, ui.FACE_USER)
++        assert (width(text, "iiii", mono) - width(text, "WWWW", mono)).abs() < 0.1
++        assert width(text, "iiii", sans) * 2.0 < width(text, "WWWW", sans)
++    }
++}
+diff -ruN a/vendor/ui/linux/text_linux.c b/vendor/ui/linux/text_linux.c
+--- a/vendor/ui/linux/text_linux.c	2026-12-23 11:58:44.804048340 -0500
++++ b/vendor/ui/linux/text_linux.c	2026-12-23 13:33:51.766296590 -0500
+@@ -8,6 +8,8 @@
+ #include "../ui_ime.h"
+ #include "../ui_clips.h"
+ #if UI_LINUX_HAS_TEXT
++#define UI_BUILTIN_FONTS_IMPL
++#include "../ui_builtin_fonts.h"
+ UI_LINUX_DEP_LIB("harfbuzz");
+ UI_LINUX_DEP_LIB("fontconfig");
+ UI_LINUX_DEP_LIB("freetype");
+@@ -39,6 +41,8 @@
+     char path[PATH_CAP];
+     int  index;
+     bool set;
++    const uint8_t *mem; // A built-in face; `path` is then unused.
++    size_t         mem_len;
+ } FaceFile;
+ 
+ // One face at one pixel size. key is (slot << 16) | (pixel size in quarter pixels).
+@@ -322,7 +326,14 @@
+     memcpy(name, spec, (size_t)spec_len);
+     name[spec_len] = 0;
+     FaceFile found = { .set = false };
+-    if (memchr(name, '/', (size_t)spec_len)) {
++    UiBuiltinFont builtin;
++    if (ui_is_builtin_font_spec(spec, spec_len)) {
++        if (ui_builtin_font(spec, spec_len, weight, &builtin)) {
++            found.mem = builtin.data;
++            found.mem_len = builtin.len;
++            found.set = true;
++        }
++    } else if (memchr(name, '/', (size_t)spec_len)) {
+         // A spec with a slash is a font file; it counts only when FreeType opens a face in it.
+         FT_Face probe = NULL;
+         if (FT_New_Face(t->ft, name, 0, &probe) == 0) {
+@@ -379,7 +390,10 @@
+     SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
+     if (f->used) drop_font(f);
+     FT_Face face = NULL;
+-    if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
++    FT_Error open_err = ff->mem
++        ? FT_New_Memory_Face(t->ft, ff->mem, (FT_Long)ff->mem_len, 0, &face)
++        : FT_New_Face(t->ft, ff->path, ff->index, &face);
++    if (open_err != 0) return NULL;
+     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+         FT_Done_Face(face);
+         return NULL;
+@@ -394,7 +408,8 @@
+     f->hb = hb;
+     f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
+     f->descent_px = -(float)face->size->metrics.descender / 64.0f;
+-    f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
++    float line_px = ff->mem ? UI_BUILTIN_LINE_EM * (float)px_q4 * 0.25f : (float)face->size->metrics.height / 64.0f;
++    f->line_px = fmaxf(line_px, f->ascent_px + f->descent_px);
+     float cap_px = 0.0f;
+     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+     if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
+diff -ruN a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+--- a/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.715439956 -0500
++++ b/vendor/ui/linux/wgpu_linux.c	2026-12-23 13:33:51.766261118 -0500
+@@ -39,6 +39,7 @@
+ // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
++#include "../ui_builtin_fonts.h"
+ 
+ #define MAX_QUADS       4096u
+ #define MAX_TRIS        4096u
+@@ -1615,6 +1616,7 @@
+     uint64_t path_hash;
+     int      face_ix;
+     bool     set;
++    UiBuiltinFont builtin; // `data` is NULL for a file; else `path` only names the face.
+ } MeasureFaceFile;
+ 
+ typedef struct {
+@@ -1696,6 +1698,14 @@
+ 
+ static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len, uint32_t weight, bool allow_alias, MeasureFaceFile *out) {
+     memset(out, 0, sizeof(*out));
++    if (ui_is_builtin_font_spec((const uint8_t *)name, len)) {
++        if (!ui_builtin_font((const uint8_t *)name, len, weight, &out->builtin)) return false;
++        int nw = snprintf(out->path, sizeof(out->path), "%s#%u", name, (unsigned)weight);
++        if (nw <= 0 || (size_t)nw >= sizeof(out->path)) return false;
++        out->path_hash = ui_measure_fnv1a((const uint8_t *)out->path, (size_t)nw);
++        out->set = true;
++        return true;
++    }
+     if (memchr(name, '/', len) != NULL) {
+         FT_Face probe = NULL;
+         if (FT_New_Face(ft, name, 0, &probe) == 0) {
+@@ -1769,7 +1779,10 @@
+         memset(slot, 0, sizeof(*slot));
+     }
+     FT_Face ft_face = NULL;
+-    if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
++    FT_Error open_err = ff->builtin.data
++        ? FT_New_Memory_Face(g_measure.ft, ff->builtin.data, (FT_Long)ff->builtin.len, 0, &ft_face)
++        : FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face);
++    if (open_err != 0) return NULL;
+     if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+         bool selected = false;
+         if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
+diff -ruN a/vendor/ui/ui_builtin_fonts.h b/vendor/ui/ui_builtin_fonts.h
+--- a/vendor/ui/ui_builtin_fonts.h	1969-12-31 19:00:00.000000000 -0500
++++ b/vendor/ui/ui_builtin_fonts.h	2026-12-23 13:33:51.766190119 -0500
+@@ -0,0 +1,71 @@
++// Fonts compiled into the program, so a window looks the same on systems without them.
++// A host's text engine defines UI_BUILTIN_FONTS_IMPL before it includes this and holds the files.
++// ui.Window.font takes "builtin:Inter" or "builtin:IBM Plex Mono" where it takes a family name.
++#ifndef UI_BUILTIN_FONTS_H
++#define UI_BUILTIN_FONTS_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define UI_BUILTIN_FONT_PREFIX "builtin:"
++
++// A built-in face's lines are 1.25 em apart unless its own ascent and descent need more, so text
++// takes the same room in every face.
++#define UI_BUILTIN_LINE_EM 1.25f
++
++typedef struct UiBuiltinFont {
++    const uint8_t *data;
++    size_t         len;
++} UiBuiltinFont;
++
++static inline bool ui_is_builtin_font_spec(const uint8_t *spec, uint64_t len) {
++    const size_t n = sizeof(UI_BUILTIN_FONT_PREFIX) - 1u;
++    return spec != NULL && len > n && memcmp(spec, UI_BUILTIN_FONT_PREFIX, n) == 0;
++}
++
++// The face of `spec` nearest to `weight` (0 regular, 1 medium, 2 semibold, 3 bold), else false.
++// The bytes are static.
++bool ui_builtin_font(const uint8_t *spec, uint64_t len, uint32_t weight, UiBuiltinFont *out);
++
++#ifdef UI_BUILTIN_FONTS_IMPL
++static const uint8_t inter_regular[] = {
++#embed "fonts/Inter-Regular.ttf"
++};
++static const uint8_t inter_medium[] = {
++#embed "fonts/Inter-Medium.ttf"
++};
++static const uint8_t inter_semibold[] = {
++#embed "fonts/Inter-SemiBold.ttf"
++};
++static const uint8_t plex_mono_regular[] = {
++#embed "fonts/IBMPlexMono-Regular.ttf"
++};
++
++static bool ui_builtin_name_is(const uint8_t *spec, uint64_t len, const char *name) {
++    const size_t skip = sizeof(UI_BUILTIN_FONT_PREFIX) - 1u;
++    size_t n = strlen(name);
++    return len == skip + n && memcmp(spec + skip, name, n) == 0;
++}
++
++bool ui_builtin_font(const uint8_t *spec, uint64_t len, uint32_t weight, UiBuiltinFont *out) {
++    if (!out || !ui_is_builtin_font_spec(spec, len)) return false;
++    if (ui_builtin_name_is(spec, len, "Inter")) {
++        switch (weight) {
++            case 0u: *out = (UiBuiltinFont){ inter_regular, sizeof(inter_regular) }; break;
++            case 1u: *out = (UiBuiltinFont){ inter_medium, sizeof(inter_medium) }; break;
++            default: *out = (UiBuiltinFont){ inter_semibold, sizeof(inter_semibold) }; break;
++        }
++        return true;
++    }
++    if (ui_builtin_name_is(spec, len, "IBM Plex Mono")) {
++        *out = (UiBuiltinFont){ plex_mono_regular, sizeof(plex_mono_regular) };
++        return true;
++    }
++    return false;
++}
++
++#endif
++
++#endif
+diff -ruN a/vendor/ui/win/dwrite_c.h b/vendor/ui/win/dwrite_c.h
+--- a/vendor/ui/win/dwrite_c.h	2026-12-23 11:58:44.815553444 -0500
++++ b/vendor/ui/win/dwrite_c.h	2026-12-23 13:33:51.766351412 -0500
+@@ -161,6 +161,8 @@
+ typedef struct IDWriteTextAnalysisSink  IDWriteTextAnalysisSink;
+ typedef struct IDWriteTextAnalyzer      IDWriteTextAnalyzer;
+ typedef struct IDWriteFactory3          IDWriteFactory3;
++typedef struct IDWriteFactory5          IDWriteFactory5;
++typedef struct IDWriteInMemoryFontFileLoader IDWriteInMemoryFontFileLoader;
+ 
+ typedef struct DWRITE_GLYPH_RUN {
+     IDWriteFontFace           *fontFace;
+@@ -180,6 +182,9 @@
+ static const GUID UI_IID_IDWriteFactory3 = {
+     0x9A1B41C3, 0xD3BB, 0x466A, { 0x87, 0xFC, 0xFE, 0x67, 0x55, 0x6A, 0x3B, 0x65 }
+ };
++static const GUID UI_IID_IDWriteFactory5 = {
++    0x958DB99A, 0xBE2A, 0x4F09, { 0xAF, 0x7D, 0x65, 0x18, 0x98, 0x03, 0xD1, 0xD3 }
++};
+ static const GUID UI_IID_IDWriteFontSetBuilder1 = {
+     0x3FF7715F, 0x3CDC, 0x4DC6, { 0x9B, 0x72, 0xEC, 0x56, 0x21, 0xDC, 0xCA, 0xFD }
+ };
+@@ -371,8 +376,8 @@
+     void   *slot10_CreateRenderingParams;                                                              // 10
+     void   *slot11_CreateMonitorRenderingParams;                                                       // 11
+     void   *slot12_CreateCustomRenderingParams;                                                        // 12
+-    void   *slot13_RegisterFontFileLoader;                                                             // 13
+-    void   *slot14_UnregisterFontFileLoader;                                                           // 14
++    HRESULT (STDMETHODCALLTYPE *RegisterFontFileLoader)(IDWriteFactory3 *This, IDWriteInMemoryFontFileLoader *loader); // 13
++    HRESULT (STDMETHODCALLTYPE *UnregisterFontFileLoader)(IDWriteFactory3 *This, IDWriteInMemoryFontFileLoader *loader); // 14
+     void   *slot15_CreateTextFormat;                                                                   // 15
+     void   *slot16_CreateTypography;                                                                   // 16
+     void   *slot17_GetGdiInterop;                                                                      // 17
+@@ -404,6 +409,26 @@
+ } IDWriteFactory3Vtbl;
+ struct IDWriteFactory3 { const IDWriteFactory3Vtbl *lpVtbl; };
+ 
++// IDWriteInMemoryFontFileLoader (CreateInMemoryFontFileReference = slot 4), Windows 10 1703.
++typedef struct IDWriteInMemoryFontFileLoaderVtbl {
++    DW_IUNKNOWN_VTBL(IDWriteInMemoryFontFileLoader);
++    void   *CreateStreamFromKey_reserved;                                                              // 3
++    HRESULT (STDMETHODCALLTYPE *CreateInMemoryFontFileReference)(
++        IDWriteInMemoryFontFileLoader *This, IDWriteFactory3 *factory, const void *data, UINT32 size,
++        IUnknown *owner, IDWriteFontFile **out
++    );                                                                                                 // 4
++} IDWriteInMemoryFontFileLoaderVtbl;
++struct IDWriteInMemoryFontFileLoader { const IDWriteInMemoryFontFileLoaderVtbl *lpVtbl; };
++
++// IDWriteFactory5: Factory3 ends at slot 39, Factory4 at 42, CreateFontSetBuilder1 is 43.
++typedef struct IDWriteFactory5Vtbl {
++    DW_IUNKNOWN_VTBL(IDWriteFactory5);
++    void   *slots_03_43[41];
++    HRESULT (STDMETHODCALLTYPE *CreateInMemoryFontFileLoader)(IDWriteFactory5 *This, IDWriteInMemoryFontFileLoader **out); // 44
++} IDWriteFactory5Vtbl;
++_Static_assert(offsetof(IDWriteFactory5Vtbl, CreateInMemoryFontFileLoader) == 44u * sizeof(void *), "IDWriteFactory5 slot 44");
++struct IDWriteFactory5 { const IDWriteFactory5Vtbl *lpVtbl; };
++
+ // Exported by dwrite.lib.
+ HRESULT WINAPI DWriteCreateFactory(DWRITE_FACTORY_TYPE factoryType, REFIID iid, IUnknown **factory);
+ 
+diff -ruN a/vendor/ui/win/text_win.c b/vendor/ui/win/text_win.c
+--- a/vendor/ui/win/text_win.c	2026-12-23 11:58:44.818595786 -0500
++++ b/vendor/ui/win/text_win.c	2026-12-23 13:33:51.766324686 -0500
+@@ -28,6 +28,8 @@
+ #include "dwrite_c.h"
+ #include "../ui_ime.h"
+ #include "../ui_clips.h"
++#define UI_BUILTIN_FONTS_IMPL
++#include "../ui_builtin_fonts.h"
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -62,6 +64,7 @@
+     DWRITE_FONT_METRICS    metrics;
+     uint16_t               face_id;
+     bool                   set;
++    bool                   builtin;
+ } FaceSlot;
+ 
+ typedef struct FaceCacheEntry {
+@@ -128,6 +131,7 @@
+     GlyphEntry             glyphs[GLYPH_CAP];
+     uint8_t               *atlas;
+     uint8_t               *scratch; // GLYPH_MAX_PX * GLYPH_MAX_PX
++    IDWriteInMemoryFontFileLoader *mem_loader; // Made for the first built-in font
+     uint32_t               shelf_x, shelf_y, shelf_h;
+     uint32_t               dirty_y0, dirty_y1;
+     bool                   atlas_full;
+@@ -395,6 +399,11 @@
+     return id;
+ }
+ 
++static void set_builtin_line(DWRITE_FONT_METRICS *fm) {
++    float gap = UI_BUILTIN_LINE_EM * (float)fm->designUnitsPerEm - (float)fm->ascent - (float)fm->descent;
++    fm->lineGap = (INT16)fmaxf(roundf(gap), 0.0f);
++}
++
+ static void forget_glyphs(UiText *t) {
+     clear_shape_cache(t);
+     memset(t->glyphs, 0, sizeof(t->glyphs));
+@@ -409,6 +418,7 @@
+     for (uint32_t i = 0u; i < UI_FACE_SLOTS; i++) {
+         if (t->slots[i].set && t->slots[i].face) {
+             t->slots[i].face_id = intern_face(t, t->slots[i].face, &t->slots[i].metrics);
++            if (t->slots[i].builtin) set_builtin_line(&t->slots[i].metrics);
+         }
+     }
+ }
+@@ -488,14 +498,50 @@
+     return true;
+ }
+ 
++static bool ensure_mem_loader(UiText *t) {
++    if (t->mem_loader) return true;
++    IDWriteFactory5 *f5 = NULL;
++    if (FAILED(t->factory->lpVtbl->QueryInterface(t->factory, &UI_IID_IDWriteFactory5, (void **)&f5)) || !f5) return false;
++    IDWriteInMemoryFontFileLoader *loader = NULL;
++    HRESULT hr = f5->lpVtbl->CreateInMemoryFontFileLoader(f5, &loader);
++    DW_RELEASE(f5);
++    if (FAILED(hr) || !loader) return false;
++    if (FAILED(t->factory->lpVtbl->RegisterFontFileLoader(t->factory, loader))) {
++        DW_RELEASE(loader);
++        return false;
++    }
++    t->mem_loader = loader;
++    return true;
++}
++
++static bool resolve_font_file_ref(UiText *t, IDWriteFontFile *ffile, DWRITE_FONT_WEIGHT weight, FaceSlot *out);
++
+ static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT weight, FaceSlot *out) {
+     if (!t || !t->factory || !wpath || wpath[0] == 0) return false;
+     IDWriteFontFile *ffile = NULL;
+     HRESULT hr = t->factory->lpVtbl->CreateFontFileReference(t->factory, wpath, NULL, &ffile);
+     if (FAILED(hr) || !ffile) return false;
++    return resolve_font_file_ref(t, ffile, weight, out);
++}
+ 
++static bool resolve_builtin_font(UiText *t, const uint8_t *spec, uint64_t len, uint32_t weight, FaceSlot *out) {
++    UiBuiltinFont font;
++    if (!ui_builtin_font(spec, len, weight, &font) || !ensure_mem_loader(t)) return false;
++    IDWriteFontFile *ffile = NULL;
++    // An owner tells DirectWrite the bytes outlive the file, so it reads them in place.
++    HRESULT hr = t->mem_loader->lpVtbl->CreateInMemoryFontFileReference(
++        t->mem_loader, t->factory, font.data, (UINT32)font.len, (IUnknown *)t->factory, &ffile);
++    if (FAILED(hr) || !ffile) return false;
++    if (!resolve_font_file_ref(t, ffile, map_weight(weight), out)) return false;
++    out->builtin = true;
++    set_builtin_line(&out->metrics);
++    return true;
++}
++
++// Consumes `ffile`.
++static bool resolve_font_file_ref(UiText *t, IDWriteFontFile *ffile, DWRITE_FONT_WEIGHT weight, FaceSlot *out) {
+     IDWriteFontSetBuilder *b0 = NULL;
+-    hr = t->factory->lpVtbl->CreateFontSetBuilder(t->factory, &b0);
++    HRESULT hr = t->factory->lpVtbl->CreateFontSetBuilder(t->factory, &b0);
+     if (FAILED(hr) || !b0) { DW_RELEASE(ffile); return false; }
+ 
+     IDWriteFontSetBuilder1 *b1 = NULL;
+@@ -653,6 +699,10 @@
+     DW_RELEASE(t->fallback);
+     DW_RELEASE(t->analyzer);
+     DW_RELEASE(t->sys_col);
++    if (t->mem_loader) {
++        (void)t->factory->lpVtbl->UnregisterFontFileLoader(t->factory, t->mem_loader);
++        DW_RELEASE(t->mem_loader);
++    }
+     DW_RELEASE(t->factory);
+     free(t->sc_text);
+     free(t->sc_glyphs);
+@@ -725,7 +775,9 @@
+     FaceSlot found;
+     memset(&found, 0, sizeof(found));
+     bool ok = false;
+-    if (spec_is_file_path(spec, spec_len)) {
++    if (ui_is_builtin_font_spec(spec, spec_len)) {
++        ok = resolve_builtin_font(t, spec, spec_len, weight > 3u ? 3u : weight, &found);
++    } else if (spec_is_file_path(spec, spec_len)) {
+         ok = resolve_font_file(t, wspec, dw_w, &found);
+     } else {
+         ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
+@@ -738,7 +790,7 @@
+ }
+ 
+ // -----------------------------------------------------------------------------
+-// DirectWrite Grayscale 1x1 R8 glyph rasterization (4 horizontal subbins)
++// DirectWrite R8 glyph rasterization (4 horizontal subbins, one mask per ink luminance)
+ // -----------------------------------------------------------------------------
+ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, uint32_t subbin) {
+     if (!t || !face || face_id == 0u) return NULL;
+@@ -1092,6 +1144,7 @@
+ typedef struct EmitCtx {
+     blood_f16x4 color;
+     uint32_t    clip_ix;
++    uint32_t    lum;
+     GlyphInst  *out;
+     uint32_t    n;
+     uint32_t    cap;

@@ -1,0 +1,18 @@
+namespace repro.o_tests
+
+@derive(Copy, Eq)
+enum Msg { Nop }
+
+test "closure literal to external generic view helper" {
+    let n = helper.run_with_view(42u64, |s: u64, mut v: ui.View<Msg>| {
+        if s > 0u64 { v.label("Item") }
+    })
+    assert n > 0u64
+}
+
+test "closure literal with explicit type args" {
+    let n = helper.run_with_view<u64, Msg>(42u64, |s, mut v| {
+        if s > 0u64 { v.label("Item") }
+    })
+    assert n > 0u64
+}

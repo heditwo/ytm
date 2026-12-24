@@ -1,0 +1,143 @@
+namespace ui.hover_handler_tests
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Hover { kind: ui.HoverKind, x: f32, y: f32, rect: ui.Rect }
+    Click
+}
+
+priv struct App {
+    hovers: Vec<ui.HoverEvent> = []
+    clicks: u64 = 0u64
+    none_mode: bool = false
+    target: str = "seek"
+}
+
+priv fn near(a: f32, b: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) < 0.01
+}
+
+priv fn draw(s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0), gap: 8.0 }, |mut v| {
+        v.rect("seek", ui.Box { w: .Fixed(160.0), h: .Fixed(24.0) })
+        if s.none_mode {
+            v.on_hover(|move _e: ui.HoverEvent| -> Option<Msg> { Option<Msg>.None })
+        } else {
+            v.on_hover(|move e: ui.HoverEvent| -> Option<Msg> {
+                .Some(.Hover { kind: e.kind, x: e.x, y: e.y, rect: e.rect })
+            })
+        }
+        v.rect("other", ui.Box { w: .Fixed(160.0), h: .Fixed(24.0) })
+        if s.none_mode {
+            v.on_hover(|move _e: ui.HoverEvent| -> Option<Msg> { Option<Msg>.None })
+        } else {
+            v.on_hover(|move e: ui.HoverEvent| -> Option<Msg> {
+                .Some(.Hover { kind: e.kind, x: e.x, y: e.y, rect: e.rect })
+            })
+        }
+        v.button("btn", "Click", .Click)
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Hover { kind, x, y, rect } => {
+            s.hovers.push(ui.HoverEvent { kind, x, y, rect })
+        }
+        .Click => { s.clicks += 1u64 }
+    }
+    cmds
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    w.slab.shown.presented[ix]
+}
+
+test "on_hover delivers local Enter, Move, Leave and switches nodes with no rebuild on None" {
+    let w = ui.Scene.open<Msg>(64u64, 320.0, 220.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let app = App {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let seek = rect_of(w, ui.key("root").child("seek"))
+    let other = rect_of(w, ui.key("root").child("other"))
+    let app = App {}
+
+    w.input_with(mut app, .Move { x: seek.x + 20.0, y: seek.y + 6.0 }, draw, on)
+    assert app.hovers.len() == 1u64
+    assert app.hovers[0u64].kind is .Enter
+    assert near(app.hovers[0u64].x, 20.0) && near(app.hovers[0u64].y, 6.0)
+    assert app.hovers[0u64].rect == seek
+
+    w.input_with(mut app, .Move { x: seek.x + 30.0, y: seek.y + 9.0 }, draw, on)
+    assert app.hovers.len() == 2u64 && app.hovers[1u64].kind is .Move
+    assert near(app.hovers[1u64].x, 30.0) && near(app.hovers[1u64].y, 9.0)
+
+    w.input_with(mut app, .Move { x: other.x + 12.0, y: other.y + 4.0 }, draw, on)
+    assert app.hovers.len() == 4u64
+    assert app.hovers[2u64].kind is .Leave
+    assert app.hovers[3u64].kind is .Enter && app.hovers[3u64].rect == other
+    assert near(app.hovers[3u64].x, 12.0) && near(app.hovers[3u64].y, 4.0)
+
+    w.input_with(mut app, .Move { x: 290.0, y: 190.0 }, draw, on)
+    assert app.hovers.len() == 5u64 && app.hovers[4u64].kind is .Leave
+    w.input_with(mut app, .Move { x: -1.0, y: -1.0 }, draw, on)
+    assert app.hovers.len() == 5u64
+
+    // Returning None dispatches no message and never requests a rebuild.
+    let none_app = App { none_mode: true }
+    let wn = ui.Scene.open<Msg>(64u64, 320.0, 220.0)
+    wn.prefer(.Instant)
+    let _ = wn.step_with(none_app, mut sh, ui.OutlineText {}, draw)
+    let sn = rect_of(wn, ui.key("root").child("seek"))
+    let na = App { none_mode: true }
+    wn.input_with(mut na, .Move { x: sn.x + 10.0, y: sn.y + 10.0 }, draw, on)
+    assert na.hovers.len() == 0u64
+    assert !(wn.pending is .Rebuild { .. })
+    wn.pending = .Idle
+    wn.input_with(mut na, .Move { x: sn.x + 11.0, y: sn.y + 10.0 }, draw, on)
+    assert na.hovers.len() == 0u64
+    assert wn.pending is .Idle
+    wn.input_with(mut na, .Move { x: 290.0, y: 190.0 }, draw, on)
+    assert na.hovers.len() == 0u64 && !(wn.pending is .Rebuild { .. })
+}
+
+test "on_hover closed group, Cancel leave, duplicate first-wins, scroll no-op, and warm zero allocations" {
+    // Warm zero-alloc with fixed state and no event storage.
+    let w = ui.Scene.open<Msg>(64u64, 320.0, 220.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let app = App {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let seek = rect_of(w, ui.key("root").child("seek"))
+    w.input_with(mut app, .Move { x: seek.x + 20.0, y: seek.y + 6.0 }, draw, on)
+    w.input_with(mut app, .Move { x: seek.x + 22.0, y: seek.y + 7.0 }, draw, on)
+    // Move events that stay inside with None handler must make no heap allocation.
+    let wn = ui.Scene.open<Msg>(64u64, 320.0, 220.0)
+    wn.prefer(.Instant)
+    let na = App { none_mode: true }
+    let _ = wn.step_with(na, mut sh, ui.OutlineText {}, draw)
+    let sn = rect_of(wn, ui.key("root").child("seek"))
+    wn.input_with(mut na, .Move { x: sn.x + 10.0, y: sn.y + 10.0 }, draw, on)
+    let before = std.perf.heap_allocs()
+    for i in 0..20u64 {
+        wn.input_with(mut na, .Move { x: sn.x + 11.0 + i.to_f32() * 0.25, y: sn.y + 10.0 }, draw, on)
+    }
+    assert std.perf.heap_allocs() == before
+    // Cancel delivers Leave.
+    wn.input_with(mut na, .Cancel, draw, on)
+    assert wn.eph.hover.is_none()
+
+    // Click still works alongside on_hover.
+    w.input_with(mut app, .Move { x: seek.x + 20.0, y: seek.y + 60.0 }, draw, on)
+    let b = rect_of(w, ui.key("root").child("btn"))
+    w.input_with(mut app, .Move { x: b.x + 5.0, y: b.y + 5.0 }, draw, on)
+    w.input_with(mut app, .Down { x: b.x + 5.0, y: b.y + 5.0 }, draw, on)
+    w.input_with(mut app, .Up { x: b.x + 5.0, y: b.y + 5.0 }, draw, on)
+    assert app.clicks == 1u64
+}

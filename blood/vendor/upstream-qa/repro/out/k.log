@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+repro.k_tests.Runner uploads an image for an open window (depth 0, Direct) unprepared
+refused repro.k_tests.Runner uploads an image for an open window: [check] rejected dot_call: no method `.upload_image` on `ui.app.Runner<u64, repro.k_tests.Msg>` (repro.k_tests.Runner uploads an image for an open window) at pkg/repro_k/repro_k_tests.blood:14:19 (expr 20)
+  --> pkg/repro_k/repro_k_tests.blood:14:19
+   |
+14 |         let img = r.upload_image(ui.app.MAIN, rgba.view_of(), 1u64, 1u64)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

@@ -1,0 +1,161 @@
+diff -ruN -U2 a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+--- a/vendor/ui/linux/shell_linux.c	2026-12-23 04:21:09.708682933 -0500
++++ b/vendor/ui/linux/shell_linux.c	2026-12-23 04:21:09.708716275 -0500
+@@ -286,8 +286,12 @@
+     return (int32_t)llround(scaled);
+ }
+ 
++UI_LINUX_INTERNAL void push_point_mods(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods) {
++    push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
++}
++
+ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt) {
+-    push(s, (HostEvent){ .kind = kind, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
++    push_point_mods(s, kind, x_pt, y_pt, 0u);
+ }
+ 
+ UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
+diff -ruN -U2 a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
+--- a/vendor/ui/linux/shell_linux.h	2026-12-23 04:21:09.708782028 -0500
++++ b/vendor/ui/linux/shell_linux.h	2026-12-23 04:21:09.708795060 -0500
+@@ -251,6 +251,10 @@
+ UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
+ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
+ UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt);
++UI_LINUX_INTERNAL void     push_point_mods(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods);
++
++#define HOST_BUTTON_RIGHT  (1u << 16u)
++#define HOST_BUTTON_MIDDLE (2u << 16u)
+ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
+ UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
+ UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
+diff -ruN -U2 a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+--- a/vendor/ui/linux/wayland_linux.c	2026-12-23 04:21:09.708852928 -0500
++++ b/vendor/ui/linux/wayland_linux.c	2026-12-23 04:21:09.708882195 -0500
+@@ -464,6 +464,10 @@
+ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
++    if (button == 0x111u || button == 0x112u) {
++        uint32_t mods = button == 0x111u ? HOST_BUTTON_RIGHT : HOST_BUTTON_MIDDLE;
++        push_point_mods(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y, mods);
++    }
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+     if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);
+ }
+diff -ruN -U2 a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
+--- a/vendor/ui/linux/x11_linux.c	2026-12-23 04:21:09.708977202 -0500
++++ b/vendor/ui/linux/x11_linux.c	2026-12-23 04:21:09.709043776 -0500
+@@ -1137,6 +1137,10 @@
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
++                if (bp->detail == 2u || bp->detail == 3u) {
++                    uint32_t bmods = bp->detail == 3u ? HOST_BUTTON_RIGHT : HOST_BUTTON_MIDDLE;
++                    push_point_mods(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), bmods);
++                }
+                 if (bp->detail == 1) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+diff -ruN -U2 a/vendor/ui/README.md b/vendor/ui/README.md
+--- a/vendor/ui/README.md	2026-12-23 04:21:09.708581800 -0500
++++ b/vendor/ui/README.md	2026-12-23 04:21:09.708605221 -0500
+@@ -22,7 +22,7 @@
+ 
+ - **`v.on_click(move msg)`** — attaches to the node just closed in the current `View.scope` (a leaf or a whole `row`/`col`/`stack` group, so `v.row(...) { ... }` followed by `v.on_click(msg)` makes the whole row clickable), or to the open container when it has no children yet; it makes that node pointer- and keyboard-focusable, replaces any prior message in place, and is a no-op with no node in scope, on a `Scroll`/`ScrollX`/`ScrollBoth` container, or on a text-field `Button`.
+ - **Multi-window `ui.app.Runner` & `Shell`** — `Runner.next<WinId, S, Msg>(mut r, mut state, shell, draw, update) -> bool needs { ui.WindowHost }` takes `shell: |S, mut ui.app.Shell<WinId, Msg>| -> ()`, `draw: |WinId, S, mut ui.View<Msg>| -> ()`, and `update: |mut S, move Msg, mut ui.Cmds<Msg>| -> ()` (`update` does not take `WinId` while `Runner.send` takes `id: WinId`; `ui.app.run` is unchanged). `ui.app.Shell` (`pkg/ui/app/sinks.blood`) declares windows and wakes via `window`, `window_with`, `on_close`, `on_change(|ui.WindowInfo| -> Msg)` (`w`, `h`, `scale`, `focused`), `on_quit`, `every`, `at`, `fd`, and `frame`, replacing the removed `Windows`/`Wakes`/`WakeId`/`Runner.new_wake`/`woke`/`close_requested` helpers.
+-- **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing, and right/middle button identity in native C/Objective-C shells is still pending.
++- **`v.on_input(send)`** — `View.on_input<Msg>(mut v, send: |move ui.InputEvent| -> ui.Reply<Msg>)` (using `ui.Button`, `ui.InputKind`, and `ui.Reply` variants `.Send`/`.Take`/`.Pass`; `InputEvent.x`/`y` are local to `rect`, or `(0.0, 0.0)` for non-positional events) attaches to the node just closed (including memo replays), is ignored on empty containers/scopes and `Scroll`, and keeps the first handler when called twice on the same node. A `Down` returning `.Send`/`.Take` captures the pointer until the matching `Up` or `Cancel` and moves focus; non-left presses skip built-in click/drag controls and walk to the nearest `on_input` below (stopping at modal blockers); key precedence is `on_key` > `on_input` > `key` > toolkit built-in keys (`Hotkey` bypasses `on_input`). Bind the closure parameter as `move e` (since `InputEvent` owns `str` in `Text`/`Composing`), omit `needs` on the callback type, and end `match e.kind` with `_ => .Pass` for future variants; `View.canvas_static`/`canvas_static_styled` skip `paint` during probe draws, `Spacer`/`Icon` `on_input` nodes expose `Role.Group`, `Effect.Focus` / `pending_focus` work on non-`Button` `on_input` nodes, focused offscreen `on_input` nodes retain keyboard/IME routing. Linux Wayland/X11 hosts encode Left/Right/Middle button identity on the host wire (macOS/Windows native shells currently send Left only), so match `Down { button: .Right, .. }`, `Up { button: .Right }`, and `Down { button: .Middle, .. }` in `on_input` for secondary clicks.
+ - **`v.on_hover(send)`** — `View.on_hover<Msg>(mut v, send: |move ui.HoverEvent| -> Option<Msg>)` attaches to the node just closed (or open container) like `View.on_click`; it delivers `ui.HoverKind.Enter`, `Move`, and `Leave` with `HoverEvent.x`/`y` local to `rect`, dispatches the returned `.Some(msg)`, and returning `.None` emits no message or rebuild (warm moves allocate zero heap memory). No-op on empty scopes, `Scroll` containers, and text-field buttons; the first handler on a node wins.
+ - **Padding & bounds** — `Insets.specified` defaults `true`, so `Insets.zero()` clears default padding while `Insets.unset()` leaves it to `Style.pad` or the control default; `Box.min_w`/`min_h` win over `max_w`/`max_h`, `Style.clip_children` clips both drawing and hits inset by `border_w`, and window minimums come from `SurfaceMode` or `Window.set_min_size`.
+ - **Font faces** — `Window.font(face, spec, weight)` rebinds system/default slots `0..=6` as well as `ui.FACE_USER+`; hosts that reject system-slot rebinding register the face in a reserved `FACE_USER` slot (`ui.FACE_REMAP_BASE..`) and the window remaps it through declaration, measurement, paint, encode, and `HostText`.
+diff -ruN -U2 a/vendor/ui/secondary_click_tests.blood b/vendor/ui/secondary_click_tests.blood
+--- a/vendor/ui/secondary_click_tests.blood	1969-12-31 19:00:00.000000000 -0500
++++ b/vendor/ui/secondary_click_tests.blood	2026-12-23 04:21:09.709096388 -0500
+@@ -0,0 +1,86 @@
++namespace ui.secondary_click_tests
++
++@derive(Copy, Eq)
++priv enum Msg {
++    Input { button: ui.Button, down: bool }
++    Bg
++}
++
++priv struct App {
++    events: Vec<Msg> = []
++}
++
++priv fn draw(_s: App, mut v: ui.View<Msg>) {
++    v.stack("root", ui.Box { w: .Fixed(240.0), h: .Fixed(120.0) }, |mut v| {
++        v.rect("area", ui.Box { w: .Fixed(160.0), h: .Fixed(60.0) })
++        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
++            match e.kind {
++                .Down { button, .. } => .Send(.Input { button, down: true })
++                .Up { button } => .Send(.Input { button, down: false })
++                _ => .Pass,
++            }
++        })
++    })
++}
++
++priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
++    match msg {
++        .Input { button, down } => { s.events.push(.Input { button, down }) }
++        .Bg => ()
++    }
++    cmds
++}
++
++priv fn host_ev(kind: u32, mods: u32, a: i32, b: i32, t_ns: u64) -> ui.engine.HostEvent {
++    ui.engine.HostEvent { kind, mods, a, b, t_ns }
++}
++
++test "HostEvent right and middle clicks route to on_input with button identity" {
++    assert ui.engine.button_from_mods(0u32) is .Left
++    assert ui.engine.button_from_mods(1u32 << ui.engine.BUTTON_SHIFT) is .Right
++    assert ui.engine.button_from_mods(2u32 << ui.engine.BUTTON_SHIFT) is .Middle
++    let text = ui.OutlineText {}
++    provide { ui.WindowHost } {
++        let sh = ui.Window.headless(.Dark)
++        let app = App {}
++        let w = ui.Scene.open<Msg>(64u64, 260.0, 140.0)
++        w.prefer(.Instant)
++        let _ = w.step_with(app, mut sh, text, draw)
++        let x: f32 = 40.0
++        let y: f32 = 20.0
++        let ax = (x * 16.0).to_i32()
++        let ay = (y * 16.0).to_i32()
++        let ev = host_ev(ui.engine.EV_DOWN, 1u32 << ui.engine.BUTTON_SHIFT, ax, ay, 1_000_000u64)
++        assert ui.engine.route_event_dispatch_with(sh, ev, mut w, mut app, draw, on)
++        let ev2 = host_ev(ui.engine.EV_UP, 1u32 << ui.engine.BUTTON_SHIFT, ax, ay, 1_100_000u64)
++        assert ui.engine.route_event_dispatch_with(sh, ev2, mut w, mut app, draw, on)
++        let ev3 = host_ev(ui.engine.EV_DOWN, 2u32 << ui.engine.BUTTON_SHIFT, ax, ay, 1_200_000u64)
++        assert ui.engine.route_event_dispatch_with(sh, ev3, mut w, mut app, draw, on)
++        let ev4 = host_ev(ui.engine.EV_UP, 2u32 << ui.engine.BUTTON_SHIFT, ax, ay, 1_300_000u64)
++        assert ui.engine.route_event_dispatch_with(sh, ev4, mut w, mut app, draw, on)
++        assert app.events.len() == 4u64
++        assert app.events[0u64] is .Input { button: .Right, down: true }
++        assert app.events[1u64] is .Input { button: .Right, down: false }
++        assert app.events[2u64] is .Input { button: .Middle, down: true }
++        assert app.events[3u64] is .Input { button: .Middle, down: false }
++    }
++}
++
++test "Linux Wayland and X11 shells encode right and middle pointer buttons in EV_DOWN/EV_UP mods" {
++    provide { std.sys.FsSys, std.sys.SystemFs } {
++        let h: str = std.sys.Fs.read_text("vendor/ui/linux/shell_linux.h")?
++        let c: str = std.sys.Fs.read_text("vendor/ui/linux/shell_linux.c")?
++        let wl: str = std.sys.Fs.read_text("vendor/ui/linux/wayland_linux.c")?
++        let x11: str = std.sys.Fs.read_text("vendor/ui/linux/x11_linux.c")?
++        assert h.contains("#define HOST_BUTTON_RIGHT  (1u << 16u)")
++        assert h.contains("#define HOST_BUTTON_MIDDLE (2u << 16u)")
++        assert c.contains("push_point_mods(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods)")
++        assert c.contains(".mods = mods, .a = clamp_fp16(x_pt)")
++        assert wl.contains("if (button == 0x111u || button == 0x112u) {")
++        assert wl.contains("uint32_t mods = button == 0x111u ? HOST_BUTTON_RIGHT : HOST_BUTTON_MIDDLE;")
++        assert wl.contains("if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);")
++        assert x11.contains("if (bp->detail == 2u || bp->detail == 3u) {")
++        assert x11.contains("uint32_t bmods = bp->detail == 3u ? HOST_BUTTON_RIGHT : HOST_BUTTON_MIDDLE;")
++        assert x11.contains("push_point_mods(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), bmods);")
++    }
++}

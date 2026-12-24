@@ -1,0 +1,129 @@
+/// A session whose account YouTube does not name must never leave the app empty.
+namespace ytm
+
+priv fn cookies_only() -> ytm.auth.Session { ytm.auth.Session { cookie_header: "SID=1", sapisid: .Some("s") } }
+
+/// The app right after it found cookies, with its first requests asked for.
+priv fn first_launch() -> AppState {
+    let s = AppState { live: true, signed_in: true, now_ms: 10_000u64, session: .Some(cookies_only()) }
+    start_account_lookup(mut s)
+    request_home(mut s)
+    request_library(mut s)
+    s
+}
+
+priv fn jobs_after(mut s: AppState, ms: u64) -> Vec<Job> {
+    let cmds = ui.Cmds.new<Msg>()
+    s.now_ms += ms
+    on(mut s, Msg.Tick, mut cmds)
+    ready_jobs(mut s)
+}
+
+priv fn account_reply(mut s: AppState, account: Option<ytm.auth.Account>) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.AccountFound { seq: s.account.seq, account: account.clone() }, mut cmds)
+}
+
+priv fn second_account() -> ytm.auth.Account { ytm.auth.Account { auth_user: "2", page_id: .Some("77") } }
+
+/// "home:2" for a home request as account 2, "home:-" for one that names no account.
+priv fn job_names(jobs: Vec<Job>) -> Vec<str> {
+    let out: Vec<str> = []
+    for job in jobs {
+        match job {
+            .FindAccount { .. } => out.push("find")
+            .Home { session, .. } => out.push("home:${match session { .Some(x) => x.auth_user ?? "-", .None => "out" }}")
+            .Library { session, .. } => out.push("saved:${session.auth_user ?? "-"}")
+            .LibraryData { session, .. } => out.push("library:${session.auth_user ?? "-"}")
+            .Liked { session, .. } => out.push("liked:${session.auth_user ?? "-"}")
+            .Edit { session, .. } => out.push("edit:${session.auth_user ?? "-"}")
+            _ => ()
+        }
+    }
+    out
+}
+
+test "the first requests wait for the account and go out with it" {
+    let s = first_launch()
+    assert job_names(jobs_after(mut s, 0u64)) == ["find"]
+    assert job_names(jobs_after(mut s, 1_000u64)).is_empty()
+    account_reply(mut s, .Some(second_account()))
+    assert job_names(jobs_after(mut s, 10u64)) == ["home:2", "saved:2"]
+    assert s.session is .Some(sess) && sess.page_id is .Some("77")
+    assert s.account.due_ms == 0u64
+}
+
+test "a slow or failed lookup does not hold the app; it asks again and loads the right account" {
+    for slow in [true, false] {
+        let s = first_launch()
+        assert job_names(jobs_after(mut s, 0u64)) == ["find"]
+        if !slow { account_reply(mut s, .None) }
+        assert job_names(jobs_after(mut s, if slow { ACCOUNT_HOLD_MS } else { 10u64 })) == ["home:-", "saved:-"]
+        if slow { account_reply(mut s, .None) }
+        assert job_names(jobs_after(mut s, ACCOUNT_RETRY_MS - 100u64)).is_empty()
+        assert job_names(jobs_after(mut s, 100u64)) == ["find"]
+        account_reply(mut s, .None)
+        assert job_names(jobs_after(mut s, ACCOUNT_RETRY_MS)).is_empty()
+        assert job_names(jobs_after(mut s, ACCOUNT_RETRY_MS * 2u64)) == ["find"]
+        account_reply(mut s, .Some(second_account()))
+        assert job_names(jobs_after(mut s, 10u64)) == ["home:2", "saved:2", "library:2", "liked:2"]
+        assert job_names(jobs_after(mut s, 1_000_000u64)).is_empty()
+    }
+}
+
+test "an answer that matches the guess loads nothing twice" {
+    let s = first_launch()
+    let _ = jobs_after(mut s, 0u64)
+    account_reply(mut s, .None)
+    assert job_names(jobs_after(mut s, 10u64)).len() == 2u64
+    assert job_names(jobs_after(mut s, ACCOUNT_RETRY_MS)) == ["find"]
+    account_reply(mut s, .Some(ytm.auth.Account { auth_user: "0" }))
+    assert job_names(jobs_after(mut s, 10u64)).is_empty()
+}
+
+test "waits between lookups grow and stop at five minutes" {
+    let waits: Vec<u64> = []
+    for n in 1u32..7u32 { waits.push(account_retry_ms(n)) }
+    assert waits == [5_000u64, 15_000u64, 45_000u64, 135_000u64, 300_000u64, 300_000u64]
+}
+
+test "a like and a play report never go to a guessed account" {
+    let s = first_launch()
+    let _ = jobs_after(mut s, 0u64)
+    account_reply(mut s, .None)
+    let _ = jobs_after(mut s, 10u64)
+    rate_track(mut s, ytm.model.Track { id: "a", title: "A", artists: "B" }, .Like)
+    assert is_liked(s, "a") && s.toast.contains("confirms your account")
+    assert job_names(jobs_after(mut s, 10u64)).is_empty()
+    s.playback.queue = [ytm.model.Track { id: "a", title: "A", artists: "B" }]
+    s.playback.current = .Some(0u64)
+    report_play_started(mut s)
+    for job in s.jobs { assert !(job is .ReportStarted { .. }) }
+    s.jobs = []
+    account_reply(mut s, .Some(second_account()))
+    assert job_names(jobs_after(mut s, 10u64)).contains("edit:2")
+}
+
+test "answers for an earlier session do not count, and a late reply keeps the account" {
+    let s = first_launch()
+    let old = s.account.seq
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.AuthLoaded { session: .Some(ytm.auth.Session { cookie_header: "SID=2", sapisid: .Some("t") }) }, mut cmds)
+    on(mut s, Msg.AccountFound { seq: old, account: .Some(second_account()) }, mut cmds)
+    assert !account_known(s)
+    account_reply(mut s, .Some(second_account()))
+    on(mut s, Msg.SessionUpdated { session: ytm.auth.Session { cookie_header: "SID=3" } }, mut cmds)
+    assert s.session is .Some(sess) && sess.cookie_header == "SID=3" && sess.auth_user is .Some("2")
+}
+
+test "after a dead session the app shows the signed-out home page" {
+    let s = first_launch()
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = jobs_after(mut s, 0u64)
+    account_reply(mut s, .None)
+    let _ = jobs_after(mut s, 10u64)
+    on(mut s, Msg.SessionExpired, mut cmds)
+    assert !s.signed_in && s.toast.contains("Sign in again")
+    assert job_names(jobs_after(mut s, 10u64)) == ["home:out"]
+    assert job_names(jobs_after(mut s, 1_000_000u64)).is_empty()
+}

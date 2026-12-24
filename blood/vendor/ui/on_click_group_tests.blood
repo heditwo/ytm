@@ -1,0 +1,120 @@
+namespace ui.on_click_group_tests
+
+@derive(Copy, Eq)
+priv enum Msg {
+    None
+    Row
+    Col
+    Stack
+    Child
+    Nested
+}
+
+@derive(Copy)
+priv struct App {
+    last: Msg = .None
+    clicks: u64 = 0u64
+}
+
+priv fn draw(_s: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fixed(320.0), h: .Fixed(280.0), gap: 6.0 }, |mut v| {
+        v.row("row", ui.Box { w: .Fixed(200.0), h: .Fixed(36.0) }, |mut v| {
+            v.text("label", "Row label", ui.StyleId.none())
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            v.button("inner", "Go", .Child)
+        })
+        v.on_click(.Row)
+        v.col("col", ui.Box { w: .Fixed(200.0), h: .Fixed(36.0) }, |mut v| {
+            v.text("label", "Col label", ui.StyleId.none())
+        })
+        v.on_click(.Col)
+        v.stack("stack", ui.Box { w: .Fixed(200.0), h: .Fixed(36.0) }, |mut v| {
+            v.rect("under", ui.Box { w: .Fill, h: .Fill })
+            v.text("label", "Stack label", ui.StyleId.none())
+        })
+        v.on_click(.Stack)
+        // Legacy placement inside the open group must keep working.
+        v.row("early", ui.Box { w: .Fixed(200.0), h: .Fixed(36.0) }, |mut v| {
+            v.on_click(.Nested)
+            v.text("label", "Early", ui.StyleId.none())
+        })
+    })
+}
+
+priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(msg is .None) {
+        s.last = msg
+        s.clicks += 1u64
+    }
+    cmds
+}
+
+priv fn rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Rect.zero()
+    }
+    w.slab.shown.presented[ix]
+}
+
+priv fn click_at(mut w: ui.Scene<Msg>, mut app: App, x: f32, y: f32) {
+    w.input_with(mut app, .Move { x, y }, draw, on)
+    w.input_with(mut app, .Down { x, y }, draw, on)
+    w.input_with(mut app, .Up { x, y }, draw, on)
+}
+
+test "on_click after a closed row, col, or stack targets the group and keeps child clicks" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 320.0, 280.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+
+    let root = ui.key("root")
+    let row_id = root.child("row")
+    let child_id = row_id.child("inner")
+    let col_id = root.child("col")
+    let stack_id = root.child("stack")
+    let early_id = root.child("early")
+
+    let rr = rect_of(w, row_id)
+    click_at(mut w, mut app, rr.x + 4.0, rr.y + rr.h * 0.5)
+    assert app.last == .Row && app.clicks == 1u64
+
+    let cr = rect_of(w, child_id)
+    click_at(mut w, mut app, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+    assert app.last == .Child && app.clicks == 2u64
+
+    let cor = rect_of(w, col_id)
+    click_at(mut w, mut app, cor.x + cor.w * 0.5, cor.y + cor.h * 0.5)
+    assert app.last == .Col && app.clicks == 3u64
+
+    let sr = rect_of(w, stack_id)
+    click_at(mut w, mut app, sr.x + sr.w * 0.5, sr.y + sr.h * 0.5)
+    assert app.last == .Stack && app.clicks == 4u64
+
+    let er = rect_of(w, early_id)
+    click_at(mut w, mut app, er.x + er.w * 0.5, er.y + er.h * 0.5)
+    assert app.last == .Nested && app.clicks == 5u64
+}
+
+@budget(max_heap_allocs: 0)
+fn warm_rebuilds(mut w: ui.Scene<Msg>, mut app: App, mut sh: ui.FakeShell) {
+    for _ in 0..4u64 {
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    }
+    let before = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    assert std.perf.heap_allocs() == before
+}
+
+test "closed-group on_click warm rebuild allocates zero heap memory" {
+    let w = ui.Scene.open<Msg>(64u64, 320.0, 280.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(App {}, mut sh, ui.OutlineText {}, draw)
+    let app = App {}
+    warm_rebuilds(mut w, mut app, mut sh)
+}

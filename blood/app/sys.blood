@@ -1,0 +1,52 @@
+namespace ytm
+
+pub extern service AppC {
+    fn set_private_umask() = "ytm_app_set_private_umask"
+    fn prepare_process() = "ytm_app_prepare_process"
+    fn exit_after(seconds: u32, code: i32) = "ytm_app_exit_after"
+    fn cancel_exit() = "ytm_app_cancel_exit"
+    fn draws_titlebar() -> u32 = "ytm_app_draws_titlebar"
+    fn set_titlebar(host: u64, height: f32, left: f32, left_end: f32, mid: f32, mid_end: f32, right: f32, right_end: f32) = "ytm_app_set_titlebar"
+    fn is_maximized(host: u64) -> u32 = "ytm_app_is_maximized"
+}
+
+pub service App {
+    fn set_private_umask()
+    /// Sets the Windows taskbar identity. No-op on Linux.
+    fn prepare_process()
+    fn arm_exit(code: u8)
+    fn cancel_exit()
+    /// Whether the header is also the window's titlebar (Windows).
+    fn draws_titlebar() -> bool
+    /// The titlebar's height and the x spans with controls; the rest of it drags the window.
+    fn set_titlebar(host: u64, height: f32, back: ui.Rect, search: ui.Rect, trailing: ui.Rect)
+    fn is_maximized(host: u64) -> bool
+}
+
+pub layer App.Live: App needs { AppC } {
+    fn set_private_umask() {
+        AppC.set_private_umask()
+    }
+    fn prepare_process() {
+        AppC.prepare_process()
+    }
+    fn arm_exit(code: u8) {
+        AppC.exit_after(2u32, code.to_i32())
+    }
+    fn cancel_exit() {
+        AppC.cancel_exit()
+    }
+    fn draws_titlebar() -> bool {
+        AppC.draws_titlebar() != 0u32
+    }
+    fn set_titlebar(host: u64, height: f32, back: ui.Rect, search: ui.Rect, trailing: ui.Rect) {
+        AppC.set_titlebar(host, height, back.x, back.x + back.w, search.x, search.x + search.w, trailing.x, trailing.x + trailing.w)
+    }
+    fn is_maximized(host: u64) -> bool {
+        AppC.is_maximized(host) != 0u32
+    }
+}
+
+pub fn set_private_umask() needs { App } {
+    App.set_private_umask()
+}

@@ -1,0 +1,617 @@
+/// Likes, playlist edits, saved collections and subscriptions. A change shows at once, goes to YouTube
+/// in the background, and is taken back when YouTube refuses it.
+namespace ytm
+
+pub struct RatingUndo {
+    pub liked: bool = false
+    pub disliked: bool = false
+    /// Where the song was in the liked list.
+    pub at: Option<u64> = .None
+}
+
+pub enum LibraryEdit {
+    Rate { track: ytm.model.Track, rating: ytm.innertube.Rating, undo: RatingUndo }
+    Create { title: str, track: Option<ytm.model.Track> }
+    Rename { id: str, title: str, old: str }
+    Delete { collection: ytm.model.Collection, at: Option<u64> }
+    Add { id: str, title: str, track: ytm.model.Track }
+    Remove { id: str, title: str, track: ytm.model.Track, set_id: str, at: u64 }
+    Move { id: str, set_id: str, before: Option<str>, from: u64, to: u64 }
+    Save { collection: ytm.model.Collection, save_id: str, save: bool, at: Option<u64> }
+    Subscribe { page_id: str, channel_id: str, name: str, on: bool }
+}
+
+pub struct EditState {
+    /// Sent one at a time, so two changes to one song reach YouTube in order.
+    pub queue: Vec<LibraryEdit> = []
+    pub running: bool = false
+    /// Replies to an earlier session are dropped.
+    pub epoch: u64 = 0u64
+    pub liked_expected: Vec<(str, bool)> = []
+    pub liked_due_ms: u64 = 0u64
+    pub saved_due_ms: u64 = 0u64
+    pub reload_id: str = ""
+    pub reload_due_ms: u64 = 0u64
+    pub reloading: bool = false
+    pub toast_shown: str = ""
+    pub toast_due_ms: u64 = 0u64
+}
+
+/// What the account can change on the open collection.
+pub struct CollectionControls {
+    /// Playlist item ids, one for each track.
+    pub set_ids: Vec<str> = []
+    pub save_id: Option<str> = .None
+    pub saved: bool = false
+}
+
+pub struct PlaylistDialog {
+    pub id: str = ""
+    pub title: str = ""
+    pub track: Option<ytm.model.Track> = .None
+}
+
+// YouTube needs a moment before its lists show a change.
+const LIKED_REFRESH_MS: u64 = 4_000u64
+const SAVED_REFRESH_MS: u64 = 2_000u64
+const RELOAD_MS: u64 = 900u64
+const TOAST_MS: u64 = 4_000u64
+
+pub fn is_liked(s: AppState, id: str) -> bool { s.signed_in && s.liked_tracks.contains(id) }
+
+pub fn current_liked(s: AppState) -> bool {
+    match current_track_id(s) { .Some(id) => is_liked(s, id), .None => false }
+}
+
+fn refuse_signed_out(mut s: AppState, what: str) -> bool {
+    if s.signed_in { return false }
+    s.toast = "Sign in to $what"
+    true
+}
+
+fn send_next_edit(mut s: AppState) {
+    if s.edit.running || s.edit.queue.is_empty() { return }
+    let .Some(session) = s.session.clone() else { return }
+    // Sent once the account is known; a change must not go to another account.
+    if session.auth_user is .None { return }
+    s.edit.running = true
+    s.jobs.push(Job.Edit { edit: s.edit.queue[0].clone(), epoch: s.edit.epoch, session: session })
+}
+
+fn push_edit(mut s: AppState, move edit: LibraryEdit) {
+    if !s.live { return }
+    // Lists that are still on their way were read before this change.
+    s.library_seq += 1u64
+    if s.edit.reloading {
+        s.collection_seq += 1u64
+        s.edit.reloading = false
+        s.edit.reload_due_ms = s.now_ms + RELOAD_MS
+    }
+    s.edit.queue.push(move edit)
+    if !account_known(s) { s.toast = "Saved here. YouTube gets it once it confirms your account." }
+    send_next_edit(mut s)
+}
+
+// ---- likes
+
+priv fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
+    for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn insert_track(mut list: Vec<ytm.model.Track>, at: u64, track: ytm.model.Track) {
+    let to = if at < list.len() { at } else { list.len() }
+    list.insert(to, track.clone()) catch { std.NotFound { .. } => () }
+}
+
+priv fn drop_track(mut list: Vec<ytm.model.Track>, id: str) {
+    let kept: Vec<ytm.model.Track> = []
+    for t in list { if t.id != id { kept.push(t.clone()) } }
+    list = move kept
+}
+
+priv fn set_flags(mut s: AppState, id: str, liked: bool, disliked: bool) {
+    if liked { let _ = s.liked_tracks.insert(id.clone()) } else { let _ = s.liked_tracks.remove(id.clone()) }
+    if disliked { let _ = s.disliked_tracks.insert(id.clone()) } else { let _ = s.disliked_tracks.remove(id.clone()) }
+}
+
+pub fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube.Rating) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "like songs") { return }
+    let undo = RatingUndo {
+        liked: s.liked_tracks.contains(track.id)
+        disliked: s.disliked_tracks.contains(track.id)
+        at: index_of_track(s.liked_list, track.id)
+    }
+    set_flags(mut s, track.id, rating is .Like, rating is .Dislike)
+    if rating is .Like {
+        if undo.at is .None { insert_track(mut s.liked_list, 0u64, track) }
+    } else {
+        drop_track(mut s.liked_list, track.id)
+    }
+    if s.page is .Liked { show_browse(mut s) }
+    expect_liked(mut s, track.id, rating is .Like)
+    s.liked_seq += 1u64
+    push_edit(mut s, LibraryEdit.Rate { track: track.clone(), rating: rating, undo: undo })
+}
+
+pub fn rate_by_id(mut s: AppState, id: str, rating: ytm.innertube.Rating) {
+    let track = find_track(s, id) ?? ytm.model.Track { id: id.clone(), title: "", artists: "" }
+    rate_track(mut s, track, rating)
+}
+
+priv fn expect_liked(mut s: AppState, id: str, liked: bool) {
+    let kept: Vec<(str, bool)> = []
+    for e in s.edit.liked_expected { if e.0 != id { kept.push((e.0.clone(), e.1)) } }
+    kept.push((id.clone(), liked))
+    s.edit.liked_expected = move kept
+}
+
+priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
+    // A later rating of the same song stays; it goes back to where this one started if it fails too.
+    let newer = false
+    for i in 0..s.edit.queue.len() {
+        if !newer && s.edit.queue[i] is .Rate { track: other, rating, .. } && other.id == track.id {
+            s.edit.queue[i] = LibraryEdit.Rate { track: other.clone(), rating: rating, undo: undo.clone() }
+            newer = true
+        }
+    }
+    if newer { return }
+    set_flags(mut s, track.id, undo.liked, undo.disliked)
+    drop_track(mut s.liked_list, track.id)
+    if undo.at is .Some(at) { insert_track(mut s.liked_list, at, track) }
+    if s.page is .Liked { show_browse(mut s) }
+    let kept: Vec<(str, bool)> = []
+    for e in s.edit.liked_expected { if e.0 != track.id { kept.push((e.0.clone(), e.1)) } }
+    s.edit.liked_expected = move kept
+}
+
+fn set_liked_list(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
+    s.liked_tracks.clear()
+    for t in tracks { let _ = s.liked_tracks.insert(t.id.clone()) }
+    s.liked_list = move tracks
+    show_browse(mut s)
+}
+
+/// The saved liked songs, until YouTube's list is needed.
+fn liked_cache_loaded(mut s: AppState, move tracks: Vec<ytm.model.Track>) {
+    if s.liked_loaded || !s.signed_in { return }
+    if tracks.is_empty() { request_liked(mut s) } else if s.liked_list.is_empty() { set_liked_list(mut s, move tracks) }
+}
+
+/// Joins the newest liked songs from YouTube with the list on screen, or asks for the whole list when
+/// they disagree about a song that was just rated.
+fn liked_first_loaded(mut s: AppState, page: Vec<ytm.model.Track>) {
+    let agrees = s.liked_loaded
+    let ids: Set<str> = Set.new()
+    for t in page { let _ = ids.insert(t.id.clone()) }
+    for e in s.edit.liked_expected { if ids.contains(e.0) != e.1 { agrees = false } }
+    s.edit.liked_expected.clear()
+    if !agrees {
+        s.liked_loaded = false
+        request_liked(mut s)
+        return
+    }
+    let merged = page.clone()
+    for t in s.liked_list { if !ids.contains(t.id) { merged.push(t.clone()) } }
+    set_liked_list(mut s, move merged)
+}
+
+// ---- playlists
+
+priv fn insert_collection(mut list: Vec<ytm.model.Collection>, at: u64, c: ytm.model.Collection) {
+    let to = if at < list.len() { at } else { list.len() }
+    list.insert(to, c.clone()) catch { std.NotFound { .. } => () }
+}
+
+priv fn drop_collection(mut list: Vec<ytm.model.Collection>, id: str) -> Option<u64> {
+    let kept: Vec<ytm.model.Collection> = []
+    let at: Option<u64> = .None
+    for i in 0..list.len() { if list[i].id == id { at = .Some(i) } else { kept.push(list[i].clone()) } }
+    list = move kept
+    at
+}
+
+/// Adds a collection to the sidebar and the library page.
+priv fn show_saved(mut s: AppState, c: ytm.model.Collection, at: u64) {
+    if find_in_collections(s.saved, c.id) is .None { insert_collection(mut s.saved, at, c) }
+    let .Some(data) = s.library_data.clone() else { return }
+    if c.kind is .Album {
+        let first = data.playlists.len()
+        if find_in_collections(data.albums, c.id) is .None { insert_collection(mut data.albums, if at > first { at - first } else { 0u64 }, c) }
+    } else if find_in_collections(data.playlists, c.id) is .None {
+        insert_collection(mut data.playlists, at, c)
+    }
+    s.library_data = .Some(move data)
+}
+
+priv fn hide_saved(mut s: AppState, id: str) -> Option<u64> {
+    let at = drop_collection(mut s.saved, id)
+    if s.library_data.clone() is .Some(data) {
+        let _ = drop_collection(mut data.playlists, id)
+        let _ = drop_collection(mut data.albums, id)
+        s.library_data = .Some(move data)
+    }
+    at
+}
+
+/// Where a new playlist goes: after "Liked Music".
+priv fn first_saved(s: AppState) -> u64 {
+    if !s.saved.is_empty() && s.saved[0].id == "LM" { 1u64 } else { 0u64 }
+}
+
+priv fn retitle(mut list: Vec<ytm.model.Collection>, id: str, title: str) {
+    for i in 0..list.len() { if list[i].id == id { list[i].title = title.clone() } }
+}
+
+priv fn show_title(mut s: AppState, id: str, title: str) {
+    retitle(mut s.saved, id, title)
+    if s.library_data.clone() is .Some(data) {
+        retitle(mut data.playlists, id, title)
+        s.library_data = .Some(move data)
+    }
+    if s.collection.clone() is .Some(c) && c.id == id {
+        c.title = title.clone()
+        s.collection = .Some(move c)
+    }
+}
+
+priv fn is_open(s: AppState, id: str) -> bool {
+    match s.collection { .Some(c) => c.id == id && s.page is .Collection, .None => false }
+}
+
+/// Pages behind this one hold an older copy of the playlist; going back loads it again.
+priv fn forget_in_history(mut s: AppState, id: str) {
+    for i in 0..s.history.len() {
+        let same = match s.history[i].collection { .Some(c) => c.id == id, .None => false }
+        if !same { continue }
+        s.history[i].collection_loaded = false
+        s.history[i].collection_failed = false
+        s.history[i].collection_tracks.clear()
+        s.history[i].collection_feed = TrackFeed {}
+        s.history[i].collection_controls = CollectionControls {}
+    }
+}
+
+/// Leaves a deleted playlist for the last page that is not that playlist.
+priv fn leave_collection(mut s: AppState, id: str) {
+    let kept: Vec<HistoryEntry> = []
+    for e in s.history {
+        let same = match e.collection { .Some(c) => c.id == id, .None => false }
+        if !same { kept.push(e.clone()) }
+    }
+    s.history = move kept
+    if !is_open(s, id) { return }
+    if s.history.is_empty() { s.history.push(HistoryEntry {}) }
+    restore_history(mut s)
+}
+
+fn playlist_name_id() -> ui.Id {
+    ui.key("root").child("dialog-layer2").child("dialog-card").child("playlist-field").child("playlist-name")
+}
+
+pub fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, text: str, move dialog: PlaylistDialog) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "edit playlists") { return }
+    s.dialog_open = kind.clone()
+    s.dialog_text = text.clone()
+    s.dialog = move dialog
+    if kind != "delete" { cmds.focus(playlist_name_id()) }
+}
+
+pub fn confirm_playlist_dialog(mut s: AppState) {
+    let kind = s.dialog_open.clone()
+    let dialog = s.dialog.clone()
+    let title = s.dialog_text.trim()
+    if kind != "delete" {
+        if title.is_empty() {
+            s.toast = "Enter a playlist name"
+            return
+        }
+        if ytm.innertube.validate_playlist_title(title) is .None {
+            s.toast = "Name can’t contain < or >"
+            return
+        }
+    }
+    s.dialog_open = ""
+    if kind == "new" { push_edit(mut s, LibraryEdit.Create { title: title.clone(), track: dialog.track.clone() }) }
+    if kind == "rename" && title != dialog.title {
+        show_title(mut s, dialog.id, title)
+        push_edit(mut s, LibraryEdit.Rename { id: dialog.id.clone(), title: title.clone(), old: dialog.title.clone() })
+    }
+    if kind == "delete" {
+        let gone = find_collection(s, dialog.id) ?? ytm.model.Collection { id: dialog.id.clone(), kind: .Playlist, title: dialog.title.clone(), subtitle: "" }
+        let at = hide_saved(mut s, dialog.id)
+        leave_collection(mut s, dialog.id)
+        push_edit(mut s, LibraryEdit.Delete { collection: gone, at: at })
+    }
+}
+
+pub fn add_to_playlist(mut s: AppState, id: str, title: str, track: ytm.model.Track) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "edit playlists") { return }
+    forget_in_history(mut s, id)
+    // The new row goes last, so it waits until every page is there.
+    if is_open(s, id) && s.collection_loaded && s.collection_feed.token is .None {
+        s.collection_tracks.push(track.clone())
+        s.collection_controls.set_ids.push("")
+    }
+    push_edit(mut s, LibraryEdit.Add { id: id.clone(), title: title.clone(), track: track.clone() })
+}
+
+pub fn remove_from_playlist(mut s: AppState, id: str, index: u64) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "edit playlists") { return }
+    let set_id = s.collection_controls.set_ids.get_cloned(index) ?? ""
+    if !is_open(s, id) || index >= s.collection_tracks.len() || set_id.is_empty() {
+        s.toast = "Couldn’t remove track from playlist"
+        return
+    }
+    let title = match s.collection { .Some(c) => c.title.clone(), .None => "" }
+    let track = s.collection_tracks.remove(index) catch { std.NotFound { .. } => return }
+    let _ = s.collection_controls.set_ids.remove(index) catch { std.NotFound { .. } => "" }
+    forget_in_history(mut s, id)
+    push_edit(mut s, LibraryEdit.Remove { id: id.clone(), title: title, track: track, set_id: set_id, at: index })
+}
+
+priv fn move_row(mut s: AppState, from: u64, to: u64) {
+    if from >= s.collection_tracks.len() || to >= s.collection_tracks.len() { return }
+    let track = s.collection_tracks.remove(from) catch { std.NotFound { .. } => return }
+    insert_track(mut s.collection_tracks, to, track)
+    let set_id = s.collection_controls.set_ids.remove(from) catch { std.NotFound { .. } => return }
+    s.collection_controls.set_ids.insert(to, set_id) catch { std.NotFound { .. } => () }
+}
+
+/// Moves a playlist row up or down one place.
+pub fn move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
+    s.menu = .None
+    if refuse_signed_out(mut s, "edit playlists") { return }
+    let ids = s.collection_controls.set_ids
+    if !is_open(s, id) || from >= ids.len() || ids.len() != s.collection_tracks.len() { return }
+    if (down && from + 1u64 >= ids.len()) || (!down && from == 0u64) { return }
+    let to = if down { from + 1u64 } else { from - 1u64 }
+    let set_id = ids[from].clone()
+    let next: Option<str> = ids.get_cloned(if down { from + 2u64 } else { to })
+    let unnamed = match next { .Some(n) => n.is_empty(), .None => s.collection_feed.token is .Some(_) }
+    if set_id.is_empty() || unnamed {
+        s.toast = "Couldn’t move track"
+        return
+    }
+    move_row(mut s, from, to)
+    forget_in_history(mut s, id)
+    push_edit(mut s, LibraryEdit.Move { id: id.clone(), set_id: set_id, before: next, from: from, to: to })
+}
+
+/// Saves the open album or playlist to the library, or removes it.
+pub fn toggle_saved(mut s: AppState) {
+    if refuse_signed_out(mut s, "change your library") { return }
+    let .Some(c) = s.collection.clone() else { return }
+    let .Some(save_id) = s.collection_controls.save_id.clone() else { return }
+    let save = !s.collection_controls.saved
+    s.collection_controls.saved = save
+    let at: Option<u64> = if save {
+        let to = if c.kind is .Album { s.saved.len() } else { first_saved(s) }
+        show_saved(mut s, c, to)
+        .None
+    } else {
+        hide_saved(mut s, c.id)
+    }
+    push_edit(mut s, LibraryEdit.Save { collection: c, save_id: save_id, save: save, at: at })
+}
+
+// ---- subscriptions
+
+priv fn show_subscribed(mut s: AppState, page_id: str, on: bool) {
+    if s.artist_id != page_id { return }
+    s.artist_subscribed = on
+    if s.artist_page.clone() is .Some(page) {
+        page.subscribed = on
+        s.artist_page = .Some(move page)
+    }
+}
+
+pub fn set_subscribed(mut s: AppState, on: bool) {
+    let .Some(page) = s.artist_page.clone() else { return }
+    if refuse_signed_out(mut s, "subscribe") {
+        s.artist_subscribed = false
+        return
+    }
+    let channel = if page.channel_id.is_empty() { page.id.clone() } else { page.channel_id.clone() }
+    show_subscribed(mut s, s.artist_id.clone(), on)
+    push_edit(mut s, LibraryEdit.Subscribe { page_id: s.artist_id.clone(), channel_id: channel, name: page.name, on: on })
+}
+
+// ---- replies
+
+/// Sends one edit; returns the id of a new playlist, else "".
+pub fn perform_edit(session: ytm.auth.Session, edit: LibraryEdit) -> str needs { http.Client, std.sys.Clock } fails { ytm.innertube.Error } {
+    match edit {
+        .Rate { track, rating, .. } => ytm.innertube.set_rating(session, .Video { id: track.id.clone() }, rating)?,
+        .Create { title, track } => {
+            let ids: Vec<str> = match track { .Some(t) => [t.id.clone()], .None => [] }
+            return ytm.innertube.create_playlist(session, title, "PRIVATE", ids)?
+        }
+        .Rename { id, title, .. } => ytm.innertube.rename_playlist(session, id, title)?,
+        .Delete { collection, .. } => ytm.innertube.delete_playlist(session, collection.id)?,
+        .Add { id, track, .. } => ytm.innertube.add_to_playlist(session, id, track.id)?,
+        .Remove { id, track, set_id, .. } => ytm.innertube.remove_from_playlist(session, id, track.id, set_id)?,
+        .Move { id, set_id, before, .. } => ytm.innertube.move_playlist_item(session, id, set_id, before)?,
+        .Save { save_id, save, .. } => {
+            if save { ytm.innertube.add_playlist_to_library(session, save_id)? } else { ytm.innertube.remove_playlist_from_library(session, save_id)? }
+        }
+        .Subscribe { channel_id, on, .. } => {
+            if on { ytm.innertube.subscribe(session, channel_id)? } else { ytm.innertube.unsubscribe(session, channel_id)? }
+        }
+    }
+    ""
+}
+
+pub fn edit_error_text(err: ytm.innertube.Error) -> str {
+    match err {
+        .Action { detail } => detail.clone()
+        .Transport { .. } => "can’t reach YouTube"
+        .Status { status } => "YouTube refused it ($status)"
+        _ => "unexpected reply from YouTube"
+    }
+}
+
+priv fn take_edit(mut s: AppState) -> Option<LibraryEdit> {
+    s.edit.running = false
+    if s.edit.queue.is_empty() { return .None }
+    try { .Some(s.edit.queue.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+}
+
+fn edit_done(mut s: AppState, epoch: u64, created: str, error: Option<str>) {
+    if epoch != s.edit.epoch { return }
+    let .Some(edit) = take_edit(mut s) else { return }
+    match edit {
+        .Rate { .. } => s.edit.liked_due_ms = s.now_ms + LIKED_REFRESH_MS,
+        .Subscribe { .. } => (),
+        _ => s.edit.saved_due_ms = s.now_ms + SAVED_REFRESH_MS,
+    }
+    match error {
+        .Some(detail) => edit_failed(mut s, edit, detail),
+        .None => edit_succeeded(mut s, edit, created),
+    }
+    send_next_edit(mut s)
+}
+
+priv fn edit_succeeded(mut s: AppState, edit: LibraryEdit, created: str) {
+    match edit {
+        .Rate { track, rating, .. } => {
+            s.jobs.push(Job.SetLiked { track: .Some(track.clone()), id: track.id.clone(), liked: rating is .Like })
+            s.toast = match rating {
+                .Like => "Liked"
+                .Dislike => "Disliked “${track.title}”"
+                .Unrated => "Like removed"
+            }
+        }
+        .Create { title, track } => {
+            let c = ytm.model.Collection { id: created.clone(), kind: .Playlist, title: title.clone(), subtitle: "" }
+            show_saved(mut s, c, first_saved(s))
+            s.toast = "Created “$title”"
+            if track is .None { start_collection(mut s, c) }
+        }
+        .Rename { title, .. } => {
+            s.toast = "Renamed to “$title”"
+        }
+        .Delete { collection, .. } => {
+            s.toast = "Deleted “${collection.title}”"
+        }
+        .Add { id, title, .. } => {
+            s.toast = "Added to “$title”"
+            // The new row has no item id yet; without one it cannot be removed.
+            s.edit.reload_id = id.clone()
+            s.edit.reload_due_ms = s.now_ms + RELOAD_MS
+        }
+        .Remove { title, .. } => {
+            s.toast = "Removed from “$title”"
+        }
+        .Move { .. } => (),
+        .Save { save, .. } => {
+            s.toast = if save { "Saved to library" } else { "Removed from library" }
+        }
+        .Subscribe { name, on, .. } => s.toast = if on { "Subscribed to $name" } else { "Unsubscribed from $name" },
+    }
+}
+
+priv fn edit_failed(mut s: AppState, edit: LibraryEdit, detail: str) {
+    let what = match edit {
+        .Rate { track, undo, .. } => {
+            undo_rating(mut s, track, undo)
+            "Couldn’t update liked songs"
+        }
+        .Create { .. } => "Couldn’t create playlist"
+        .Rename { id, old, .. } => {
+            show_title(mut s, id, old)
+            "Couldn’t rename playlist"
+        }
+        .Delete { collection, at } => {
+            if at is .Some(i) { show_saved(mut s, collection, i) }
+            "Couldn’t delete playlist"
+        }
+        .Add { id, track, .. } => {
+            if is_open(s, id) { drop_unnamed_row(mut s, track.id) }
+            "Couldn’t add to playlist"
+        }
+        .Remove { id, track, set_id, at, .. } => {
+            if is_open(s, id) && s.collection_loaded {
+                let to = if at < s.collection_tracks.len() { at } else { s.collection_tracks.len() }
+                insert_track(mut s.collection_tracks, to, track)
+                s.collection_controls.set_ids.insert(to, set_id.clone()) catch { std.NotFound { .. } => () }
+            }
+            "Couldn’t remove from playlist"
+        }
+        .Move { id, set_id, from, .. } => {
+            if is_open(s, id) {
+                for i in 0..s.collection_controls.set_ids.len() {
+                    if s.collection_controls.set_ids[i] == set_id {
+                        move_row(mut s, i, from)
+                        break
+                    }
+                }
+            }
+            "Couldn’t move track"
+        }
+        .Save { collection, save, at, .. } => {
+            if is_open(s, collection.id) { s.collection_controls.saved = !save }
+            if save { let _ = hide_saved(mut s, collection.id) } else if at is .Some(i) { show_saved(mut s, collection, i) }
+            "Couldn’t update your library"
+        }
+        .Subscribe { page_id, on, .. } => {
+            show_subscribed(mut s, page_id, !on)
+            if on { "Couldn’t subscribe" } else { "Couldn’t unsubscribe" }
+        }
+    }
+    s.toast = "$what: $detail"
+}
+
+/// Takes back a row that was shown before YouTube accepted it.
+priv fn drop_unnamed_row(mut s: AppState, track_id: str) {
+    let i = s.collection_tracks.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.collection_tracks[i].id != track_id || !(s.collection_controls.set_ids.get_cloned(i) ?? "").is_empty() { continue }
+        let _ = s.collection_tracks.remove(i) catch { std.NotFound { .. } => return }
+        let _ = s.collection_controls.set_ids.remove(i) catch { std.NotFound { .. } => "" }
+        return
+    }
+}
+
+/// Edits of the last session must not reach, or change, the next one.
+fn reset_edits(mut s: AppState) {
+    s.edit = EditState { epoch: s.edit.epoch + 1u64 }
+    s.dialog_open = ""
+}
+
+priv fn is_due(at: u64, now: u64) -> bool { at != 0u64 && now >= at }
+
+/// Refreshes the lists that YouTube updates late, and clears old toasts.
+fn tick_edits(mut s: AppState) {
+    if s.toast != s.edit.toast_shown {
+        s.edit.toast_shown = s.toast.clone()
+        s.edit.toast_due_ms = s.now_ms + TOAST_MS
+    } else if !s.toast.is_empty() && s.now_ms >= s.edit.toast_due_ms {
+        s.toast = ""
+        s.edit.toast_shown = ""
+    }
+    if !s.live || !s.signed_in || !s.edit.queue.is_empty() { return }
+    if is_due(s.edit.liked_due_ms, s.now_ms) && s.session.clone() is .Some(session) {
+        s.edit.liked_due_ms = 0u64
+        s.liked_seq += 1u64
+        s.jobs.push(Job.LikedFirst { seq: s.liked_seq, session: session })
+    }
+    if is_due(s.edit.saved_due_ms, s.now_ms) {
+        s.edit.saved_due_ms = 0u64
+        request_library(mut s)
+    }
+    if is_due(s.edit.reload_due_ms, s.now_ms) {
+        s.edit.reload_due_ms = 0u64
+        if is_open(s, s.edit.reload_id) && s.collection_loaded {
+            s.collection_seq += 1u64
+            s.edit.reloading = true
+            let id = s.edit.reload_id.clone()
+            s.jobs.push(Job.Collection { seq: s.collection_seq, id: id, session: s.session.clone() })
+        }
+    }
+}

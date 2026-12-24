@@ -1,0 +1,12 @@
+Package {
+    name: "ytm.views.settings"
+    version: "0.1.0"
+    entry: "ytm.views.settings.main"
+    caps: [.Env]
+    deps: [
+        Dep { name: "ytm.model" }
+        Dep { name: "ytm.theme" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

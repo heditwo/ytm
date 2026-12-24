@@ -1,0 +1,953 @@
+namespace ytm.views.menus
+
+@derive(Copy, Eq)
+pub enum MenuAction {
+    PlayNext
+    AddToQueue
+    StartRadio
+    Like
+    Dislike
+    AddToPlaylist
+    Download
+    RemoveDownload
+    RemoveFromQueue
+    MoveUp
+    MoveDown
+    RemoveFromPlaylist
+    GoToArtist
+    GoToAlbum
+    CopyLink
+}
+
+@derive(Copy, Eq)
+pub enum DownloadStatus {
+    None
+    Downloaded
+    Active
+    Failed
+}
+
+pub enum MenuOrigin {
+    List
+    Queue { index: u64 }
+    Collection { id: str, kind: ytm.model.CollectionKind, owned: bool, index: u64 }
+}
+
+@derive(Eq)
+pub struct PlaylistRef {
+    pub id: str
+    pub title: str
+}
+
+pub enum MenuRow {
+    Item { action: MenuAction, label: str }
+    Separator
+}
+
+pub enum SubRow {
+    Playlist { index: u64, title: str }
+    Separator
+    NewPlaylist
+}
+
+pub struct TrackMenuState {
+    pub open: bool = false
+    pub track: Option<ytm.model.Track> = .None
+    pub origin: MenuOrigin = .List
+    pub liked: bool = false
+    pub disliked: bool = false
+    pub download: DownloadStatus = .None
+    pub signed_in: bool = true
+    pub playlists: Vec<PlaylistRef> = []
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub highlighted: Option<u64> = .None
+    pub submenu_open: bool = false
+    pub submenu_highlighted: Option<u64> = .None
+}
+
+@derive(Copy)
+pub enum TrackMenuMsg {
+    Close
+    Dismiss
+    Up
+    Down
+    Left
+    Right
+    Confirm
+    Hover { row: u64 }
+    HoverSubmenu { row: u64 }
+    Activate { action: MenuAction }
+    ChoosePlaylist { index: u64 }
+    NewPlaylist
+}
+
+pub enum TrackMenuIntent {
+    PlayNext { track: ytm.model.Track }
+    AddToQueue { track: ytm.model.Track }
+    StartRadio { track: ytm.model.Track }
+    Like { track: ytm.model.Track }
+    Unlike { id: str }
+    Dislike { track: ytm.model.Track }
+    RemoveDislike { id: str }
+    AddToPlaylist { playlist_id: str, title: str, track: ytm.model.Track }
+    NewPlaylist { track: ytm.model.Track }
+    Download { track: ytm.model.Track }
+    RemoveDownload { id: str }
+    RemoveFromQueue { index: u64 }
+    RemoveFromPlaylist { playlist_id: str, index: u64, track: ytm.model.Track }
+    MoveInPlaylist { playlist_id: str, index: u64, down: bool }
+    GoToArtist { id: str }
+    GoToAlbum { id: str }
+    CopyLink { id: str }
+}
+
+@derive(Copy, Eq)
+pub struct Placement {
+    pub x: f32
+    pub y: f32
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+const MENU_MARGIN: f32 = 8.0
+const MENU_PAD: f32 = 4.0
+const MENU_ROW_H: f32 = 28.0
+const MENU_SEP_H: f32 = 7.0
+const MENU_MIN_W: f32 = 160.0
+const MENU_MAX_W: f32 = 320.0
+const MENU_TEXT_PAD: f32 = 34.0
+
+priv fn scan_forward(rows: Vec<MenuRow>, start: u64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < n {
+        let at = (start + i) % n
+        match rows[at] {
+            MenuRow.Item { action: _, label: _ } => return .Some(at)
+            MenuRow.Separator => {}
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn scan_backward(rows: Vec<MenuRow>, start: u64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < n {
+        let at = (start + n - i) % n
+        match rows[at] {
+            MenuRow.Item { action: _, label: _ } => return .Some(at)
+            MenuRow.Separator => {}
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn step_row(rows: Vec<MenuRow>, current: Option<u64>, delta: i64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    match current {
+        .Some(cur) => {
+            if delta > 0i64 {
+                scan_forward(rows, (cur + 1u64) % n)
+            } else {
+                scan_backward(rows, (cur + n - 1u64) % n)
+            }
+        }
+        .None => if delta > 0i64 { scan_forward(rows, 0u64) } else { scan_backward(rows, n - 1u64) },
+    }
+}
+
+priv fn submenu_rows(s: TrackMenuState) -> Vec<SubRow> {
+    let out: Vec<SubRow> = Vec.with_capacity<SubRow>(16)
+    if s.signed_in {
+        for i in 0..s.playlists.len() {
+            let p = s.playlists[i]
+            if p.id != "LM" {
+                out.push(SubRow.Playlist { index: i, title: p.title.clone() })
+            }
+        }
+    }
+    if !out.is_empty() {
+        out.push(SubRow.Separator)
+    }
+    out.push(SubRow.NewPlaylist)
+    out
+}
+
+priv fn sub_scan_forward(rows: Vec<SubRow>, start: u64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < n {
+        let at = (start + i) % n
+        match rows[at] {
+            SubRow.Playlist { index: _, title: _ } | SubRow.NewPlaylist => return .Some(at)
+            SubRow.Separator => {}
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sub_scan_backward(rows: Vec<SubRow>, start: u64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < n {
+        let at = (start + n - i) % n
+        match rows[at] {
+            SubRow.Playlist { index: _, title: _ } | SubRow.NewPlaylist => return .Some(at)
+            SubRow.Separator => {}
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sub_step(rows: Vec<SubRow>, current: Option<u64>, delta: i64) -> Option<u64> {
+    let n = rows.len()
+    if n == 0u64 { return .None }
+    match current {
+        .Some(cur) => {
+            if delta > 0i64 {
+                sub_scan_forward(rows, (cur + 1u64) % n)
+            } else {
+                sub_scan_backward(rows, (cur + n - 1u64) % n)
+            }
+        }
+        .None => if delta > 0i64 {
+            sub_scan_forward(rows, 0u64)
+        } else {
+            sub_scan_backward(rows, n - 1u64)
+        },
+    }
+}
+
+priv fn track_artist_id(track: Option<ytm.model.Track>) -> Option<str> {
+    match track {
+        .Some(t) => {
+            let i: u64 = 0u64
+            while i < t.artist_links.len() {
+                match t.artist_links[i].id {
+                    .Some(id) => return .Some(id.clone())
+                    .None => {}
+                }
+                i += 1u64
+            }
+            .None
+        }
+        .None => .None,
+    }
+}
+
+priv fn track_album_id(track: Option<ytm.model.Track>) -> Option<str> {
+    match track {
+        .Some(t) => match t.album_id {
+            .Some(id) => .Some(id.clone())
+            .None => .None,
+        }
+        .None => .None,
+    }
+}
+
+pub fn menu_rows(s: TrackMenuState) -> Vec<MenuRow> {
+    let out: Vec<MenuRow> = Vec.with_capacity<MenuRow>(24)
+    out.push(MenuRow.Item { action: .PlayNext, label: "Play next" })
+    out.push(MenuRow.Item { action: .AddToQueue, label: "Add to queue" })
+    out.push(MenuRow.Item { action: .StartRadio, label: "Start radio" })
+    out.push(MenuRow.Separator)
+    if s.liked {
+        out.push(MenuRow.Item { action: .Like, label: "Unlike" })
+    } else {
+        out.push(MenuRow.Item { action: .Like, label: "Like" })
+    }
+    if s.disliked {
+        out.push(MenuRow.Item { action: .Dislike, label: "Remove dislike" })
+    } else {
+        out.push(MenuRow.Item { action: .Dislike, label: "Dislike" })
+    }
+    out.push(MenuRow.Separator)
+    out.push(MenuRow.Item { action: .AddToPlaylist, label: "Add to playlist" })
+    out.push(MenuRow.Separator)
+    match s.download {
+        DownloadStatus.Downloaded => out.push(MenuRow.Item { action: .RemoveDownload, label: "Remove download" })
+        DownloadStatus.Active => out.push(MenuRow.Item { action: .RemoveDownload, label: "Cancel download" })
+        DownloadStatus.Failed => out.push(MenuRow.Item { action: .Download, label: "Retry download" })
+        DownloadStatus.None => out.push(MenuRow.Item { action: .Download, label: "Download" })
+    }
+    match s.origin {
+        MenuOrigin.Queue { index: _ } => {
+            out.push(MenuRow.Separator)
+            out.push(MenuRow.Item { action: .RemoveFromQueue, label: "Remove from queue" })
+        }
+        MenuOrigin.Collection { id: _, kind, owned, index: _ } => {
+            if owned && kind is .Playlist {
+                out.push(MenuRow.Separator)
+                out.push(MenuRow.Item { action: .MoveUp, label: "Move up" })
+                out.push(MenuRow.Item { action: .MoveDown, label: "Move down" })
+                out.push(MenuRow.Item { action: .RemoveFromPlaylist, label: "Remove from playlist" })
+            }
+        }
+        MenuOrigin.List => {}
+    }
+    let artist = track_artist_id(s.track)
+    let album = track_album_id(s.track)
+    if artist is .Some(_) || album is .Some(_) {
+        out.push(MenuRow.Separator)
+        if artist is .Some(_) {
+            out.push(MenuRow.Item { action: .GoToArtist, label: "Go to artist" })
+        }
+        if album is .Some(_) {
+            out.push(MenuRow.Item { action: .GoToAlbum, label: "Go to album" })
+        }
+    }
+    out.push(MenuRow.Separator)
+    out.push(MenuRow.Item { action: .CopyLink, label: "Copy link" })
+    out
+}
+
+pub fn place_menu(
+    anchor_x: f32,
+    anchor_y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> Placement {
+    let m = if margin > 0.0 { margin } else { 0.0 }
+    let max_x = if viewport_w - m - menu_w > m { viewport_w - m - menu_w } else { m }
+    let max_y = if viewport_h - m - menu_h > m { viewport_h - m - menu_h } else { m }
+    let x = anchor_x
+    let y = anchor_y
+    let flip_x = false
+    let flip_y = false
+    if x > max_x {
+        let left = anchor_x - menu_w
+        if left >= m {
+            x = left
+            flip_x = true
+        } else {
+            x = max_x
+        }
+    }
+    if x < m { x = m }
+    if y > max_y {
+        let above = anchor_y - menu_h
+        if above >= m {
+            y = above
+            flip_y = true
+        } else {
+            y = max_y
+        }
+    }
+    if y < m { y = m }
+    Placement { x, y, flip_x, flip_y }
+}
+
+pub fn place_submenu(
+    item_x: f32,
+    item_y: f32,
+    item_w: f32,
+    sub_w: f32,
+    sub_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> Placement {
+    let m = if margin > 0.0 { margin } else { 0.0 }
+    let x = item_x + item_w
+    let flip_x = false
+    if x + sub_w > viewport_w - m {
+        let left = item_x - sub_w
+        if left >= m {
+            x = left
+            flip_x = true
+        } else {
+            let max_x = if viewport_w - m - sub_w > m { viewport_w - m - sub_w } else { m }
+            if x > max_x {
+                x = max_x
+            }
+        }
+    }
+    if x < m { x = m }
+    let max_y = if viewport_h - m - sub_h > m { viewport_h - m - sub_h } else { m }
+    let y0 = item_y
+    let y = if y0 > max_y { max_y } else { y0 }
+    if y < m { y = m }
+    Placement { x, y, flip_x, flip_y: y != y0 }
+}
+
+priv fn close_menu(mut s: TrackMenuState) {
+    s.open = false
+    s.highlighted = .None
+    s.submenu_open = false
+    s.submenu_highlighted = .None
+}
+
+priv fn open_submenu(mut s: TrackMenuState) {
+    s.submenu_open = true
+    s.submenu_highlighted = sub_step(submenu_rows(s), .None, 1i64)
+}
+
+priv fn sub_action_for_highlight(s: TrackMenuState) -> Option<SubChoice> {
+    match s.submenu_highlighted {
+        .Some(ix) => {
+            let rows = submenu_rows(s)
+            if ix < rows.len() {
+                match rows[ix] {
+                    SubRow.Playlist { index, title: _ } => .Some(SubChoice.Playlist { index })
+                    SubRow.NewPlaylist => .Some(SubChoice.NewPlaylist)
+                    SubRow.Separator => .None
+                }
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum SubChoice {
+    Playlist { index: u64 }
+    NewPlaylist
+}
+
+priv fn choose_playlist_intent(s: TrackMenuState, index: u64) -> Option<TrackMenuIntent> {
+    if index >= s.playlists.len() { return .None }
+    let playlist = s.playlists[index]
+    match s.track {
+        .Some(track) => .Some(TrackMenuIntent.AddToPlaylist {
+            playlist_id: playlist.id.clone()
+            title: playlist.title.clone()
+            track: track.clone()
+        })
+        .None => .None,
+    }
+}
+
+priv fn submenu_choose(mut s: TrackMenuState, choice: SubChoice) -> Option<TrackMenuIntent> {
+    let intent = match choice {
+        SubChoice.Playlist { index } => choose_playlist_intent(s, index)
+        SubChoice.NewPlaylist => match s.track {
+            .Some(track) => .Some(TrackMenuIntent.NewPlaylist { track: track.clone() })
+            .None => .None,
+        },
+    }
+    close_menu(mut s)
+    intent
+}
+
+priv fn activate(mut s: TrackMenuState, action: MenuAction) -> Option<TrackMenuIntent> {
+    if action is .AddToPlaylist {
+        open_submenu(mut s)
+        return .None
+    }
+    let track = s.track
+    let intent = match action {
+        MenuAction.PlayNext => match track {
+            .Some(t) => .Some(TrackMenuIntent.PlayNext { track: t.clone() })
+            .None => .None,
+        }
+        MenuAction.AddToQueue => match track {
+            .Some(t) => .Some(TrackMenuIntent.AddToQueue { track: t.clone() })
+            .None => .None,
+        }
+        MenuAction.StartRadio => match track {
+            .Some(t) => .Some(TrackMenuIntent.StartRadio { track: t.clone() })
+            .None => .None,
+        }
+        MenuAction.Like => if s.liked {
+            match track {
+                .Some(t) => .Some(TrackMenuIntent.Unlike { id: t.id.clone() })
+                .None => .None,
+            }
+        } else {
+            match track {
+                .Some(t) => .Some(TrackMenuIntent.Like { track: t.clone() })
+                .None => .None,
+            }
+        },
+        MenuAction.Dislike => if s.disliked {
+            match track {
+                .Some(t) => .Some(TrackMenuIntent.RemoveDislike { id: t.id.clone() })
+                .None => .None,
+            }
+        } else {
+            match track {
+                .Some(t) => .Some(TrackMenuIntent.Dislike { track: t.clone() })
+                .None => .None,
+            }
+        },
+        MenuAction.Download => match track {
+            .Some(t) => .Some(TrackMenuIntent.Download { track: t.clone() })
+            .None => .None,
+        }
+        MenuAction.RemoveDownload => match track {
+            .Some(t) => .Some(TrackMenuIntent.RemoveDownload { id: t.id.clone() })
+            .None => .None,
+        }
+        MenuAction.RemoveFromQueue => match s.origin {
+            MenuOrigin.Queue { index } => .Some(TrackMenuIntent.RemoveFromQueue { index })
+            _ => .None,
+        }
+        MenuAction.MoveUp | MenuAction.MoveDown => match s.origin {
+            MenuOrigin.Collection { id, index, .. } => .Some(TrackMenuIntent.MoveInPlaylist { playlist_id: id.clone(), index, down: action is .MoveDown })
+            _ => .None,
+        }
+        MenuAction.RemoveFromPlaylist => match s.origin {
+            MenuOrigin.Collection { id, kind: _, owned: _, index } => match track {
+                .Some(t) => .Some(TrackMenuIntent.RemoveFromPlaylist { playlist_id: id.clone(), index, track: t.clone() })
+                .None => .None,
+            }
+            _ => .None,
+        }
+        MenuAction.GoToArtist => match track_artist_id(track) {
+            .Some(id) => .Some(TrackMenuIntent.GoToArtist { id })
+            .None => .None,
+        }
+        MenuAction.GoToAlbum => match track_album_id(track) {
+            .Some(id) => .Some(TrackMenuIntent.GoToAlbum { id })
+            .None => .None,
+        }
+        MenuAction.CopyLink => match track {
+            .Some(t) => .Some(TrackMenuIntent.CopyLink { id: t.id.clone() })
+            .None => .None,
+        }
+        MenuAction.AddToPlaylist => .None,
+    }
+    close_menu(mut s)
+    intent
+}
+
+pub fn track_menu_update(mut s: TrackMenuState, move m: TrackMenuMsg) -> Option<TrackMenuIntent> {
+    if !s.open { return .None }
+    match m {
+        TrackMenuMsg.Dismiss => {
+            close_menu(mut s)
+            .None
+        }
+        TrackMenuMsg.Close => {
+            if s.submenu_open {
+                s.submenu_open = false
+                s.submenu_highlighted = .None
+            } else {
+                close_menu(mut s)
+            }
+            .None
+        }
+        TrackMenuMsg.Up => {
+            if s.submenu_open {
+                s.submenu_highlighted = sub_step(submenu_rows(s), s.submenu_highlighted, -1i64)
+            } else {
+                s.highlighted = step_row(menu_rows(s), s.highlighted, -1i64)
+            }
+            .None
+        }
+        TrackMenuMsg.Down => {
+            if s.submenu_open {
+                s.submenu_highlighted = sub_step(submenu_rows(s), s.submenu_highlighted, 1i64)
+            } else {
+                s.highlighted = step_row(menu_rows(s), s.highlighted, 1i64)
+            }
+            .None
+        }
+        TrackMenuMsg.Right => {
+            if !s.submenu_open && s.highlighted is .Some(ix) {
+                let rows = menu_rows(s)
+                if ix < rows.len() {
+                    match rows[ix] {
+                        MenuRow.Item { action: .AddToPlaylist, label: _ } => open_submenu(mut s)
+                        _ => {}
+                    }
+                }
+            }
+            .None
+        }
+        TrackMenuMsg.Left => {
+            if s.submenu_open {
+                s.submenu_open = false
+                s.submenu_highlighted = .None
+            }
+            .None
+        }
+        TrackMenuMsg.Confirm => {
+            if s.submenu_open {
+                match sub_action_for_highlight(s) {
+                    .Some(sub) => submenu_choose(mut s, sub)
+                    .None => .None,
+                }
+            } else if s.highlighted is .Some(ix) {
+                let rows = menu_rows(s)
+                if ix < rows.len() {
+                    match rows[ix] {
+                        MenuRow.Item { action, label: _ } => activate(mut s, action)
+                        MenuRow.Separator => .None,
+                    }
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+        }
+        TrackMenuMsg.Activate { action } => activate(mut s, action),
+        TrackMenuMsg.ChoosePlaylist { index } => {
+            let intent = choose_playlist_intent(s, index)
+            close_menu(mut s)
+            intent
+        }
+        TrackMenuMsg.NewPlaylist => {
+            let intent = match s.track {
+                .Some(track) => .Some(TrackMenuIntent.NewPlaylist { track: track.clone() })
+                .None => .None,
+            }
+            close_menu(mut s)
+            intent
+        }
+        TrackMenuMsg.Hover { row } => {
+            if s.submenu_open {
+                s.submenu_open = false
+                s.submenu_highlighted = .None
+            }
+            let rows = menu_rows(s)
+            if row < rows.len() {
+                match rows[row] {
+                    MenuRow.Item { action: _, label: _ } => s.highlighted = .Some(row)
+                    MenuRow.Separator => {}
+                }
+            }
+            .None
+        }
+        TrackMenuMsg.HoverSubmenu { row } => {
+            let rows = submenu_rows(s)
+            if row < rows.len() {
+                match rows[row] {
+                    SubRow.Playlist { index: _, title: _ } | SubRow.NewPlaylist => s.submenu_highlighted = .Some(row)
+                    SubRow.Separator => {}
+                }
+            }
+            .None
+        }
+    }
+}
+
+pub fn track_menu_submenu_fixture() -> TrackMenuState {
+    let s = track_menu_fixture()
+    s.highlighted = .Some(7u64)
+    s.submenu_open = true
+    s.submenu_highlighted = .Some(1u64)
+    s
+}
+
+pub fn track_menu_fixture() -> TrackMenuState {
+    let track = ytm.model.Track {
+        id: "b"
+        title: "Harder, Better, Faster, Stronger"
+        artists: "Daft Punk"
+        artist_links: [ytm.model.ArtistLink { id: .Some("UC_daft"), name: "Daft Punk" }]
+        album: .Some("Discovery")
+        album_id: .Some("MPREb_discovery")
+        duration: .Some(224u32)
+    }
+    TrackMenuState {
+        open: true
+        track: .Some(track)
+        origin: .Queue { index: 1u64 }
+        liked: true
+        download: .None
+        signed_in: true
+        playlists: [
+            PlaylistRef { id: "PL_late_night", title: "Late Night Drive" },
+            PlaylistRef { id: "PL_focus", title: "Deep Focus" },
+            PlaylistRef { id: "PL_roadtrip", title: "Road Trip Classics" },
+        ]
+        x: 600.0
+        y: 250.0
+    }
+}
+
+priv fn menu_font() -> ui.Font {
+    ytm.theme.font(12.0, 500u16)
+}
+
+priv fn menu_metrics(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>) -> (f32, f32, f32, f32) {
+    let rows = menu_rows(s)
+    let font = menu_font()
+    let max_label: f32 = 0.0
+    for i in 0..rows.len() {
+        match rows[i] {
+            MenuRow.Item { action, label } => {
+                let w0 = v.measure_text(label, font)
+                let w = if action is .AddToPlaylist { w0 + 14.0 } else { w0 }
+                if w > max_label { max_label = w }
+            }
+            MenuRow.Separator => {}
+        }
+    }
+    let needed = max_label + MENU_TEXT_PAD
+    let menu_w = if needed < MENU_MIN_W {
+        MENU_MIN_W
+    } else if needed > MENU_MAX_W {
+        MENU_MAX_W
+    } else {
+        needed
+    }
+    let h: f32 = MENU_PAD * 2.0
+    for i in 0..rows.len() {
+        match rows[i] {
+            MenuRow.Item { action: _, label: _ } => h += MENU_ROW_H
+            MenuRow.Separator => h += MENU_SEP_H
+        }
+    }
+    let sub_rows = submenu_rows(s)
+    let mut_sub_w = v.measure_text("New playlist", font) + MENU_TEXT_PAD
+    for i in 0..sub_rows.len() {
+        match sub_rows[i] {
+            SubRow.Playlist { index: _, title } => {
+                let w = v.measure_text(title, font) + MENU_TEXT_PAD
+                if w > mut_sub_w { mut_sub_w = w }
+            }
+            SubRow.Separator | SubRow.NewPlaylist => {}
+        }
+    }
+    let sub_w = if mut_sub_w < 160.0 { 160.0 } else { mut_sub_w }
+    let sub_h: f32 = MENU_PAD * 2.0
+    for i in 0..sub_rows.len() {
+        match sub_rows[i] {
+            SubRow.Separator => sub_h += MENU_SEP_H
+            SubRow.Playlist { index: _, title: _ } | SubRow.NewPlaylist => sub_h += MENU_ROW_H
+        }
+    }
+    (menu_w, h, sub_w, sub_h)
+}
+
+priv fn sep_row(mut v: ui.View<TrackMenuMsg>, key: str) {
+    let pal = ytm.theme.palette()
+    v.row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: MENU_SEP_H }
+            pad: ui.Insets { left: 4.0, top: 3.0, right: 4.0, bottom: 3.0 }
+        },
+        |mut v| {
+            let st = v.style(ui.Style { bg: .Some(pal.separator) })
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+        },
+    )
+}
+
+priv fn item_row(
+    mut v: ui.View<TrackMenuMsg>,
+    key: str,
+    label: str,
+    active: bool,
+    submenu: bool,
+    move msg: TrackMenuMsg,
+) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 6.0
+    })
+    ytm.theme.click_row(
+        mut v,
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: MENU_ROW_H }
+            pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+            gap: 6.0
+            align: .Center
+            style: st
+        },
+        msg,
+        |mut v| {
+            let font = menu_font()
+            let ts = v.style(ui.Style { font, color: .Some(pal.text) })
+            v.label_styled(label.clone(), ts)
+            if submenu {
+                v.spacer("grow", .Fill, .Fixed { pt: 0.0 })
+                let cs = v.style(ui.Style {
+                    font: ytm.theme.font(14.0, 500u16)
+                    color: .Some(pal.text_secondary)
+                })
+                v.text("chevron", "›", cs)
+            }
+        },
+    )
+}
+
+pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport_w: f32, viewport_h: f32) {
+    if !s.open || s.track is .None { return }
+    let pal = ytm.theme.palette()
+    let rows = menu_rows(s)
+    let sub_rows = submenu_rows(s)
+    let (menu_w, menu_h, sub_w, sub_h) = menu_metrics(s, mut v)
+    let vw = if viewport_w > 0.0 { viewport_w } else { v.vp().w }
+    let vh = if viewport_h > 0.0 { viewport_h } else { v.vp().h }
+    let place = place_menu(s.x, s.y, menu_w, menu_h, vw, vh, MENU_MARGIN)
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    v.stack("track-menu-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
+        let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("track-menu-backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(TrackMenuMsg.Dismiss)
+        v.decorative()
+    })
+    let panel_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("track-menu-panel-layer", ui.Box { w: .Fill, h: .Fill, style: panel_layer_st }, |mut v| {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, TrackMenuMsg.Close)
+        v.key(ui.KeyIn.Up, ui.Mods {}, TrackMenuMsg.Up)
+        v.key(ui.KeyIn.Down, ui.Mods {}, TrackMenuMsg.Down)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, TrackMenuMsg.Confirm)
+        v.key(ui.KeyIn.Left, ui.Mods {}, TrackMenuMsg.Left)
+        v.key(ui.KeyIn.Right, ui.Mods {}, TrackMenuMsg.Right)
+        let panel_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: true
+            bg: .Some(pal.card)
+            border_w: 1.0
+            border: .Some(pal.card_border)
+            radius: 10.0
+            shadow_blur: 18.0
+            shadow_dy: 8.0
+            shadow_alpha: 0.35
+        })
+        v.col(
+            "track-menu-pos",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 }
+            },
+            |mut v| {
+                v.col(
+                    "track-menu",
+                    ui.Box {
+                        w: .Fixed { pt: menu_w }
+                        h: .Fixed { pt: menu_h }
+                        pad: ui.Insets.all(MENU_PAD)
+                        style: panel_st
+                    },
+                    |mut v| {
+                        for i in 0..rows.len() {
+                            match rows[i] {
+                                MenuRow.Separator => sep_row(mut v, "track-menu-sep-${i}"),
+                                MenuRow.Item { action, label } => {
+                                    let active = match s.highlighted {
+                                        .Some(h) => h == i
+                                        .None => false
+                                    }
+                                    item_row(
+                                        mut v,
+                                        "track-menu-row-${i}",
+                                        label,
+                                        active,
+                                        action is .AddToPlaylist,
+                                        TrackMenuMsg.Activate { action },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            },
+        )
+    })
+    if s.submenu_open {
+        let item_top = place.y + MENU_PAD
+        let found = false
+        for i in 0..rows.len() {
+            if !found {
+                match rows[i] {
+                    MenuRow.Separator => item_top += MENU_SEP_H,
+                    MenuRow.Item { action, label: _ } => {
+                        if action is .AddToPlaylist {
+                            found = true
+                        } else {
+                            item_top += MENU_ROW_H
+                        }
+                    }
+                }
+            }
+        }
+        let sub_place = place_submenu(place.x, item_top, menu_w, sub_w, sub_h, vw, vh, MENU_MARGIN)
+        let sub_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+        v.stack("submenu-layer", ui.Box { w: .Fill, h: .Fill, style: sub_layer_st }, |mut v| {
+            let panel_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(pal.card)
+                border_w: 1.0
+                border: .Some(pal.card_border)
+                radius: 10.0
+                shadow_blur: 18.0
+                shadow_dy: 8.0
+                shadow_alpha: 0.35
+            })
+            v.col(
+                "submenu-pos",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets { left: sub_place.x, top: sub_place.y, right: 0.0, bottom: 0.0 }
+                },
+                |mut v| {
+                    v.col(
+                        "track-submenu",
+                        ui.Box {
+                            w: .Fixed { pt: sub_w }
+                            h: .Fixed { pt: sub_h }
+                            pad: ui.Insets.all(MENU_PAD)
+                            style: panel_st
+                        },
+                        |mut v| {
+                            for i in 0..sub_rows.len() {
+                                match sub_rows[i] {
+                                    SubRow.Separator => sep_row(mut v, "track-submenu-sep-${i}"),
+                                    SubRow.Playlist { index, title } => {
+                                        let active = match s.submenu_highlighted {
+                                            .Some(h) => h == i
+                                            .None => false
+                                        }
+                                        item_row(
+                                            mut v,
+                                            "track-submenu-row-${i}",
+                                            title,
+                                            active,
+                                            false,
+                                            TrackMenuMsg.ChoosePlaylist { index },
+                                        )
+                                    }
+                                    SubRow.NewPlaylist => {
+                                        let active = match s.submenu_highlighted {
+                                            .Some(h) => h == i
+                                            .None => false
+                                        }
+                                        item_row(
+                                            mut v,
+                                            "track-submenu-row-${i}",
+                                            "New playlist",
+                                            active,
+                                            false,
+                                            TrackMenuMsg.NewPlaylist,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                },
+            )
+        })
+    }
+}

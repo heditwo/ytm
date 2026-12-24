@@ -1,0 +1,315 @@
+namespace ytm.auth
+
+priv fn data_base() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() { return local_app_data() ?? "." }
+    match std.sys.Env.var_non_empty("XDG_DATA_HOME") {
+        Option.Some(v) => v,
+        Option.None => {
+            let home = std.sys.Env.var_non_empty("HOME") ?? "."
+            std.path.join(std.path.join(home, ".local"), "share")
+        },
+    }
+}
+
+/// `~/.local/share/ytm-blood` (or `$XDG_DATA_HOME/ytm-blood`); `%LOCALAPPDATA%\ytm-blood` on Windows.
+pub fn data_dir() -> str needs { std.sys.Env } {
+    std.path.join(data_base(), "ytm-blood")
+}
+
+/// `~/.cache/ytm-blood` (or `$XDG_CACHE_HOME/ytm-blood`). Windows has one local folder for both, so
+/// the cache is `cache` in the data directory there.
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() { return std.path.join(data_dir(), "cache") }
+    let base = match std.sys.Env.var_non_empty("XDG_CACHE_HOME") {
+        Option.Some(v) => v,
+        Option.None => {
+            let home = std.sys.Env.var_non_empty("HOME") ?? "."
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "ytm-blood")
+}
+
+/// Verified update archives before install.
+pub fn updates_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(cache_dir(), "updates")
+}
+
+/// Private Chromium profile used during browser sign-in.
+pub fn sign_in_profile_dir() -> str needs { std.sys.Env } {
+    std.path.join(data_dir(), "sign-in-browser")
+}
+
+/// Removes cached audio, stream URLs and other regenerable data; keeps session, settings and library.
+pub fn clear_caches() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(cache_dir())?
+    std.sys.Fs.remove_tree(std.path.join(data_dir(), "streams"))?
+}
+
+/// The Rust client's data directory, read-only for this prototype.
+pub fn legacy_data_dir() -> str needs { std.sys.Env } {
+    std.path.join(data_base(), "ytm")
+}
+
+pub fn cookies_write_path() -> str needs { std.sys.Env } {
+    std.path.join(data_dir(), "cookies.txt")
+}
+
+/// New cookies.txt when present, else the legacy file, else the new path.
+pub fn cookies_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = cookies_write_path()
+    let own_exists = std.sys.Fs.exists(own) catch { std.sys.IoError { .. } => false }
+    if own_exists { return own }
+    let legacy = std.path.join(legacy_data_dir(), "cookies.txt")
+    let legacy_exists = std.sys.Fs.exists(legacy) catch { std.sys.IoError { .. } => false }
+    if legacy_exists { return legacy }
+    own
+}
+
+pub fn settings_path() -> str needs { std.sys.Env } {
+    std.path.join(data_dir(), "settings.json")
+}
+
+pub fn url_cache_path() -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(data_dir(), "streams"), "urls.json")
+}
+
+priv fn tighten_dir(path: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return }
+    let _ = try {
+        std.sys.set_file_mode(fd, 0o700)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Creates missing path components mode 0700 and tightens an existing final directory to 0700.
+pub fn ensure_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() { return }
+    let exists = std.sys.Fs.exists(path)?
+    if exists {
+        tighten_dir(path)
+        return
+    }
+    let missing: Vec<str> = []
+    let cur = path.clone()
+    let at = cur
+    while at.len() > 0u64 {
+        let here = std.sys.Fs.exists(at)?
+        if here { break }
+        missing.push(at.clone())
+        match std.path.parent_view(at.clone()) {
+            Option.Some(view) => {
+                let parent = view.to_owned()
+                if parent == at { break }
+                at = parent
+            },
+            Option.None => break,
+        }
+    }
+    let i = missing.len()
+    while i > 0u64 {
+        i -= 1u64
+        std.sys.Fs.create_dir_mode(missing[i].clone(), 0o700)?
+        tighten_dir(missing[i].clone())
+    }
+}
+
+/// Writes bytes atomically under an owner-only directory, mode 0600.
+pub fn write_private_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match std.path.parent_view(path) {
+        Option.Some(view) => {
+            let parent = view.to_owned()
+            if !parent.is_empty() { ensure_private_dir(parent)? }
+        },
+        Option.None => {},
+    }
+    let f = std.sys.AtomicFile.create(path, 0o600)?
+    std.sys.AtomicFile.write_all(f, bytes) catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.AtomicFile.abort(move f)
+            fail std.sys.IoError { kind, path: p }
+        },
+    }
+    std.sys.AtomicFile.commit(move f)?
+}
+
+/// Writes text atomically under an owner-only directory, mode 0600.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private_bytes(path, std.bytes.of_str(text))?
+}
+
+/// Removes `path` when it exists.
+pub fn remove_if_exists(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if exists { std.sys.Fs.remove(path)? }
+}
+
+pub const MAX_VOLUME: f64 = 100.0
+pub const MAX_CROSSFADE_SECONDS: f64 = 12.0
+pub const GIB: u64 = 1073741824u64
+pub const MIN_AUDIO_CACHE_LIMIT: u64 = 67108864u64
+pub const MAX_AUDIO_CACHE_LIMIT: u64 = 68719476736u64
+pub const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2147483648u64
+
+pub fn audio_cache_caps() -> [u64; 4] {
+    [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
+}
+
+pub fn clamp_volume(percent: f64) -> f64 {
+    if !std.f64.is_finite(percent) { 0.0 } else if percent < 0.0 { 0.0 } else if percent > MAX_VOLUME { MAX_VOLUME } else { percent }
+}
+
+pub fn clamp_crossfade(seconds: f64) -> f64 {
+    if !std.f64.is_finite(seconds) { 0.0 } else if seconds < 0.0 { 0.0 } else if seconds > MAX_CROSSFADE_SECONDS { MAX_CROSSFADE_SECONDS } else { seconds }
+}
+
+pub fn clamp_audio_cache_limit(bytes: u64) -> u64 {
+    if bytes < MIN_AUDIO_CACHE_LIMIT { MIN_AUDIO_CACHE_LIMIT } else if bytes > MAX_AUDIO_CACHE_LIMIT { MAX_AUDIO_CACHE_LIMIT } else { bytes }
+}
+
+pub fn normalize_audio_quality(value: str) -> str {
+    if value == "high" { "high" } else if value == "normal" { "normal" } else if value == "data_saver" { "data_saver" } else { "auto" }
+}
+
+pub fn normalize_repeat(value: str) -> str {
+    if value == "all" { "all" } else if value == "one" { "one" } else { "off" }
+}
+
+/// Off -> All -> One -> Off.
+pub fn repeat_next(value: str) -> str {
+    if value == "off" { "all" } else if value == "all" { "one" } else { "off" }
+}
+
+@derive(std.Json, std.Default)
+pub struct Settings {
+    /// Volume percent, 0 to 100.
+    pub volume: f64 = 100.0
+    pub audio_quality: str = "auto"
+    pub last_query: str = ""
+    pub muted: bool = false
+    pub shuffle: bool = false
+    pub repeat: str = "off"
+    pub crossfade_seconds: f64 = 0.0
+    pub normalize_volume: bool = true
+    /// Report plays to YouTube, so the phone's YouTube Music history shows them.
+    pub report_history: bool = true
+    /// Discord Rich Presence.
+    pub discord_presence: bool = true
+    /// Audio cache cap in bytes.
+    pub audio_cache_limit_bytes: u64 = 2147483648u64
+    /// Install newer releases in the background.
+    pub auto_update: bool = true
+}
+
+pub fn default_settings() -> Settings {
+    let s: Settings = std.Default.default()
+    s
+}
+
+pub fn normalize_settings(settings: Settings) -> Settings {
+    Settings {
+        volume: clamp_volume(settings.volume),
+        audio_quality: normalize_audio_quality(settings.audio_quality),
+        last_query: settings.last_query.clone(),
+        muted: settings.muted,
+        shuffle: settings.shuffle,
+        repeat: normalize_repeat(settings.repeat),
+        crossfade_seconds: clamp_crossfade(settings.crossfade_seconds),
+        normalize_volume: settings.normalize_volume,
+        report_history: settings.report_history,
+        discord_presence: settings.discord_presence,
+        audio_cache_limit_bytes: clamp_audio_cache_limit(settings.audio_cache_limit_bytes),
+        auto_update: settings.auto_update,
+    }
+}
+
+pub fn parse_settings_json(text: str) -> Settings {
+    let parsed = std.json.decode<Settings>(text) catch {
+        std.json.Bad { .. } => return default_settings(),
+    }
+    normalize_settings(parsed)
+}
+
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return default_settings(),
+        std.Malformed { .. } => return default_settings(),
+    }
+    parse_settings_json(text)
+}
+
+pub fn save_settings(path: str, settings: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let normalized = normalize_settings(settings)
+    let text = std.json.encode(normalized)
+    write_private(path, text)?
+}
+
+@derive(std.Json)
+pub struct UrlEntry {
+    pub url: str
+    pub user_agent: Option<str> = .None
+    pub gain_db: f64 = 0.0
+    /// Unix seconds.
+    pub expires_at: u64 = 0
+}
+
+pub fn load_urls(path: str) -> Map<str, UrlEntry> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return Map.new(),
+        std.Malformed { .. } => return Map.new(),
+    }
+    let parsed = std.json.decode<Map<str, UrlEntry>>(text) catch {
+        std.json.Bad { .. } => return Map.new(),
+    }
+    parsed
+}
+
+pub fn save_urls(path: str, entries: Map<str, UrlEntry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if entries.is_empty() {
+        remove_if_exists(path)?
+        return
+    }
+    let text = std.json.encode(entries)
+    write_private(path, text)?
+}
+
+pub fn load_url(path: str, video_id: str, now: u64) -> Option<UrlEntry> needs { std.sys.Fs } {
+    let entries = load_urls(path)
+    match entries.lookup(video_id) {
+        Option.Some(entry) => if entry.expires_at > now { Option.Some(entry) } else { Option.None },
+        Option.None => Option.None,
+    }
+}
+
+pub fn save_url(path: str, video_id: str, entry: UrlEntry, now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = load_urls(path)
+    let keys = entries.keys()
+    for k in keys {
+        let expired = match entries.lookup(k) {
+            Option.Some(e) => e.expires_at <= now,
+            Option.None => true,
+        }
+        if expired { entries.remove(k) }
+    }
+    if entry.expires_at > now {
+        entries.insert(video_id.clone(), entry.clone())
+    }
+    save_urls(path, entries)?
+}
+
+pub fn prune_urls(path: str, now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = load_urls(path)
+    let before = entries.len()
+    let keys = entries.keys()
+    for k in keys {
+        let expired = match entries.lookup(k) {
+            Option.Some(e) => e.expires_at <= now,
+            Option.None => true,
+        }
+        if expired { entries.remove(k) }
+    }
+    if entries.len() != before { save_urls(path, entries)? }
+}

@@ -1,0 +1,366 @@
+namespace ytm.offline
+
+priv fn test_track(id: str) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: "Title $id", artists: "Artist", duration: .Some(180) }
+}
+
+priv fn ids_of(tracks: Vec<ytm.model.Track>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..tracks.len() { out.push(tracks[i].id.clone()) }
+    out
+}
+
+test "reported plays keep latest time per track and filter by since" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        lib.mark_reported("a", 1_000)?
+        lib.mark_reported("a", 2_000)?
+        lib.mark_reported("b", 500)?
+        let reports = lib.reported_since(900)?
+        assert reports.len() == 1
+        assert reports.lookup("a") == Option.Some(2_000)
+        let reports2 = lib.reported_since(500)?
+        assert reports2.len() == 2
+        assert reports2.lookup("a") == Option.Some(2_000)
+        assert reports2.lookup("b") == Option.Some(500)
+        assert lib.reported_since(2_001)?.len() == 0
+    }
+}
+
+test "recent lists each track once newest first" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        lib.record_play(test_track("a"), 100)?
+        lib.record_play(test_track("b"), 200)?
+        lib.record_play(test_track("a"), 300)?
+        let recent = lib.recently_played(10)?
+        assert ids_of(recent) == ["a", "b"]
+        let one = lib.recently_played(1)?
+        assert one.len() == 1 && one[0].id == "a"
+        assert lib.recently_played(0)?.len() == 0
+    }
+}
+
+test "liked round trips in order with metadata" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        let second = ytm.model.Track {
+            id: "b"
+            title: "Renamed \"quoted\" \\ line\nnext"
+            artists: "Artist"
+            artist_links: [
+                ytm.model.ArtistLink { id: .Some("UC1"), name: "Artist \"One\"" },
+                ytm.model.ArtistLink { id: .None, name: "名字" }
+            ]
+            album: .Some("Discovery")
+            album_id: .Some("MPREb_discovery")
+            duration: .Some(224)
+            cover: .Some("https://example.test/b.jpg")
+        }
+        let tracks: Vec<ytm.model.Track> = [test_track("a"), second, test_track("c")]
+        lib.set_liked(tracks)?
+        let liked = lib.liked_tracks()?
+        assert ids_of(liked) == ["a", "b", "c"]
+        assert liked[1].title == "Renamed \"quoted\" \\ line\nnext"
+        assert liked[1].cover == Option.Some("https://example.test/b.jpg")
+        assert liked[1].album == Option.Some("Discovery")
+        assert liked[1].album_id == Option.Some("MPREb_discovery")
+        assert liked[1].duration == Option.Some(224)
+        assert liked[1].artist_links.len() == 2
+        assert liked[1].artist_links[0].id == Option.Some("UC1")
+        assert liked[1].artist_links[0].name == "Artist \"One\""
+        assert liked[1].artist_links[1].id == Option.None
+        assert liked[1].artist_links[1].name == "名字"
+        assert lib.is_liked("b")?
+        assert !lib.is_liked("zzz")?
+    }
+}
+
+test "set_liked replaces the previous list" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        let first: Vec<ytm.model.Track> = [test_track("a"), test_track("b")]
+        let second: Vec<ytm.model.Track> = [test_track("c")]
+        let empty: Vec<ytm.model.Track> = []
+        lib.set_liked(first)?
+        lib.set_liked(second)?
+        assert ids_of(lib.liked_tracks()?) == ["c"]
+        lib.set_liked(empty)?
+        assert lib.liked_tracks()?.len() == 0
+    }
+}
+
+test "set_liked_track toggles one track" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        lib.set_liked_track(test_track("a"), true)?
+        lib.set_liked_track(test_track("b"), true)?
+        lib.set_liked_track(test_track("a"), true)?
+        assert ids_of(lib.liked_tracks()?) == ["a", "b"]
+        assert lib.is_liked("a")?
+        lib.set_liked_track(test_track("a"), false)?
+        assert !lib.is_liked("a")?
+        assert ids_of(lib.liked_tracks()?) == ["b"]
+    }
+}
+
+test "unreported plays compare against latest report time" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        lib.record_play(test_track("a"), 1_000)?
+        lib.record_play(test_track("b"), 2_000)?
+        assert lib.unreported_plays(10)?.len() == 2
+        lib.mark_reported("b", 2_500)?
+        let pending = lib.unreported_plays(10)?
+        assert pending.len() == 1
+        assert pending[0].track.id == "a"
+        assert pending[0].played_at == 1_000
+        lib.record_play(test_track("b"), 3_000)?
+        let pending2 = lib.unreported_plays(1)?
+        assert pending2.len() == 1
+        assert pending2[0].track.id == "b"
+        assert pending2[0].played_at == 3_000
+        lib.mark_reported("a", 1_500)?
+        let pending3 = lib.unreported_plays(10)?
+        assert pending3.len() == 1
+        assert pending3[0].track.id == "b"
+        assert pending3[0].played_at == 3_000
+        lib.mark_reported("b", 3_500)?
+        assert lib.unreported_plays(10)?.len() == 0
+    }
+}
+
+test "data persists across reopen" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let dir = std.r#test.TempDir.path(td)
+        {
+            let lib = Library.open_in(dir)?
+            defer Library.close(move lib)
+            lib.record_play(test_track("a"), 42)?
+            lib.set_liked_track(test_track("b"), true)?
+            lib.mark_reported("a", 45)?
+        }
+        let lib2 = Library.open_in(dir)?
+        defer Library.close(move lib2)
+        assert ids_of(lib2.recently_played(5)?) == ["a"]
+        assert ids_of(lib2.liked_tracks()?) == ["b"]
+        assert lib2.reported_since(0)?.lookup("a") == Option.Some(45)
+        assert lib2.unreported_plays(5)?.len() == 0
+    }
+}
+
+test "open migrates old schema without artist_links and album_id" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-old")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("library.db")?
+        let db = bsqlite.Database.open_writer(path, "")?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE tracks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artists TEXT NOT NULL,
+                album TEXT,
+                duration INTEGER,
+                cover TEXT
+            );
+            CREATE TABLE plays (track_id TEXT NOT NULL REFERENCES tracks(id), played_at INTEGER NOT NULL);
+            CREATE INDEX plays_by_track ON plays(track_id, played_at);
+            CREATE TABLE liked (position INTEGER PRIMARY KEY, track_id TEXT NOT NULL REFERENCES tracks(id));
+            CREATE TABLE reported_plays (track_id TEXT NOT NULL, reported_at INTEGER NOT NULL);
+            CREATE INDEX reported_plays_by_track ON reported_plays(track_id, reported_at);
+            INSERT INTO tracks (id, title, artists, album, duration, cover)
+                VALUES ('old', 'Old Track', 'Artist', 'Album', 200, 'cover.jpg');
+            INSERT INTO plays (track_id, played_at) VALUES ('old', 10);
+            INSERT INTO liked (position, track_id) VALUES (0, 'old');
+        """)?
+        let lib = Library.open(path)?
+        defer Library.close(move lib)
+        let recent = lib.recently_played(10)?
+        assert recent.len() == 1
+        assert recent[0].id == "old"
+        assert recent[0].title == "Old Track"
+        assert recent[0].album == Option.Some("Album")
+        assert recent[0].duration == Option.Some(200)
+        assert recent[0].artist_links.len() == 0
+        assert recent[0].album_id == Option.None
+        assert ids_of(lib.liked_tracks()?) == ["old"]
+        let renamed = ytm.model.Track {
+            id: "old"
+            title: "New Title"
+            artists: "New Artist"
+            artist_links: [ytm.model.ArtistLink { id: .Some("UC9"), name: "Linked" }]
+            album: .None
+            album_id: .Some("MPREb_x")
+            duration: .Some(201)
+            cover: .None
+        }
+        lib.record_play(renamed, 20)?
+        let again = lib.recently_played(10)?
+        assert again[0].title == "New Title"
+        assert again[0].album_id == Option.Some("MPREb_x")
+        assert again[0].artist_links[0].id == Option.Some("UC9")
+    }
+}
+
+test "malformed artist links read as empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-json")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let path = td.join("library.db")?
+        let db = bsqlite.Database.open_writer(path, "")?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE tracks (id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL,
+                artist_links TEXT, album TEXT, album_id TEXT, duration INTEGER, cover TEXT);
+            CREATE TABLE plays (track_id TEXT NOT NULL, played_at INTEGER NOT NULL);
+            INSERT INTO tracks VALUES ('bad', 'Bad', 'Artist', 'not json', NULL, NULL, NULL, NULL);
+            INSERT INTO tracks VALUES ('trunc', 'Trunc', 'Artist', '[[\"UC1\"', NULL, NULL, NULL, NULL);
+            INSERT INTO plays VALUES ('bad', 1);
+            INSERT INTO plays VALUES ('trunc', 2);
+        """)?
+        let lib = Library.open(path)?
+        defer Library.close(move lib)
+        let recent = lib.recently_played(10)?
+        assert recent.len() == 2
+        assert recent[0].artist_links.len() == 0
+        assert recent[1].artist_links.len() == 0
+    }
+}
+
+priv fn write_rust_source(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_writer(path, "")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("""
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE tracks (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL,
+            artist_links TEXT, album TEXT, album_id TEXT, duration INTEGER, cover TEXT
+        );
+        CREATE TABLE plays (track_id TEXT NOT NULL REFERENCES tracks(id), played_at INTEGER NOT NULL);
+        CREATE INDEX plays_by_track ON plays(track_id, played_at);
+        CREATE TABLE liked (position INTEGER PRIMARY KEY, track_id TEXT NOT NULL REFERENCES tracks(id));
+        CREATE TABLE reported_plays (track_id TEXT NOT NULL, reported_at INTEGER NOT NULL);
+        CREATE INDEX reported_plays_by_track ON reported_plays(track_id, reported_at);
+        INSERT INTO tracks VALUES ('a', 'Alpha', 'One', '[[\"UC1\",\"One\"]]', 'Alb', 'MPREb_1', 180, 'a.jpg');
+        INSERT INTO tracks VALUES ('b', 'Beta', 'Two', '[[null,\"Two\"],[\"UC2\",\"Feat\"]]', NULL, NULL, NULL, NULL);
+        INSERT INTO plays VALUES ('a', 100);
+        INSERT INTO plays VALUES ('a', 300);
+        INSERT INTO plays VALUES ('b', 200);
+        INSERT INTO liked VALUES (0, 'b');
+        INSERT INTO liked VALUES (1, 'a');
+        INSERT INTO reported_plays VALUES ('a', 350);
+    """)?
+}
+
+test "imports the Rust database idempotently" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-import")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let source = td.join("rust/library.db")?
+        std.sys.Fs.make_dir_all(td.join("rust")?)?
+        write_rust_source(source)?
+        let lib = Library.open_in(td.join("blood")?)?
+        defer Library.close(move lib)
+        let stats = lib.import_rust(source)?
+        assert stats.tracks == 2
+        assert stats.plays == 3
+        assert stats.liked == 2
+        assert stats.reported == 1
+        let recent = lib.recently_played(10)?
+        assert ids_of(recent) == ["a", "b"]
+        assert recent[0].title == "Alpha"
+        assert recent[0].album == Option.Some("Alb")
+        assert recent[0].album_id == Option.Some("MPREb_1")
+        assert recent[0].duration == Option.Some(180)
+        assert recent[0].artist_links[0].id == Option.Some("UC1")
+        assert recent[1].artist_links.len() == 2
+        assert recent[1].artist_links[0].id == Option.None
+        assert recent[1].artist_links[1].name == "Feat"
+        assert ids_of(lib.liked_tracks()?) == ["b", "a"]
+        let reports = lib.reported_since(0)?
+        assert reports.lookup("a") == Option.Some(350)
+        let pending = lib.unreported_plays(10)?
+        assert pending.len() == 1
+        assert pending[0].track.id == "b"
+        assert pending[0].played_at == 200
+        let again = lib.import_rust(source)?
+        assert again.tracks == 2
+        assert again.plays == 0
+        assert again.liked == 0
+        assert again.reported == 0
+        assert lib.recently_played(10)?.len() == 2
+    }
+}
+
+test "imports old schema source without artist links" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-import-old")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let source = td.join("old.db")?
+        let db = bsqlite.Database.open_writer(source, "")?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE tracks (id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL,
+                album TEXT, duration INTEGER, cover TEXT);
+            CREATE TABLE plays (track_id TEXT NOT NULL, played_at INTEGER NOT NULL);
+            CREATE TABLE liked (position INTEGER PRIMARY KEY, track_id TEXT NOT NULL);
+            CREATE TABLE reported_plays (track_id TEXT NOT NULL, reported_at INTEGER NOT NULL);
+            INSERT INTO tracks VALUES ('x', 'X', 'A', 'Old', 99, NULL);
+            INSERT INTO plays VALUES ('x', 55);
+            INSERT INTO liked VALUES (0, 'x');
+        """)?
+        let lib = Library.open_in(td.join("blood")?)?
+        defer Library.close(move lib)
+        let stats = lib.import_rust(source)?
+        assert stats.tracks == 1 && stats.plays == 1 && stats.liked == 1
+        let recent = lib.recently_played(5)?
+        assert recent.len() == 1 && recent[0].title == "X"
+        assert recent[0].artist_links.len() == 0
+    }
+}
+
+test "default path uses xdg and home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        assert library_path() == "/home/u/.local/share/ytm-blood/library.db"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
+        assert library_path() == "/xdg/ytm-blood/library.db"
+    }
+}
+
+test "now helpers record unix wall seconds" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ytm-lib-now")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let lib = Library.open_in(std.r#test.TempDir.path(td))?
+        defer Library.close(move lib)
+        let at = lib.record_play_now(test_track("now"))?
+        assert at >= 1_600_000_000
+        let reported = lib.mark_reported_now("now")?
+        assert reported >= at
+        assert lib.unreported_plays(5)?.len() == 0
+    }
+}

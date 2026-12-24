@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+repro.n_tests.horizontal wheel scrolls an overflowing row inside scroll (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in repro:repro.n_tests.horizontal wheel scrolls an overflowing row inside scroll#68fc12cb53a6 (pkg/repro/repro_n_tests.blood:40)
+1.00000000e+02 >= 1.00000000e+02
+
+  rerun: blood test 'repro.n_tests.horizontal wheel scrolls an overflowing row inside scroll' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

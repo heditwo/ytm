@@ -1,0 +1,516 @@
+namespace ytm.innertube
+
+pub const MIN_WATCH_SECONDS: f64 = 30.0
+pub const REPORT_UA: str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+pub const MUSIC_ORIGIN: str = "https://music.youtube.com"
+pub const CPN_LENGTH: u64 = 16
+priv const CPN_ALPHABET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+priv const HISTORY_PAGE_LIMIT: u64 = 20
+priv const HISTORY_LIMIT: u64 = 2_000
+
+@derive(Eq)
+pub struct Tracking {
+    pub playback_url: str
+    pub watchtime_url: str
+}
+
+pub fn query_param(url: str, name: str) -> Option<str> {
+    find_query_param(url, name)
+}
+
+priv fn query_f64(url: str, name: str) -> Option<f64> {
+    let .Some(raw) = find_query_param(url, name) else { return .None }
+    try {
+        let v = std.num.parse_f64(raw)?
+        if !std.f64.is_finite(v) || v < 0.0 { return .None }
+        .Some(v)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn allowed_stats_url(url: str) -> bool {
+    let scheme_end = url.find("://") catch {
+        NotFound {} => return false,
+    }
+    let scheme = std.text.lower(url[0..scheme_end].clone())
+    if scheme != "https" { return false }
+    let rest_start = scheme_end + 3
+    if rest_start >= url.len() { return false }
+    let rest: str = url[rest_start..url.len()].clone()
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            end = i
+            break
+        }
+    }
+    if end == 0 { return false }
+    let authority = rest[0..end]
+    if authority.contains("@") { return false }
+    let colon = authority.find(":") catch {
+        NotFound {} => authority.len(),
+    }
+    let host = if colon < authority.len() {
+        let port = authority[colon + 1..authority.len()]
+        if port != "443" { return false }
+        authority[0..colon]
+    } else {
+        authority
+    }
+    if host.len() == 0 { return false }
+    let lower = std.text.lower(host.clone())
+    if lower == "youtube.com" { return true }
+    lower.ends_with(".youtube.com")
+}
+
+pub fn tracking_from_value(response: std.json.Value) -> Option<Tracking> {
+    let .Some(tracking) = field(response, "playbackTracking") else { return .None }
+    let .Some(playback) = field(tracking, "videostatsPlaybackUrl") else { return .None }
+    let .Some(playback_url) = field_str(playback, "baseUrl") else { return .None }
+    if !allowed_stats_url(playback_url) { return .None }
+    let .Some(watchtime) = field(tracking, "videostatsWatchtimeUrl") else { return .None }
+    let .Some(watchtime_url) = field_str(watchtime, "baseUrl") else { return .None }
+    if !allowed_stats_url(watchtime_url) { return .None }
+    .Some(Tracking {
+        playback_url: playback_url,
+        watchtime_url: watchtime_url,
+    })
+}
+
+pub fn parse_tracking(text: str) -> Option<Tracking> {
+    let root = parse_json(text) catch {
+        Error.Transport { .. } => return .None,
+        Error.Status { .. } => return .None,
+        Error.Parse { .. } => return .None,
+        Error.Io { .. } => return .None,
+        Error.Process { .. } => return .None,
+        Error.Challenge { .. } => return .None,
+        Error.NotPlayable { .. } => return .None,
+        Error.NoStream { .. } => return .None,
+        Error.Action { .. } => return .None,
+    }
+    tracking_from_value(root)
+}
+
+pub fn tracking_length(t: Tracking) -> Option<f64> {
+    query_f64(t.playback_url, "len")
+}
+
+pub fn tracking_last_moment(t: Tracking) -> f64 {
+    let len = tracking_length(t) ?? 1.5
+    let moment = len - 1.0
+    if moment > 0.0 { moment } else { 0.0 }
+}
+
+priv fn watched_moment(t: Tracking, seconds_played: f64) -> f64 {
+    let seconds = if seconds_played > 0.0 { seconds_played } else { 0.0 }
+    if tracking_length(t) is .Some(len) {
+        if seconds >= len - 1.0 {
+            let last = len - 1.0
+            if last > 0.0 { return last }
+            return 0.0
+        }
+    }
+    seconds
+}
+
+pub fn should_send_watchtime(t: Tracking, seconds_played: f64) -> bool {
+    if seconds_played >= MIN_WATCH_SECONDS { return true }
+    if tracking_length(t) is .Some(len) {
+        return seconds_played > 0.0 && seconds_played >= len - 1.0
+    }
+    false
+}
+
+pub fn fmt_seconds(seconds: f64) -> str {
+    let raw = std.text.fmt_f64_fixed(seconds, 3)
+    let end = raw.len()
+    if raw.contains(".") {
+        while end > 1 && raw.byte(end - 1) == 48 {
+            end -= 1
+        }
+        if end > 1 && raw.byte(end - 1) == 46 {
+            end -= 1
+        }
+    }
+    let out: str = raw[0..end].clone()
+    if out.len() == 0 || out == "-0" {
+        return "0"
+    }
+    out
+}
+
+pub fn with_query_params(base: str, params: Vec<(str, str)>) -> str {
+    let frag_pos = base.rfind("#") catch {
+        NotFound {} => base.len(),
+    }
+    let has_frag = frag_pos < base.len()
+    let fragment: str = if has_frag { base[frag_pos..base.len()].clone() } else { "" }
+    let before_frag: str = if has_frag { base[0..frag_pos].clone() } else { base.clone() }
+    let q_pos = before_frag.find("?") catch {
+        NotFound {} => before_frag.len(),
+    }
+    let path: str = if q_pos < before_frag.len() {
+        before_frag[0..q_pos].clone()
+    } else {
+        before_frag.clone()
+    }
+    let query: str = if q_pos < before_frag.len() {
+        before_frag[q_pos + 1..before_frag.len()].clone()
+    } else {
+        ""
+    }
+    let out = path
+    out.push("?")
+    let added = false
+    for pair in query.split("&") {
+        if pair.len() == 0 { continue }
+        let eq = pair.find("=") catch {
+            NotFound {} => pair.len(),
+        }
+        let key = if eq < pair.len() { pair[0..eq] } else { pair[0..pair.len()] }
+        let skip = false
+        for (name, _) in params {
+            if name == key {
+                skip = true
+            }
+        }
+        if skip { continue }
+        if added { out.push("&") }
+        out.push(pair)
+        added = true
+    }
+    for (name, value) in params {
+        if added { out.push("&") }
+        out.push(name)
+        out.push("=")
+        out.push(percent_encode(value))
+        added = true
+    }
+    out.push(fragment)
+    out
+}
+
+pub fn playback_ping_url(t: Tracking, cpn: str) -> str {
+    let params: Vec<(str, str)> = [
+        ("ver", "2"),
+        ("c", "WEB_REMIX"),
+        ("cpn", cpn.clone()),
+        ("cmt", fmt_seconds(tracking_last_moment(t))),
+        ("el", "detailpage"),
+    ]
+    with_query_params(t.playback_url, params)
+}
+
+pub fn watchtime_ping_url(t: Tracking, cpn: str, seconds_played: f64, real_time: f64) -> str {
+    let end = fmt_seconds(watched_moment(t, seconds_played))
+    let real = if real_time > seconds_played { real_time } else { seconds_played }
+    let params: Vec<(str, str)> = [
+        ("ver", "2"),
+        ("c", "WEB_REMIX"),
+        ("cpn", cpn.clone()),
+        ("cmt", end.clone()),
+        ("el", "detailpage"),
+        ("st", "0"),
+        ("et", end.clone()),
+        ("rt", fmt_seconds(real)),
+    ]
+    with_query_params(t.watchtime_url, params)
+}
+
+pub fn new_cpn() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(16)?
+    let out = ""
+    for i in 0..bytes.len() {
+        let idx: u64 = (bytes[i] & 63).to_u64()
+        let ch: str = CPN_ALPHABET[idx..idx + 1].clone()
+        out.push(ch)
+    }
+    out
+}
+
+pub fn history_body() -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"browseId\":\"FEmusic_history\",\"params\":\"oggECgIIAQ%3D%3D\"}")
+    body
+}
+
+priv fn history_collect_shelf(shelf: std.json.Value, mut tracks: Vec<ytm.model.Track>) {
+    if field(shelf, "contents") is .Some(items) {
+        for i in 0..std.json.Value.len(items) {
+            if element(items, i) is .Some(item) {
+                if lib_parse_track(item) is .Some(track) {
+                    tracks.push(track)
+                }
+            }
+        }
+    }
+}
+
+priv fn history_section_list(sl: std.json.Value, mut tracks: Vec<ytm.model.Track>) -> Option<str> {
+    let token: Option<str> = .None
+    if field(sl, "continuations") is .Some(entries) {
+        if lib_continuation_entries(entries) is .Some(t) {
+            token = .Some(t)
+        }
+    }
+    if field(sl, "contents") is .Some(sections) {
+        for i in 0..std.json.Value.len(sections) {
+            if element(sections, i) is .Some(section) {
+                if shelf_from_section(section) is .Some(shelf) {
+                    history_collect_shelf(shelf, mut tracks)
+                    if token is .None {
+                        if lib_continuation_of(shelf) is .Some(t) {
+                            token = .Some(t)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    token
+}
+
+priv fn parse_history_page(text: str) -> (Vec<ytm.model.Track>, Option<str>) fails { Error } {
+    let root = parse_json(text)?
+    let tracks: Vec<ytm.model.Track> = []
+    let token: Option<str> = .None
+    if field(root, "continuationContents") is .Some(cc) {
+        if field(cc, "musicShelfContinuation") is .Some(shelf) {
+            history_collect_shelf(shelf, mut tracks)
+            if lib_continuation_of(shelf) is .Some(t) {
+                token = .Some(t)
+            }
+            return (tracks, token)
+        }
+        if field(cc, "sectionListContinuation") is .Some(sl) {
+            token = history_section_list(sl, mut tracks)
+            return (tracks, token)
+        }
+    }
+    if root_section_list(root) is .Some(sl) {
+        token = history_section_list(sl, mut tracks)
+    }
+    (tracks, token)
+}
+
+pub fn history(session: ytm.auth.Session) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
+    let out: Vec<ytm.model.Track> = []
+    let text = request("browse", history_body(), .Some(session.clone()))?
+    let (first, first_token) = parse_history_page(text)?
+    for t in first {
+        if out.len() >= HISTORY_LIMIT { break }
+        out.push(t.clone())
+    }
+    let token = first_token
+    let pages = 1u64
+    let seen: Vec<str> = []
+    while token is .Some(t) {
+        if pages >= HISTORY_PAGE_LIMIT || out.len() >= HISTORY_LIMIT { break }
+        if lib_list_has(seen, t) { break }
+        seen.push(t.clone())
+        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
+        let (more, next) = parse_history_page(more_text)?
+        for track in more {
+            if out.len() >= HISTORY_LIMIT { break }
+            out.push(track.clone())
+        }
+        token = next
+        pages += 1
+    }
+    out
+}
+
+priv fn history_item_video_id(ri: std.json.Value) -> Option<str> {
+    if field(ri, "playlistItemData") is .Some(pid) {
+        if field_str(pid, "videoId") is .Some(id) { return .Some(id) }
+    }
+    if field(ri, "navigationEndpoint") is .Some(ne) {
+        if field(ne, "watchEndpoint") is .Some(we) {
+            if field_str(we, "videoId") is .Some(id) { return .Some(id) }
+        }
+    }
+    .None
+}
+
+priv fn menu_item_text(menu_item: std.json.Value) -> str {
+    if field(menu_item, "text") is .Some(tv) {
+        if field(tv, "runs") is .Some(runs) {
+            if element(runs, 0) is .Some(run) {
+                if field_str(run, "text") is .Some(t) { return t }
+            }
+        }
+        if field_str(tv, "simpleText") is .Some(t) { return t }
+    }
+    ""
+}
+
+priv fn remove_token_from_renderer(ri: std.json.Value) -> Option<str> {
+    if field(ri, "menu") is .Some(menu) {
+        if field(menu, "menuRenderer") is .Some(renderer) {
+            if field(renderer, "items") is .Some(items) {
+                for i in 0..std.json.Value.len(items) {
+                    if element(items, i) is .Some(item) {
+                        if field(item, "menuServiceItemRenderer") is .Some(mi) {
+                            let is_remove = false
+                            if field(mi, "icon") is .Some(icon) {
+                                if field_str(icon, "iconType") is .Some(kind) {
+                                    if kind == "REMOVE_FROM_HISTORY" {
+                                        is_remove = true
+                                    }
+                                }
+                            }
+                            if !is_remove {
+                                let label = menu_item_text(mi)
+                                if std.text.eq_ignore_ascii_case(label, "Remove from history") {
+                                    is_remove = true
+                                }
+                            }
+                            if is_remove {
+                                if field(mi, "serviceEndpoint") is .Some(se) {
+                                    if field(se, "feedbackEndpoint") is .Some(fb) {
+                                        if field_str(fb, "feedbackToken") is .Some(token) {
+                                            if token.len() > 0 {
+                                                return .Some(token)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn remove_feedback_token(raw: str, track_id: str) -> Option<str> {
+    let root = parse_json(raw) catch {
+        Error.Transport { .. } => return .None,
+        Error.Status { .. } => return .None,
+        Error.Parse { .. } => return .None,
+        Error.Io { .. } => return .None,
+        Error.Process { .. } => return .None,
+        Error.Challenge { .. } => return .None,
+        Error.NotPlayable { .. } => return .None,
+        Error.NoStream { .. } => return .None,
+        Error.Action { .. } => return .None,
+    }
+    let .Some(sl) = root_section_list(root) else { return .None }
+    let .Some(sections) = field(sl, "contents") else { return .None }
+    for i in 0..std.json.Value.len(sections) {
+        if element(sections, i) is .Some(section) {
+            if field(section, "musicShelfRenderer") is .Some(shelf) {
+                if field(shelf, "contents") is .Some(items) {
+                    for j in 0..std.json.Value.len(items) {
+                        if element(items, j) is .Some(item) {
+                            if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
+                                if history_item_video_id(ri) is .Some(id) {
+                                    if id == track_id {
+                                        return remove_token_from_renderer(ri)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn remove_from_history(session: ytm.auth.Session, track_id: str) -> bool needs { http.Client, std.sys.Clock } fails { Error } {
+    let raw = request("browse", history_body(), .Some(session.clone()))?
+    if remove_feedback_token(raw, track_id) is .Some(token) {
+        let tokens: Vec<str> = []
+        tokens.push(token)
+        let _ = request("feedback", feedback_body(tokens), .Some(session.clone()))?
+        return true
+    }
+    false
+}
+
+pub fn cookie_header(raw: str) -> Option<str> {
+    let pairs: Vec<str> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() == 0 { continue }
+        let bare = if line.starts_with("#HttpOnly_") {
+            line[10..line.len()].clone()
+        } else {
+            line.clone()
+        }
+        if bare.starts_with("#") { continue }
+        let fields = bare.split("\t")
+        if fields.len() != 7 { continue }
+        if fields[0] != ".youtube.com" { continue }
+        if !std.text.eq_ignore_ascii_case(fields[1], "true") { continue }
+        if fields[2] != "/" { continue }
+        let name = fields[5]
+        let value = fields[6]
+        if name.len() == 0 { continue }
+        pairs.push("${name}=${value}")
+    }
+    if pairs.len() == 0 { return .None }
+    .Some(std.text.join(pairs, "; "))
+}
+
+pub fn send_ping(url: str, cookie: str, user_agent: str) -> u16 needs { http.Client } fails { Error } {
+    if !allowed_stats_url(url) {
+        fail Error.Transport { detail: "untrusted stats url: ${url}" }
+    }
+    let ua = if user_agent.len() == 0 { REPORT_UA.clone() } else { user_agent.clone() }
+    let req = http.ClientRequest.get(url)
+    req = add_header(move req, "user-agent", ua)?
+    req = add_header(move req, "cookie", cookie)?
+    req = add_header(move req, "origin", MUSIC_ORIGIN)?
+    req = add_header(move req, "referer", "https://music.youtube.com/")?
+    let res = http.Client.execute(req) catch {
+        _ => fail Error.Transport { detail: "ping request failed" },
+    }
+    res.status
+}
+
+priv fn tracking_body(video_id: str, sts: u32) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(.None))
+    body.push(",\"videoId\":")
+    body.push(std.json.encode(video_id))
+    body.push(",\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":$sts,\"html5Preference\":\"HTML5_PREF_WANTS\"}},\"contentCheckOk\":true,\"racyCheckOk\":true}")
+    body
+}
+
+/// The stats links of a song, which belong to the account that asks.
+priv fn request_tracking(session: ytm.auth.Session, video_id: str, sts: u32) -> Option<Tracking> needs { http.Client, std.sys.Clock } fails { Error } {
+    parse_tracking(request("player", tracking_body(video_id, sts), .Some(session.clone()))?)
+}
+
+pub fn fetch_tracking(session: ytm.auth.Session, video_id: str) -> Option<Tracking> needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    try { request_tracking(session, video_id, load_player()?.sts)? } catch { _ => .None }
+}
+
+pub fn report_playback(t: Tracking, cpn: str, cookie: str, user_agent: str) -> u16 needs { http.Client } fails { Error } {
+    let url = playback_ping_url(t, cpn)
+    let status = send_ping(url, cookie, user_agent)?
+    status
+}
+
+pub fn report_watchtime(
+    t: Tracking,
+    cpn: str,
+    seconds_played: f64,
+    real_time: f64,
+    cookie: str,
+    user_agent: str,
+) -> Option<u16> needs { http.Client } fails { Error } {
+    if !should_send_watchtime(t, seconds_played) { return .None }
+    let url = watchtime_ping_url(t, cpn, seconds_played, real_time)
+    let status = send_ping(url, cookie, user_agent)?
+    .Some(status)
+}

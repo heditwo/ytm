@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+repro.m_tests.ui.Font exposes a line height control (depth 0, Direct) unprepared
+refused repro.m_tests.ui.Font exposes a line height control: [check] rejected extra_struct_field: line_height (repro.m_tests.ui.Font exposes a line height control) at pkg/repro_m/repro_m_tests.blood:4:48 (expr 2)
+ --> pkg/repro_m/repro_m_tests.blood:4:48
+  |
+4 |     let f = ui.Font { scale: 1.0, line_height: 1.25 }
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

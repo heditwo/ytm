@@ -1,0 +1,35 @@
+namespace repro.e_tests
+
+@derive(Copy, Eq)
+enum Msg { Row }
+
+@derive(Copy)
+struct App { clicks: u64 = 0u64 }
+
+fn draw(_s: App, mut v: ui.View<Msg>) {
+    v.col("row", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 60.0 } }, |mut v| {
+        v.label("Item")
+    })
+    v.on_click(.Row)
+}
+
+fn on(mut s: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m { Msg.Row => s.clicks += 1u64 }
+    cmds
+}
+
+fn click_at(mut w: ui.Scene<Msg>, mut app: App, x: f32, y: f32) {
+    w.input_with(mut app, .Move { x, y }, draw, on)
+    w.input_with(mut app, .Down { x, y }, draw, on)
+    w.input_with(mut app, .Up { x, y }, draw, on)
+}
+
+test "on_click after a closed col row should target the container, not its label" {
+    let app = App {}
+    let w = ui.Scene.open<Msg>(64u64, 200.0, 60.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    click_at(mut w, mut app, 100.0, 45.0)
+    assert app.clicks == 1u64
+}

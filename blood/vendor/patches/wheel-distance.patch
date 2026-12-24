@@ -1,0 +1,164 @@
+diff -ruN a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+--- a/vendor/ui/linux/wayland_linux.c	2026-12-23 14:04:01.389014042 -0500
++++ b/vendor/ui/linux/wayland_linux.c	2026-12-23 14:23:58.190654851 -0500
+@@ -491,13 +491,15 @@
+     s->ptr_axis_seen[ix] = true;
+     s->ptr_axis_smooth[ix] = wl_fixed_to_double(v);
+ }
++// Chromium's distance on Linux, and Rune's.
++#define WHEEL_NOTCH_POINTS 120.0
+ static int32_t clamp_axis_wheel120(int32_t v) {
+     return v > 120000 ? 120000 : (v < -120000 ? -120000 : v);
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) {
+     (void)p;
+     LinuxShell *s = d;
+-    const double smooth_mul = s->axis_fine ? 1.0 : 2.4;
++    const double smooth_mul = s->axis_fine ? 1.0 : WHEEL_NOTCH_POINTS / 10.0;
+     double dx = 0.0, dy = 0.0;
+     bool any = false, precise = false;
+     for (uint32_t ix = 0u; ix < 2u; ix++) {
+@@ -506,7 +508,7 @@
+         if (!has_axis && !has_wheel) continue;
+         double delta = 0.0;
+         if (has_wheel) {
+-            delta = -(double)s->ptr_axis_wheel120[ix] * (24.0 / 120.0);
++            delta = -(double)s->ptr_axis_wheel120[ix] * (WHEEL_NOTCH_POINTS / 120.0);
+         } else if (has_axis) {
+             delta = -s->ptr_axis_smooth[ix] * smooth_mul;
+             if (s->axis_fine) precise = true;
+diff -ruN a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
+--- a/vendor/ui/linux/x11_linux.c	2026-12-23 14:04:01.389133667 -0500
++++ b/vendor/ui/linux/x11_linux.c	2026-12-23 14:04:07.923837727 -0500
+@@ -1080,7 +1080,7 @@
+ }
+ static inline bool x11_button_scroll(uint32_t detail, uint16_t state, int32_t *a, int32_t *b, uint32_t *mods) {
+     if (detail < 4u || detail > 7u) return false;
+-    int32_t step = 24 * 16;
++    int32_t step = 120 * 16;
+     if (a) *a = 0;
+     if (b) *b = 0;
+     if (detail == 4u) { if (b) *b = step; }
+diff -ruN a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
+--- a/vendor/ui/linux_shell_tests.blood	2026-12-23 14:23:58.162663778 -0500
++++ b/vendor/ui/linux_shell_tests.blood	2026-12-23 14:23:58.190005294 -0500
+@@ -2931,16 +2931,16 @@
+     static char key_state_marker;
+     s.xkb_st = (struct xkb_state *)(void *)&key_state_marker;
+ 
+-    // Smooth vertical wheel: 10 points * 2.4 = 24 pt down -> b = -24 * 16.
++    // Smooth vertical wheel: 10 points * 12 = 120 pt down -> b = -120 * 16.
+     ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(10.0));
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != 0 || g_events[0].b != -384 || g_events[0].mods != 0u) return 1;
++    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != 0 || g_events[0].b != -1920 || g_events[0].mods != 0u) return 1;
+     reset_events();
+ 
+-    // Smooth horizontal wheel: 5 points * 2.4 = 12 pt right -> a = -12 * 16.
++    // Smooth horizontal wheel: 5 points * 12 = 60 pt right -> a = -60 * 16.
+     ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(5.0));
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != -192 || g_events[0].b != 0 || g_events[0].mods != 0u) return 2;
++    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != -960 || g_events[0].b != 0 || g_events[0].mods != 0u) return 2;
+     reset_events();
+ 
+     // Both axes in one frame combine into one event; Shift and Ctrl modifiers ride along.
+@@ -2948,7 +2948,7 @@
+     ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(10.0));
+     ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(10.0));
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].a != -384 || g_events[0].b != -384 || g_events[0].mods != (MOD_SHIFT | MOD_PRIMARY)) return 3;
++    if (g_n != 1 || g_events[0].a != -1920 || g_events[0].b != -1920 || g_events[0].mods != (MOD_SHIFT | MOD_PRIMARY)) return 3;
+     reset_events();
+ 
+     // Touchpad finger scroll is precise: 1 px = 1 pt and UI_WHEEL_PRECISE is set.
+@@ -2965,23 +2965,23 @@
+     ptr_frame(&s, NULL);
+     if (g_n != 0) return 5;
+ 
+-    // axis_discrete takes precedence over the smooth value and uses 24 pt per notch.
++    // axis_discrete takes precedence over the smooth value and uses 120 pt per notch.
+     g_mods = 0u;
+     ptr_discrete(&s, NULL, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -2);
+     ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(1.0));
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].a != 768 || g_events[0].b != 0) return 6;
++    if (g_n != 1 || g_events[0].a != 3840 || g_events[0].b != 0) return 6;
+     reset_events();
+ 
+ #if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+-    // High-resolution wheel: 30/120 notch = 6 pt, 120/120 notch = 24 pt.
++    // High-resolution wheel: 30/120 notch = 30 pt, 120/120 notch = 120 pt.
+     ptr_value120(&s, NULL, WL_POINTER_AXIS_VERTICAL_SCROLL, 30);
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].b != -96 || g_events[0].a != 0) return 7;
++    if (g_n != 1 || g_events[0].b != -480 || g_events[0].a != 0) return 7;
+     reset_events();
+     ptr_value120(&s, NULL, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -120);
+     ptr_frame(&s, NULL);
+-    if (g_n != 1 || g_events[0].a != 384 || g_events[0].b != 0) return 8;
++    if (g_n != 1 || g_events[0].a != 1920 || g_events[0].b != 0) return 8;
+     reset_events();
+ #endif
+ 
+@@ -2993,12 +2993,12 @@
+     // X11 core buttons 4/5 vertical, 6/7 horizontal, with modifier state in HostEvent.mods bits.
+     int32_t a = 0, b = 0;
+     uint32_t m = 0u;
+-    if (!x11_button_scroll(4u, 0u, &a, &b, &m) || a != 0 || b != 384 || m != 0u) return 20;
+-    if (!x11_button_scroll(5u, 0u, &a, &b, &m) || a != 0 || b != -384 || m != 0u) return 21;
+-    if (!x11_button_scroll(6u, 0u, &a, &b, &m) || a != 384 || b != 0 || m != 0u) return 22;
+-    if (!x11_button_scroll(7u, 0u, &a, &b, &m) || a != -384 || b != 0 || m != 0u) return 23;
++    if (!x11_button_scroll(4u, 0u, &a, &b, &m) || a != 0 || b != 1920 || m != 0u) return 20;
++    if (!x11_button_scroll(5u, 0u, &a, &b, &m) || a != 0 || b != -1920 || m != 0u) return 21;
++    if (!x11_button_scroll(6u, 0u, &a, &b, &m) || a != 1920 || b != 0 || m != 0u) return 22;
++    if (!x11_button_scroll(7u, 0u, &a, &b, &m) || a != -1920 || b != 0 || m != 0u) return 23;
+     uint16_t st = (uint16_t)(XCB_KEY_BUT_MASK_SHIFT | XCB_KEY_BUT_MASK_CONTROL | XCB_KEY_BUT_MASK_MOD_1 | XCB_KEY_BUT_MASK_MOD_4);
+-    if (!x11_button_scroll(4u, st, &a, &b, &m) || b != 384 || m != (MOD_SHIFT | MOD_PRIMARY | MOD_ALT | MOD_SUPER)) return 24;
++    if (!x11_button_scroll(4u, st, &a, &b, &m) || b != 1920 || m != (MOD_SHIFT | MOD_PRIMARY | MOD_ALT | MOD_SUPER)) return 24;
+     if (x11_button_scroll(1u, st, &a, &b, &m)) return 25;
+     if (x11_button_scroll(8u, st, &a, &b, &m)) return 26;
+     return 0;
+diff -ruN a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+--- a/vendor/ui/win/shell_win.c	2026-12-23 14:04:01.388014043 -0500
++++ b/vendor/ui/win/shell_win.c	2026-12-23 14:04:07.923157444 -0500
+@@ -578,6 +578,21 @@
+     return ((GetKeyState(VK_CONTROL) & 0x8000) != 0) && ((GetKeyState(VK_RMENU) & 0x8000) != 0);
+ }
+ 
++// Points for one wheel notch from the user's mouse settings, with Chromium's 100/3 points per line.
++// Read for each event, so a change in Settings applies at once.
++static double wheel_notch_points(HWND hwnd, bool horizontal) {
++    UINT count = horizontal ? 1u : 3u;
++    UINT fallback = count;
++    if (!SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0, &count, 0)) count = fallback;
++    if (!horizontal && count == WHEEL_PAGESCROLL) {
++        RECT client = { 0 };
++        UINT dpi = GetDpiForWindow(hwnd);
++        if (GetClientRect(hwnd, &client) && dpi != 0u) return (double)client.bottom * 96.0 / (double)dpi * 0.875;
++        count = fallback;
++    }
++    return (double)count * 100.0 / 3.0;
++}
++
+ static uint32_t win_current_mods(void) {
+     uint32_t m = 0u;
+     if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) m |= UI_MOD_CMD;
+@@ -1466,7 +1481,7 @@
+ 
+         case WM_MOUSEWHEEL: {
+             short delta = (short)HIWORD(wp);
+-            double dy = ((double)delta / (double)WHEEL_DELTA) * 24.0;
++            double dy = ((double)delta / (double)WHEEL_DELTA) * wheel_notch_points(hwnd, false);
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_SCROLL,
+                 .mods = win_current_mods(),
+@@ -1479,7 +1494,7 @@
+ 
+         case WM_MOUSEHWHEEL: {
+             short delta = (short)HIWORD(wp);
+-            double dx = -((double)delta / (double)WHEEL_DELTA) * 24.0;
++            double dx = -((double)delta / (double)WHEEL_DELTA) * wheel_notch_points(hwnd, true);
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_SCROLL,
+                 .mods = win_current_mods(),

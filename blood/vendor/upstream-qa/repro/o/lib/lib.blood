@@ -1,0 +1,5 @@
+namespace lib
+
+pub fn call_generic<T, R, F>(value: T, f: F) -> R {
+    f(value)
+}

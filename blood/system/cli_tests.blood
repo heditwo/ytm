@@ -1,0 +1,153 @@
+namespace ytm.system
+
+priv fn stub_http_empty() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+}
+
+test "CLI help, unknown command and usage errors" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        Native.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        http.Client.Stub(stub_http_empty()),
+        http.LiteralLookup,
+    } {
+        assert run(Vec.new()) is Option.None
+        assert run(["not-a-command"]) is Option.None
+        assert run(["help"]) == Option.Some(0u8)
+        let usage = std.sys.Stdio.Capture.stdout_text()?
+        assert usage.contains("ytm login [cookies.txt]")
+        assert usage.contains("ytm uninstall [--purge]")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(["login", "a", "b"]) == Option.Some(1u8)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: ytm login [cookies.txt]")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(["uninstall", "--force"]) == Option.Some(1u8)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: ytm uninstall [--purge]")
+    }
+}
+
+test "CLI login from cookies.txt filters expired cookies and logout clears session" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        Native.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        http.Client.Stub(stub_http_empty()),
+        http.LiteralLookup,
+    } {
+        let root = "/tmp/opencode/ytm-cli-login-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Env.Test.set("XDG_DATA_HOME", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "${root}/cache")
+        std.sys.Fs.make_dir_all(root)?
+        let jar = "${root}/import.txt"
+        let text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tok\n.youtube.com\tTRUE\t/\tTRUE\t1\tOLD\texpired\n.google.com\tTRUE\t/\tTRUE\t0\tGID\tno\n"
+        std.sys.Fs.write(jar, std.bytes.of_str(text))?
+        assert run(["login", jar.clone()]) == Option.Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == "Signed in.\n"
+        let stored = ytm.auth.cookies_write_path()
+        let stored_text = std.sys.Fs.read_text(stored)?
+        assert stored_text.contains("SID\tok") && !stored_text.contains("OLD") && !stored_text.contains("google.com")
+        assert std.sys.Fs.stat(stored)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.stat(ytm.auth.data_dir())?.mode & 0o777 == 0o700
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(["logout"]) == Option.Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == "Signed out.\n"
+        assert !(std.sys.Fs.exists(stored)?)
+    }
+}
+
+test "CLI install and uninstall --purge use HOME and XDG directories" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        Native.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        http.Client.Stub(stub_http_empty()),
+        http.LiteralLookup,
+    } {
+        let root = "/tmp/opencode/ytm-cli-install-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let patch = std.sys.EnvPatch.new()
+            .set("HOME", root)?
+            .set("XDG_DATA_HOME", "${root}/data")?
+            .set("XDG_CACHE_HOME", "${root}/cache")?
+        provide { std.sys.Env.Overlay(move patch) } {
+            assert run(["install"]) == Option.Some(0u8)
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Installed to ${root}/.local/bin/ytm.")
+            let bin = "${root}/.local/bin/ytm"
+            let desktop = "${root}/data/applications/io.github.heditwo.ytm.desktop"
+            let icon = "${root}/data/icons/hicolor/scalable/apps/io.github.heditwo.ytm.svg"
+            assert std.sys.Fs.exists(bin)?
+            assert std.sys.Fs.stat(bin)?.mode & 0o777 == 0o755
+            assert std.sys.Fs.read_text(desktop)? == DESKTOP_ENTRY
+            assert std.sys.Fs.read_text(icon)? == ICON_SVG
+            std.sys.Fs.make_dir_all("${root}/data/ytm-blood")?
+            std.sys.Fs.write("${root}/data/ytm-blood/cookies.txt", std.bytes.of_str("secret"))?
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(["uninstall", "--purge"]) == Option.Some(0u8)
+            assert std.sys.Stdio.Capture.stdout_text()? == "Uninstalled ytm. Data removed.\n"
+            assert !(std.sys.Fs.exists(bin)?)
+            assert !(std.sys.Fs.exists(desktop)?)
+            assert !(std.sys.Fs.exists(icon)?)
+            assert !(std.sys.Fs.exists("${root}/data/ytm-blood")?)
+        }
+    }
+}
+
+test "CLI update reports up to date from an offline stub" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        Native.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        http.Client.Stub(stub_update_old()),
+        http.LiteralLookup,
+    } {
+        let patch = std.sys.EnvPatch.new().set("YTM_UPDATE_URL", "http://example.test/releases/latest")?
+        provide { std.sys.Env.Overlay(move patch) } {
+            assert run(["update"]) == Option.Some(0u8)
+            assert std.sys.Stdio.Capture.stdout_text()? == "ytm 0.1.0 is up to date.\n"
+        }
+    }
+}
+
+priv fn stub_update_old() -> http.ClientStubConfig {
+    let json = r#"{"tag_name":"v0.0.1","draft":false,"prerelease":false,"assets":[]}"#
+    http.ClientStubConfig.empty().with_route(
+        http.StubRoute.ok(http.Method.Get, http.StubMatch.Url { url: "http://example.test/releases/latest" }, 200u16, http.ClientHeaders.new(), std.bytes.of_str(json))
+    )
+}

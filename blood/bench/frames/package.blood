@@ -1,0 +1,13 @@
+Package {
+    name: "bench.frames"
+    version: "0.1.0"
+    entry: "bench.frames.main"
+    deps: [
+        Dep { name: "ytm", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ytm.model" }
+        Dep { name: "ytm.theme" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

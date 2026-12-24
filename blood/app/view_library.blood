@@ -1,0 +1,62 @@
+namespace ytm
+
+fn lib_page_inner_w<Msg>(mut v: ui.View<Msg>) -> f32 {
+    let cw = v.vp().w - 588.0
+    if cw > 100.0 { cw } else { 300.0 }
+}
+
+pub fn lib_track_page(s: AppState, title: str, hint: str, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    v.col("track-page", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+        v.row(
+            "page-heading",
+            ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 8.0 }
+            },
+            |mut v| {
+                let st = v.style(ui.Style { font: ytm.theme.font(22.0, 700u16), color: .Some(pal.text) })
+                let shown = ytm.theme.fit_text(mut v, title, ytm.theme.font(22.0, 700u16), lib_page_inner_w(mut v) - 48.0)
+                v.label_styled(shown, st)
+            },
+        )
+        if s.browse_tracks.is_empty() {
+            v.col(
+                "empty",
+                ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center },
+                |mut v| {
+                    let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
+                    v.label_styled(hint, st)
+                },
+            )
+        } else {
+            let inner = lib_page_inner_w(mut v) - 48.0
+            let text_w = if inner > 260.0 { inner - 142.0 } else { 160.0 }
+            let total = s.browse_tracks.len()
+            let list_h = list_view_h(.Page, v.vp().h)
+            let at = list_at(s, .Page, total, list_h)
+            v.list(
+                "list-scroll",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    min_h: 0.0
+                    pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 }
+                },
+                at,
+                |mut v| {
+                    for i in at.first..at.end {
+                        track_row(mut v, s, s.browse_tracks[i], i, text_w, true, Msg.PlayBrowseAt { index: i }, .List, "", .Page)
+                    }
+                },
+            )
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                match ev.kind {
+                    .Wheel { dy, .. } => ui.Reply.Send(Msg.ListScroll { list: .Page, dy: dy, view_h: list_h }),
+                    _ => ui.Reply.Pass,
+                }
+            })
+        }
+    })
+}

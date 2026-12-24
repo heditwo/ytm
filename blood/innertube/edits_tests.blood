@@ -1,0 +1,274 @@
+namespace ytm.innertube
+
+priv fn edit_test_session() -> ytm.auth.Session {
+    ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") }
+}
+
+priv fn edit_ok_cfg() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(r#"{"responseContext":{}}"#),
+    })
+}
+
+test "rating endpoints and bodies match expected json" {
+    assert rating_endpoint(.Like) == "like/like"
+    assert rating_endpoint(.Dislike) == "like/dislike"
+    assert rating_endpoint(.Unrated) == "like/removelike"
+    assert rate_body(.Video { id: "abc" }) == r#"{"target":{"videoId":"abc"}}"#
+    assert rate_body(.Playlist { id: "PL123" }) == r#"{"target":{"playlistId":"PL123"}}"#
+    assert rate_video_body("v1") == r#"{"target":{"videoId":"v1"}}"#
+    assert rate_playlist_body("OLAK1") == r#"{"target":{"playlistId":"OLAK1"}}"#
+}
+
+test "feedback and channel bodies match expected json" {
+    let tokens: Vec<str> = ["tok1", "tok2"]
+    assert feedback_body(tokens) == r#"{"feedbackTokens":["tok1","tok2"]}"#
+    let empty: Vec<str> = []
+    assert feedback_body(empty) == r#"{"feedbackTokens":[]}"#
+    assert subscribe_body("UC1") == r#"{"channelIds":["UC1"]}"#
+    assert unsubscribe_body("UC1") == r#"{"channelIds":["UC1"]}"#
+    let ids: Vec<str> = ["UC1", "UC2"]
+    assert channel_ids_body(ids) == r#"{"channelIds":["UC1","UC2"]}"#
+}
+
+test "playlist edit bodies match expected json" {
+    assert add_to_playlist_body("PL123", "vid") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid"}]}"#
+    assert remove_from_playlist_body("PL123", "vid", "set-1") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#
+    assert move_playlist_item_body("PL123", "set-2", .Some("set-1")) == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#
+    assert move_playlist_item_body("PL123", "set-2", .None) == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2"}]}"#
+    let none: Vec<str> = []
+    assert create_playlist_body("Mix", "PRIVATE", none) == r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE"}"#
+    let videos: Vec<str> = ["a", "b"]
+    assert create_playlist_body("Mix", "PRIVATE", videos) == r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#
+    assert rename_playlist_body("PL123", "New name") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#
+    assert delete_playlist_body("PL123") == r#"{"playlistId":"PL123"}"#
+}
+
+test "playlist titles are trimmed and validated" {
+    assert validate_playlist_title("  Road trip  ") is .Some("Road trip")
+    assert validate_playlist_title("   ") is .None
+    assert validate_playlist_title("bad <name>") is .None
+    assert validate_playlist_title("bad >name") is .None
+}
+
+test "write responses are checked for errors and failed statuses" {
+    assert check_write_response("like/like", r#"{"responseContext":{}}"#) is .Ok
+    assert check_write_response("browse/edit_playlist", r#"{"status":"STATUS_SUCCEEDED"}"#) is .Ok
+    let failed = check_write_response("browse/edit_playlist", r#"{"status":"STATUS_FAILED"}"#)
+    assert failed is .Rejected { detail: "browse/edit_playlist failed: STATUS_FAILED" }
+    let message = check_write_response("like/like", r#"{"error":{"message":"Unauthorized"}}"#)
+    assert message is .Rejected { detail: "Unauthorized" }
+    let confirm = check_write_response("like/like", r#"{"actions":[{"showEngagementPanelEndpoint":{}}]}"#)
+    assert confirm is .Rejected { detail: "confirmation required by YouTube" }
+    let malformed = check_write_response("like/like", "not json")
+    assert malformed is .Rejected { detail: "bad reply from like/like" }
+}
+
+test "extracts save and remove feedback tokens from a track menu" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/library_feedback.json")?
+        assert library_feedback_token(text, "vid_fb", true) is .Some("SYNTHETIC_ADD_TOKEN")
+        assert library_feedback_token(text, "vid_fb", false) is .Some("SYNTHETIC_REMOVE_TOKEN")
+        assert library_feedback_token(text, "missing", true) is .None
+        assert library_feedback_token("not json", "vid_fb", true) is .None
+    }
+}
+
+test "like posts the expected endpoint, body and headers" {
+    let cfg = edit_ok_cfg()
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let _ = like(session, "vid1")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        let req = sent[0]
+        assert req.method == http.Method.Post
+        assert req.url == "https://music.youtube.com/youtubei/v1/like/like?prettyPrint=false"
+        assert req.headers.get("cookie") is .Some("SID=fake")
+        assert req.headers.get("content-type") is .Some("application/json")
+        assert req.headers.get("origin") is .Some("https://music.youtube.com")
+        assert req.headers.get("x-goog-authuser") is .Some("0")
+        assert req.headers.get("x-youtube-client-name") is .Some("67")
+        let auth = req.headers.get("authorization") ?? ""
+        assert auth.starts_with("SAPISIDHASH ")
+        match req.body {
+            http.ClientBody.Json { data } => assert data == r#"{"target":{"videoId":"vid1"}}"#,
+            _ => assert false,
+        }
+    }
+}
+
+test "dislike and remove like use their own endpoints" {
+    let cfg = edit_ok_cfg()
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = edit_test_session()
+        let _ = dislike(session, "vid1")?
+        let _ = remove_like(session, "vid1")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].url == "https://music.youtube.com/youtubei/v1/like/dislike?prettyPrint=false"
+        assert sent[1].url == "https://music.youtube.com/youtubei/v1/like/removelike?prettyPrint=false"
+    }
+}
+
+test "playlist and library edits post to the expected endpoints" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/playlist/create" }, 200u16, r#"{"playlistId":"PLnew"}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/playlist/delete" }, 200u16, r#"{"status":"STATUS_SUCCEEDED"}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse/edit_playlist" }, 200u16, r#"{"status":"STATUS_SUCCEEDED"}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/feedback" }, 200u16, r#"{"responseContext":{}}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/subscription/subscribe" }, 200u16, r#"{}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/subscription/unsubscribe" }, 200u16, r#"{}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/like/like" }, 200u16, r#"{}"#))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/like/removelike" }, 200u16, r#"{}"#))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = edit_test_session()
+        let videos: Vec<str> = ["a", "b"]
+        let id = create_playlist(session, "  Mix  ", "PRIVATE", videos)?
+        assert id == "PLnew"
+        let _ = rename_playlist(session, "PLnew", "New name")?
+        let _ = add_to_playlist(session, "PLnew", "vid")?
+        let _ = remove_from_playlist(session, "PLnew", "vid", "set-1")?
+        let _ = move_playlist_item(session, "PLnew", "set-2", .Some("set-1"))?
+        let _ = delete_playlist(session, "PLnew")?
+        let _ = subscribe(session, "UC1")?
+        let _ = unsubscribe(session, "UC1")?
+        let tokens: Vec<str> = ["tok1"]
+        let _ = edit_library_feedback(session, tokens)?
+        let _ = add_playlist_to_library(session, "OLAK1")?
+        let _ = remove_playlist_from_library(session, "OLAK1")?
+        let _ = add_album_to_library(session, "OLAK2")?
+        let _ = remove_album_from_library(session, "OLAK2")?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 13
+        let paths = [
+            "/youtubei/v1/playlist/create",
+            "/youtubei/v1/browse/edit_playlist",
+            "/youtubei/v1/browse/edit_playlist",
+            "/youtubei/v1/browse/edit_playlist",
+            "/youtubei/v1/browse/edit_playlist",
+            "/youtubei/v1/playlist/delete",
+            "/youtubei/v1/subscription/subscribe",
+            "/youtubei/v1/subscription/unsubscribe",
+            "/youtubei/v1/feedback",
+            "/youtubei/v1/like/like",
+            "/youtubei/v1/like/removelike",
+            "/youtubei/v1/like/like",
+            "/youtubei/v1/like/removelike",
+        ]
+        let bodies = [
+            r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#,
+            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#,
+            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid"}]}"#,
+            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#,
+            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#,
+            r#"{"playlistId":"PLnew"}"#,
+            r#"{"channelIds":["UC1"]}"#,
+            r#"{"channelIds":["UC1"]}"#,
+            r#"{"feedbackTokens":["tok1"]}"#,
+            r#"{"target":{"playlistId":"OLAK1"}}"#,
+            r#"{"target":{"playlistId":"OLAK1"}}"#,
+            r#"{"target":{"playlistId":"OLAK2"}}"#,
+            r#"{"target":{"playlistId":"OLAK2"}}"#,
+        ]
+        for i in 0..sent.len() {
+            let req = sent[i]
+            assert req.method == http.Method.Post
+            assert req.url == "https://music.youtube.com${paths[i]}?prettyPrint=false"
+            match req.body {
+                http.ClientBody.Json { data } => assert data == bodies[i],
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "edit failures surface server messages and bad replies" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(r#"{"error":{"message":"Unauthorized"}}"#),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = edit_test_session()
+        let detail = ""
+        let failed = try {
+            let _ = like(session, "v")?
+            false
+        } catch {
+            Error.Action { detail: d } => {
+                detail = d
+                true
+            }
+            Error.Parse { .. } => false,
+            Error.Transport { .. } => false,
+            Error.Status { .. } => false,
+            Error.Io { .. } => false,
+            Error.Process { .. } => false,
+            Error.Challenge { .. } => false,
+            Error.NotPlayable { .. } => false,
+            Error.NoStream { .. } => false,
+        }
+        assert failed
+        assert detail == "Unauthorized"
+    }
+}
+
+test "create playlist rejects invalid titles and replies without an id" {
+    let cfg = edit_ok_cfg()
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = edit_test_session()
+        let empty: Vec<str> = []
+        let rejected = try {
+            let _ = create_playlist(session, " <bad> ", "PRIVATE", empty)?
+            false
+        } catch {
+            Error.Parse { .. } => true,
+            Error.Transport { .. } => false,
+            Error.Status { .. } => false,
+            Error.Io { .. } => false,
+            Error.Process { .. } => false,
+            Error.Challenge { .. } => false,
+            Error.NotPlayable { .. } => false,
+            Error.NoStream { .. } => false,
+            Error.Action { .. } => false,
+        }
+        assert rejected
+        assert http.ClientStubCtrl.request_count() == 0
+        let no_id = try {
+            let _ = create_playlist(session, "Fine", "PRIVATE", empty)?
+            false
+        } catch {
+            Error.Parse { detail } => detail == "no playlist id in reply",
+            Error.Transport { .. } => false,
+            Error.Status { .. } => false,
+            Error.Io { .. } => false,
+            Error.Process { .. } => false,
+            Error.Challenge { .. } => false,
+            Error.NotPlayable { .. } => false,
+            Error.NoStream { .. } => false,
+            Error.Action { .. } => false,
+        }
+        assert no_id
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "replaceable endpoints accept unsubscribe lists" {
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(r#"{}"#),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = edit_test_session()
+        let ids: Vec<str> = ["UC1", "UC2"]
+        let _ = unsubscribe_artists(session, ids)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].url == "https://music.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false"
+        match sent[0].body {
+            http.ClientBody.Json { data } => assert data == r#"{"channelIds":["UC1","UC2"]}"#,
+            _ => assert false,
+        }
+    }
+}
