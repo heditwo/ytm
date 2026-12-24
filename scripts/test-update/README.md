@@ -10,14 +10,9 @@ Nothing here changes the main checkout or the host's ytm installation.
   the release assets, and `SHA256SUMS`. Download URLs in the JSON point back at
   the server using the request's `Host` header, so the VM reaches them through
   `http://10.0.2.2:<port>`. Supports `Range` and logs every request.
-- `build-packages.sh <version>...`: copies the current working tree (including
-  uncommitted changes) to the scratch git worktree
-  `~/Work/worktrees/ytm/update-test`, sets `[workspace.package].version`, and
-  runs `scripts/package-windows.sh` once per version. Outputs go to
-  `~/Work/worktrees/ytm/update-test-out/v<version>/` with the zip, per-file
-  SHA-256 files and a build log. `libmpv-2.dll`, `yt-dlp.exe` and `qjs.exe` are
-  reused from the main tree's `target/windows-deps`, and the first build seeds
-  the scratch target directory from the main tree's Windows release target.
+- `prepare-packages.sh <old> <new> [zip]`: downloads the published old version and
+  takes a local zip as the new one. Output: `~/Work/worktrees/ytm/update-test-out/v<version>/`
+  with the zip and SHA-256 files.
 - `vm.sh`: SSH/scp helpers for the VM, scheduled task runner in the interactive
   desktop session, screenshots, and the mouse/keyboard input helper.
 - `run-test.sh [a] [b] [c] [d]`: runs the checks below and writes logs and
@@ -30,22 +25,23 @@ Nothing here changes the main checkout or the host's ytm installation.
 ## Usage
 
 ```sh
-export MISE_QUIET=1
-cd ~/Work/personal/ytm
-# Build the old and new Windows packages from the current tree:
-scripts/test-update/build-packages.sh 0.0.9 0.2.0
-# Run all checks (a: CLI update, b: GUI auto-update + Restart click,
-# c: checksum mismatch, d: uninstall/cleanup):
+# A build that calls itself 0.2.0, from the published v0.1.2 (the last Rust version):
+tools/version.sh 0.2.0 && tools/build-windows.sh; tools/version.sh 0.1.2
+scripts/test-update/prepare-packages.sh 0.1.2 0.2.0
+# All checks (a: CLI update, b: GUI auto-update and Restart, c: checksum mismatch, d: uninstall):
 scripts/test-update/run-test.sh
 # Or one check at a time:
-scripts/test-update/run-test.sh a
+scripts/test-update/run-test.sh b
 ```
+
+v0.1.x on Linux cannot update itself: it opens its own running file for writing, which Linux
+refuses, and then only links to the release.
 
 Scripts can be run while the VM is booted and logged in. They leave the VM running.
 
 ## Environment variable
 
-`ytm-core`'s update code reads `YTM_UPDATE_URL` as the full latest-release URL
+ytm reads `YTM_UPDATE_URL` as the full latest-release URL
 (`https://api.github.com/repos/heditwo/ytm/releases/latest` by default), so the
 tests set it to `http://10.0.2.2:<port>/repos/heditwo/ytm/releases/latest`.
 The scripts set it for the user through `HKCU\Environment` and also pass it
