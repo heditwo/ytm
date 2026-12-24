@@ -53,7 +53,7 @@ jobs:
       - name: Install the toolchain
         run: tools/ci-setup.sh test
       - name: Test
-        run: tools/ci-test.sh
+        run: tools/test.sh
 
   linux:
     name: Linux x86_64

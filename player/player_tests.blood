@@ -970,6 +970,8 @@ priv fn proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
 }
 
 test "measure one versus two mpv handles and wakeup latency" {
+    // A measurement, not a check: a busy CI machine misses its deadlines.
+    if provide { std.sys.SystemEnv } { std.sys.Env.var_non_empty("CI") } is .Some(_) { return }
     provide { Player.Live, std.sys.Clock.Live, std.sys.SystemFs } {
         let base_rss = proc_rss_kb()
         let h = Player.open(Options { ao: "null", volume: 0.0 })

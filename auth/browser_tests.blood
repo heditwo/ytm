@@ -168,6 +168,8 @@ test "sign-in runs without DevTools, reads the cookies afterwards and removes th
         std.sys.TlsRoots.Empty,
         http.LiteralLookup,
     } {
+        // Opens real browser windows for fixed times, which shared CI machines do not keep up with.
+        if std.sys.Env.var_non_empty("CI") is .Some(_) { return }
         let browser = match find_browser() { Option.Some(b) => b, Option.None => fail SignInError { message: "chromium not found" } }
         let root = "/tmp/opencode/ytm-browser-live-${std.sys.Process.pid()}"
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }

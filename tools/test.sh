@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests of every package, or of the packages in the arguments: tools/test.sh [blood test arguments]
+# With CI set, tests that depend on real-time speed are skipped.
 # The tests get a home folder of their own, so none can reach the user's ytm data.
 set -euo pipefail
 
