@@ -447,6 +447,8 @@ if (Test-Path $exe) {
     $out = & $exe uninstall 2>&1 | Out-String
     $code = $LASTEXITCODE
     [IO.File]::WriteAllText("C:\t\uninstall-d.out", $out + "EXIT=$code`n")
+    # The delayed removal of the folder ends with this SSH session.
+    Start-Sleep 6
 } else {
     [IO.File]::WriteAllText("C:\t\uninstall-d.out", "NOT_INSTALLED`n")
 }

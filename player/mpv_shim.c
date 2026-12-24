@@ -102,6 +102,7 @@ typedef struct {
     char *url;
     int normalize_volume;
     int32_t audio_quality;
+    int old_gain;
 } ytm_mpv;
 
 enum {
@@ -305,6 +306,11 @@ static uint64_t create_impl(const uint8_t *ao, size_t ao_len, double volume,
         free(s);
         return 0;
     }
+    double gain = 0.0;
+    if (mpv_get_property(s->mpv, "volume-gain", MPV_FORMAT_DOUBLE, &gain) < 0) {
+        s->old_gain = 1;
+        mpv_set_property_string(s->mpv, "replaygain", "track");
+    }
     mpv_request_log_messages(s->mpv, "warn");
     wake_attach(s);
     return (uint64_t)(uintptr_t)s;
@@ -366,11 +372,19 @@ int32_t ytm_mpv_set_source(uint64_t h, const uint8_t *url, size_t url_len, uint6
     return 0;
 }
 
+// mpv before 0.39 has no `volume-gain`. Its ReplayGain fallback does the same for files without
+// ReplayGain tags, which YouTube's never have.
+static int copy_property(const ytm_mpv *s, const uint8_t *name, size_t len, char *out, size_t cap) {
+    if (copy_name(name, len, out, cap) != 0) return -1;
+    if (s->old_gain && !strcmp(out, "volume-gain")) snprintf(out, cap, "replaygain-fallback");
+    return 0;
+}
+
 int32_t ytm_mpv_set_string(uint64_t h, const uint8_t *name, size_t name_len,
                            const uint8_t *value, size_t value_len) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     char n[128];
-    if (!s || !s->mpv || copy_name(name, name_len, n, sizeof n) != 0) return -1;
+    if (!s || !s->mpv || copy_property(s, name, name_len, n, sizeof n) != 0) return -1;
     char *v = dup_bytes(value, value_len);
     if (!v) return -1;
     int rc = mpv_set_property_string(s->mpv, n, v);
@@ -381,7 +395,7 @@ int32_t ytm_mpv_set_string(uint64_t h, const uint8_t *name, size_t name_len,
 int32_t ytm_mpv_set_double(uint64_t h, const uint8_t *name, size_t name_len, double value) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     char n[128];
-    if (!s || !s->mpv || copy_name(name, name_len, n, sizeof n) != 0) return -1;
+    if (!s || !s->mpv || copy_property(s, name, name_len, n, sizeof n) != 0) return -1;
     int rc = mpv_set_property(s->mpv, n, MPV_FORMAT_DOUBLE, &value);
     return rc < 0 ? rc : 0;
 }
@@ -389,7 +403,7 @@ int32_t ytm_mpv_set_double(uint64_t h, const uint8_t *name, size_t name_len, dou
 double ytm_mpv_get_double(uint64_t h, const uint8_t *name, size_t name_len) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     char n[128];
-    if (!s || !s->mpv || copy_name(name, name_len, n, sizeof n) != 0) return -1.0;
+    if (!s || !s->mpv || copy_property(s, name, name_len, n, sizeof n) != 0) return -1.0;
     double value = 0.0;
     if (mpv_get_property(s->mpv, n, MPV_FORMAT_DOUBLE, &value) < 0) return -1.0;
     return value;
@@ -398,7 +412,7 @@ double ytm_mpv_get_double(uint64_t h, const uint8_t *name, size_t name_len) {
 int32_t ytm_mpv_get_flag(uint64_t h, const uint8_t *name, size_t name_len) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     char n[128];
-    if (!s || !s->mpv || copy_name(name, name_len, n, sizeof n) != 0) return -1;
+    if (!s || !s->mpv || copy_property(s, name, name_len, n, sizeof n) != 0) return -1;
     int flag = 0;
     if (mpv_get_property(s->mpv, n, MPV_FORMAT_FLAG, &flag) < 0) return -1;
     return flag ? 1 : 0;
@@ -408,7 +422,7 @@ int32_t ytm_mpv_get_string(uint64_t h, const uint8_t *name, size_t name_len,
                            uint8_t *out, size_t out_len) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     char n[128];
-    if (!s || !s->mpv || !out || out_len == 0 || copy_name(name, name_len, n, sizeof n) != 0) return -1;
+    if (!s || !s->mpv || !out || out_len == 0 || copy_property(s, name, name_len, n, sizeof n) != 0) return -1;
     char *v = mpv_get_property_string(s->mpv, n);
     if (!v) return -1;
     size_t len = strlen(v);

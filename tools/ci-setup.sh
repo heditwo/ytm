@@ -26,6 +26,9 @@ esac
 $sudo apt-get update -qq
 $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" > /dev/null
 
+# pkg/ui's tests call the compiler by this name on Linux.
+[[ $mode != test ]] || $sudo ln -sf "/usr/lib/llvm-$llvm/bin/clang" /usr/local/bin/clang-23
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fetch() { curl -fsSL --retry 3 --proto '=https' -o "$2" "$1"; }
