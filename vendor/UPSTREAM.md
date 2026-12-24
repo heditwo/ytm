@@ -12,6 +12,6 @@ Copies of Blood 0.0.19 packages. Pristine sources: ~/.cache/blood/pkgs/<hash>/.
 |ui.tokens|db5ea654|
 |ui.doc|fab43faf|
 
-Build-only changes: manifests (local deps, no `batches`), `*_tests.blood` removed, wgpu headers in `ui/linux/third_party/webgpu/`.
+Build-only changes: manifests (local deps, no `batches`, no library search path), `*_tests.blood` removed, wgpu headers in `ui/linux/third_party/webgpu/`.
 Fonts: `ui/fonts/` has Rune's Inter and IBM Plex Mono files with their OFL licenses. `patches/core-builtin-fonts.patch` needs them; a text patch cannot contain them.
 Fixes: one patch per fix in `patches/`, made with `diff -ruN` against the pristine copy.

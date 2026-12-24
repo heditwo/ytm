@@ -42,7 +42,6 @@ Package {
                 "optional=freetype",
                 "optional=dbus-1",
             ]
-            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
         }
         // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
         windows: Link {

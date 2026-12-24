@@ -2,7 +2,7 @@
 # Named clang because Blood picks link flags by compiler name.
 # Blood finds the Windows SDK through Visual Studio variables, which don't fit xwin's flat layout.
 X="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
-CLANG="${CLANG:-/usr/bin/clang}"
+CLANG="${CLANG:-clang}"
 case " $* " in
   *" --target=x86_64-pc-windows-msvc "*) ;;
   *) exec "$CLANG" "$@" ;;
