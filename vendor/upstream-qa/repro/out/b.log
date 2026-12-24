@@ -1,1 +1,0 @@
-error: pkg/package.blood: 9:23: '-I/home/hedi/.local/opt/wgpu-native/include' is not allowed in 'c_flags': a path stays inside its package, and a flag is a language, macro, warning, optimisation or system-dir flag

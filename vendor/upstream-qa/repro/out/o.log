@@ -1,7 +1,0 @@
-query-v2 test scope=reaching
-app_tests.closure literal passed to generic helper from another package (depth 0, Direct) unprepared
-refused app_tests.closure literal passed to generic helper from another package: [check] unsupported closure: a closure is second-class: pass a closure literal directly as a call argument (such as `{ x => my_fn(x) }` or `{ (a) -> u64 => a + 1 }`) rather than storing a closure or passing a generic/effectful/fallible named `fn` directly; inside `fork { ... }`, move inline closure calls (such as `Shared.with` or `Shared.with_mutex`) into a named `fn` (app_tests.closure literal passed to generic helper from another package) at app/app_tests.blood:4:42 (expr 3)
- --> app/app_tests.blood:4:42
-  |
-4 |     let x: u64 = lib.call_generic(41u64, { v => v + 1u64 })
-listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
