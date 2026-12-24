@@ -3,7 +3,6 @@ set -euo pipefail
 QA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BLOOD_ROOT="$(cd "$QA_DIR/../.." && pwd)"
 . "$BLOOD_ROOT/tools/env.sh"
-export PATH="/home/hedi/Work/worktrees/ytm/blood-work/bin:$PATH"
 export BLOOD_DB="$BLOOD_ROOT/.blood/db-qa"
 export BLOOD_JOBS=4
 mkdir -p "$BLOOD_ROOT/.blood" "$QA_DIR/runs"

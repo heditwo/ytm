@@ -8,7 +8,7 @@ Blood 0.0.19 (#5e13f0cd), Arch Linux x86_64, clang 23.1.3, wgpu-native v29.0.1.1
 ## Harness
 ```sh
 cd blood
-vendor/upstream-qa/run.sh /home/hedi/Work/worktrees/ytm/blood-rewrite/blood/vendor/patches
+vendor/upstream-qa/run.sh vendor/patches
 ```
 - Restores upstream `*_tests.blood` from pristine cache + required fixtures (`android/host` assets, `examples/smoke.blood`), lays packages out in upstream `pkg/ui...` paths from `vendor/upstream-qa/pristine/`, drops patch hunks that touch test files, applies source patches in order, runs `blood test --format=json` per test file with resume checkpoint.
 - Final patches: 13 files in `vendor/patches/`, applied sequentially to pristine packages with **zero conflicts** (hash `4b8e2f14`).

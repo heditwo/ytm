@@ -2,7 +2,6 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$ROOT/tools/env.sh"
-export PATH="/home/hedi/Work/worktrees/ytm/blood-work/bin:$PATH"
 export BLOOD_DB="$ROOT/.blood/db-repro"
 export BLOOD_JOBS=4
 OUT="$ROOT/vendor/upstream-qa/repro/out"
