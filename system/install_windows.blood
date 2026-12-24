@@ -126,6 +126,15 @@ pub fn windows_install_at(paths: WindowsPaths, exe: str, version: str) needs { N
     }
 }
 
+/// Shows the version of an updated install in Settings > Apps.
+fn refresh_uninstall_version() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let paths = windows_paths_from_env() catch { InstallError { .. } => return }
+    let exe = ytm.auth.exe_path() ?? return
+    // The shortcut tells an install from a copy that someone put into the folder.
+    let installed = same_windows_path(exe, paths.exe) && (std.sys.Fs.exists(paths.shortcut) catch { std.sys.IoError { .. } => false })
+    if installed { let _ = Native.reg_set(WINDOWS_UNINSTALL_KEY, "DisplayVersion", current_version()) }
+}
+
 /// Removes every file in `dir` except `keep`, which is running and cannot be deleted.
 priv fn remove_all_but(dir: str, keep: str) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
