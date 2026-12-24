@@ -98,3 +98,27 @@ test "settings parse falls back per field and round-trips all fields" {
     let back = parse_settings_json(enc)
     assert back.volume == full.volume && back.discord_presence == full.discord_presence && back.audio_quality == full.audio_quality && back.audio_cache_limit_bytes == full.audio_cache_limit_bytes && back.repeat == full.repeat
 }
+
+test "settings persist volume shuffle and repeat" {
+    let env = try {
+        std.sys.EnvMap.empty().set("XDG_DATA_HOME", "/tmp/opencode/ytm-settings-test")?
+    } catch {
+        std.Malformed { .. } => std.sys.EnvMap.empty(),
+    }
+    provide { std.sys.Env.Fixed(move env) } {
+        provide { std.sys.SystemFs } {
+            let s = AppState {}
+            s.playback.volume = 37.0
+            s.playback.muted = true
+            s.playback.shuffle = true
+            s.playback.repeat = .All
+            assert persist_settings(s)
+            let t = AppState {}
+            apply_loaded_settings(mut t)
+            assert t.playback.volume == 37.0
+            assert t.playback.muted
+            assert t.playback.shuffle
+            assert t.playback.repeat is .All
+        }
+    }
+}

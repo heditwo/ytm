@@ -160,3 +160,27 @@ test "a failed prefetch waits, then tries again" {
     play_for(mut s, 10_000u64)
     assert resolves(s) == 1u64
 }
+
+priv fn smoke_stream() -> ytm.model.Stream {
+    ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=3", gain_db: 0.0, expires_at: 0u64 }
+}
+
+test "play resolves streams and caches them" {
+    let s = fixtures.demo_scene()
+    s.live = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayAt { index: 0u64 }, mut cmds)
+    assert s.play_gen == 1u64
+    assert s.jobs.len() == 1u64
+    let gen = s.play_gen
+    on(mut s, Msg.StreamReady { gen: 99u64, id: "a", stream: smoke_stream(), path: "direct" }, mut cmds)
+    assert s.streams.lookup("a") is .None
+    on(mut s, Msg.StreamReady { gen: gen, id: "a", stream: smoke_stream(), path: "direct" }, mut cmds)
+    assert s.streams.lookup("a") is .Some(_)
+    let ops_before = s.player_ops.len()
+    s.streams.insert("b", smoke_stream())
+    on(mut s, Msg.PlayAt { index: 1u64 }, mut cmds)
+    assert s.play_gen == 2u64
+    assert s.jobs.len() == 1u64
+    assert s.player_ops.len() == ops_before + 1u64
+}

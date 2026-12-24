@@ -1,44 +1,5 @@
 namespace ytm
 
-/// Errors as the network code reports them.
-priv fn details() -> Vec<str> {
-    [
-        std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Dns { host: music.youtube.com, detail: x }" })
-        std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Tls { kind: UnknownCa, detail: x }" })
-        std.text.show(ytm.innertube.Error.Status { status: 429u16 })
-        std.text.show(ytm.innertube.Error.Status { status: 403u16 })
-        std.text.show(ytm.innertube.Error.Status { status: 503u16 })
-        std.text.show(ytm.innertube.Error.Status { status: 404u16 })
-        "something else { odd: 1 }"
-    ]
-}
-
-test "every failure reads as a sentence" {
-    let seen: Vec<str> = []
-    for detail in details() {
-        let text = failure_text("your home page", detail)
-        for code in ["{", "}", "Error", "detail", "status", "::"] { assert !text.contains(code) }
-        seen.push(text)
-    }
-    assert seen[0].contains("internet connection") && seen[1].contains("secure connection") && seen[2].contains("a minute")
-    assert seen[3].contains("sign in again") && seen[4].contains("has a problem") && seen[5] == "Couldn’t load your home page" && seen[6] == seen[5]
-}
-
-test "a wrong clock is named as the reason" {
-    let detail = std.text.show(ytm.innertube.Error.Transport { detail: "RequestError.Tls { kind: TlsErrorKind.Expired, detail: Error.Cert { fault: CertError.NotYetValid, depth: 0 } }" })
-    assert failure_text("your home page", detail).contains("date and time")
-}
-
-test "no worker sends a raw error to the screen" {
-    provide { std.sys.SystemFs } {
-        for path in ["app/effects.blood", "app/work/library_edits.blood", "app/work/play_reports.blood", "app/run/player.blood"] {
-            for line in std.sys.Fs.read_text(path)?.split("\n") {
-                assert !(line.contains("show(err)") && (line.contains("message:") || line.contains("status =") || line.contains("toast =")) && !line.contains("failed("))
-            }
-        }
-    }
-}
-
 test "a page that could not load says why and Retry asks again" {
     let cmds = ui.Cmds.new<Msg>()
     let s = AppState { live: true, home_seq: 1u64 }

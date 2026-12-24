@@ -1,0 +1,85 @@
+namespace ytm
+
+priv fn test_track(id: str, title: str, secs: u32) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: title.clone(), artists: "Daft Punk", duration: .Some(secs) }
+}
+
+test "collection opens, loads, plays from index and back restores search" {
+    let s = fixtures.demo_scene()
+    s.live = true
+    let cmds = ui.Cmds.new<Msg>()
+    let c = ytm.model.Collection { id: "MPREb_x", kind: .Album, title: "", subtitle: "" }
+    on(mut s, Msg.OpenCollection { collection: c }, mut cmds)
+    assert s.page is .Collection
+    assert s.query.is_empty()
+    assert s.results is .Some(_)
+    assert s.history.len() == 1u64
+    assert !s.collection_loaded
+    assert s.jobs.len() == 1u64
+    let seq = s.collection_seq
+    on(mut s, Msg.CollectionLoaded { seq: seq - 1u64, id: "MPREb_x", page: ytm.innertube.CollectionPage { title: "Old", subtitle: "Album • 1999", cover: .None, tracks: [] } }, mut cmds)
+    assert !s.collection_loaded
+    let page = ytm.innertube.CollectionPage {
+        title: "Discovery"
+        subtitle: "Album • 2001"
+        cover: .None
+        tracks: [test_track("t1", "One", 10u32), test_track("t2", "Two", 20u32), test_track("t3", "Three", 30u32)]
+    }
+    on(mut s, Msg.CollectionLoaded { seq: seq, id: "MPREb_x", page: page }, mut cmds)
+    assert s.collection_loaded
+    assert s.collection_artists == "Daft Punk"
+    assert s.collection_meta == "2001 • 3 songs"
+    assert s.collection_tracks.len() == 3u64
+    assert s.jobs.len() == 1u64
+    on(mut s, Msg.PlayCollectionAt { index: 1u64 }, mut cmds)
+    assert s.playback.queue.len() == 3u64
+    assert s.playback.current is .Some(1u64)
+    assert s.playback.duration == 20.0
+    on(mut s, Msg.Back, mut cmds)
+    assert s.page is .Home
+    assert s.query == "daft punk"
+    assert s.results is .Some(_)
+    assert s.history.is_empty()
+}
+
+test "collection history keeps loaded collection and library playlists apply by seq" {
+    let s = AppState { live: true, signed_in: true }
+    s.library_seq = 2u64
+    let lists1: Vec<ytm.model.Collection> = [ytm.model.Collection { id: "PL_old", kind: .Playlist, title: "Old", subtitle: "" }]
+    let cmds0 = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LibraryLoaded { seq: 1u64, playlists: lists1 }, mut cmds0)
+    let lists2: Vec<ytm.model.Collection> = [ytm.model.Collection { id: "PL_a", kind: .Playlist, title: "Alpha", subtitle: "" }]
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LibraryLoaded { seq: 2u64, playlists: lists2 }, mut cmds)
+    assert s.saved.len() == 1u64
+    assert s.saved[0].title == "Alpha"
+    let a = ytm.model.Collection { id: "MPREb_a", kind: .Album, title: "A", subtitle: "" }
+    let b = ytm.model.Collection { id: "MPREb_b", kind: .Album, title: "B", subtitle: "" }
+    on(mut s, Msg.OpenCollection { collection: a }, mut cmds)
+    let seq_a = s.collection_seq
+    on(mut s, Msg.CollectionLoaded { seq: seq_a, id: "MPREb_a", page: ytm.innertube.CollectionPage { title: "A", subtitle: "Album • 2020", cover: .None, tracks: [test_track("aa", "AA", 5u32)] } }, mut cmds)
+    assert s.collection_loaded
+    assert s.history.len() == 1u64
+    on(mut s, Msg.OpenCollection { collection: b }, mut cmds)
+    assert s.history.len() == 2u64
+    assert !s.collection_loaded
+    on(mut s, Msg.Back, mut cmds)
+    assert s.page is .Collection
+    assert s.collection_loaded
+    assert s.collection_tracks.len() == 1u64
+    assert s.collection_tracks[0].id == "aa"
+    assert s.history.len() == 1u64
+    on(mut s, Msg.ShuffleCollection, mut cmds)
+    assert s.playback.queue.len() == 1u64
+    assert s.playback.current is .Some(0u64)
+}
+
+test "shuffle collection queues all tracks and plays" {
+    let s = AppState { live: false }
+    s.collection_tracks = [test_track("a", "A", 1u32), test_track("b", "B", 2u32), test_track("c", "C", 3u32), test_track("d", "D", 4u32)]
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ShuffleCollection, mut cmds)
+    assert s.playback.queue.len() == 4u64
+    assert s.playback.current is .Some(0u64)
+    assert !s.playback.paused
+}
