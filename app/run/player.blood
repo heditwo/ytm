@@ -1,0 +1,20 @@
+namespace ytm
+
+fn open_player_engine(mut s: AppState) needs { ytm.player.Player } {
+    let ao = if s.headless { "null" } else { "" }
+    let options = ytm.player.Options {
+        ao: ao
+        volume: effective_volume(s)
+        normalize_volume: s.normalize_volume
+        audio_quality: s.audio_quality
+    }
+    s.engine = ytm.player.engine_open(options)
+    if ytm.player.engine_is_open(s.engine) {
+        s.player_handle = ytm.player.engine_slot_handle(s.engine, 0u64)
+        s.player_fd = ytm.player.engine_wakeup_fd(s.engine, 0u64)
+    } else {
+        s.player_handle = 0u64
+        s.player_fd = -1
+        s.status = "Audio output unavailable"
+    }
+}

@@ -1,0 +1,227 @@
+namespace ytm
+
+priv fn song(id: str) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: "Song $id", artists: "Artist", duration: .Some(180u32) }
+}
+
+priv fn songs(prefix: str, n: u64) -> Vec<ytm.model.Track> {
+    let out: Vec<ytm.model.Track> = []
+    for i in 0u64..n { out.push(song("$prefix$i")) }
+    out
+}
+
+priv fn rows_page(tracks: Vec<ytm.model.Track>) -> ytm.innertube.CollectionPage {
+    ytm.innertube.CollectionPage { title: "", subtitle: "", cover: .None, tracks: tracks.clone() }
+}
+
+/// Turns the wheel `times` over one point of the window.
+priv fn wheel_over(mut st: AppState, x: f32, y: f32, dy: f32, times: u64) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+    if !sh.is_open() { return false }
+    let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    for _i in 0u64..times {
+        ui.Scene.input_with(mut sc, mut st, ui.Input.Wheel { x: x, y: y, dy: dy, dx: 0.0, phase: .None, momentum_phase: .None, precise: false, shift: false }, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+            let cmds = move sink
+            on(mut s, move msg, mut cmds)
+            cmds
+        })
+        let next = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, next, false)
+    }
+    sh.close()
+    true
+}
+
+priv fn open_mix(n: u64) -> AppState {
+    let s = fixtures.demo_scene()
+    s.query = ""
+    s.results = .None
+    s.page = .Collection
+    s.collection = .Some(ytm.model.Collection { id: "RDTMAKmix", kind: .Mix, title: "My Supermix", subtitle: "Mix" })
+    s.collection_tracks = songs("m", n)
+    s.collection_loaded = true
+    s
+}
+
+test "the wheel over a song row scrolls the collection to its last song" {
+    provide { ui.WindowHost } {
+        let s = open_mix(100u64)
+        if !wheel_over(mut s, 500.0, 500.0, 120.0, 60u64) { return }
+        assert s.collection_start > 80u64
+    }
+}
+
+test "the queue and long pages scroll the same way" {
+    provide { ui.WindowHost } {
+        let s = open_mix(3u64)
+        s.playback.queue = songs("q", 60u64)
+        s.playback.current = .Some(0u64)
+        if !wheel_over(mut s, 950.0, 400.0, 120.0, 40u64) { return }
+        assert s.queue_start > 40u64
+        s.collection = .None
+        s.page = .Recent
+        s.browse_tracks = songs("r", 80u64)
+        assert wheel_over(mut s, 500.0, 500.0, 120.0, 50u64)
+        assert s.page_start > 60u64
+        assert wheel_over(mut s, 500.0, 500.0, -120.0, 50u64)
+        assert s.page_start == 0u64
+    }
+}
+
+test "a list draws only its visible rows and reaches the last one" {
+    let s = open_mix(5000u64)
+    let view_h = list_view_h(.Collection, 740.0)
+    let top = list_at(s, .Collection, 5000u64, view_h)
+    assert top.first == 0u64
+    assert top.end < 20u64
+    on_list_scroll(mut s, .Collection, 1.0e7, view_h)
+    let bottom = list_at(s, .Collection, 5000u64, view_h)
+    assert bottom.end == 5000u64
+    assert bottom.end - bottom.first < 20u64
+}
+
+fn live_mix(kind: ytm.model.CollectionKind, n: u64) -> AppState {
+    let s = open_mix(n)
+    s.live = true
+    s.collection = .Some(ytm.model.Collection { id: "PLlong", kind: kind, title: "Long", subtitle: "" })
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.CollectionContinues { seq: s.collection_seq, id: "PLlong", token: "page2" }, mut cmds)
+    s.jobs.clear()
+    s
+}
+
+fn asked_for(s: AppState, token: str) -> u64 {
+    let n = 0u64
+    for job in s.jobs { if job is .TrackPage { token: t, .. } && t == token { n += 1u64 } }
+    n
+}
+
+test "a playlist loads every page and the playing queue follows" {
+    let s = live_mix(.Playlist, 100u64)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayCollectionAt { index: 3u64 }, mut cmds)
+    assert s.playback.queue.len() == 100u64
+    assert s.playback.current is .Some(3u64)
+    on(mut s, Msg.Tick, mut cmds)
+    on(mut s, Msg.Tick, mut cmds)
+    assert asked_for(s, "page2") == 1u64
+    on(mut s, Msg.TrackPageLoaded { token: "page2", page: rows_page(songs("p", 100u64)), next: .Some("page3") }, mut cmds)
+    assert s.collection_tracks.len() == 200u64
+    assert s.playback.queue.len() == 200u64
+    // The queue keeps growing after its playlist is closed.
+    on(mut s, Msg.Nav { page: .Home }, mut cmds)
+    on(mut s, Msg.Tick, mut cmds)
+    assert asked_for(s, "page3") == 1u64
+    on(mut s, Msg.TrackPageLoaded { token: "page3", page: rows_page(songs("z", 50u64)), next: .None }, mut cmds)
+    assert s.collection_tracks.is_empty()
+    assert s.playback.queue.len() == 250u64
+    on(mut s, Msg.ClearQueue, mut cmds)
+    on(mut s, Msg.TrackPageLoaded { token: "page3", page: rows_page(songs("z", 50u64)), next: .None }, mut cmds)
+    assert s.playback.queue.is_empty()
+}
+
+test "a mix loads more near its end and leaves out repeats" {
+    let s = live_mix(.Mix, 100u64)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Tick, mut cmds)
+    assert asked_for(s, "page2") == 0u64
+    on(mut s, Msg.ListScroll { list: .Collection, dy: 80.0 * ROW_H, view_h: 400.0 }, mut cmds)
+    on(mut s, Msg.Tick, mut cmds)
+    assert asked_for(s, "page2") == 1u64
+    let page = songs("m", 10u64)
+    page.push(song("new"))
+    on(mut s, Msg.TrackPageLoaded { token: "page2", page: rows_page(page), next: .Some("page3") }, mut cmds)
+    assert s.collection_tracks.len() == 101u64
+    assert s.collection_feed.token is .Some("page3")
+    on(mut s, Msg.TrackPageLoaded { token: "page3", page: rows_page(songs("m", 10u64)), next: .Some("page4") }, mut cmds)
+    assert s.collection_feed.token is .None
+}
+
+test "going back to a half-loaded playlist loads the rest" {
+    let s = live_mix(.Playlist, 100u64)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenCollection { collection: ytm.model.Collection { id: "MPREb_x", kind: .Album, title: "", subtitle: "" } }, mut cmds)
+    assert s.collection_feed.token is .None
+    on(mut s, Msg.Back, mut cmds)
+    on(mut s, Msg.Tick, mut cmds)
+    assert asked_for(s, "page2") == 1u64
+}
+
+test "home keeps the shelves of every part" {
+    let s = AppState { live: true, home_seq: 4u64 }
+    let cmds = ui.Cmds.new<Msg>()
+    let shelf = ytm.model.Shelf { title: "A", items: [ytm.model.ShelfItem.Song { track: song("a") }] }
+    on(mut s, Msg.HomeLoaded { seq: 4u64, shelves: [shelf.clone()] }, mut cmds)
+    on(mut s, Msg.HomeMore { seq: 4u64, shelves: [shelf.clone(), shelf.clone()] }, mut cmds)
+    on(mut s, Msg.HomeMore { seq: 3u64, shelves: [shelf.clone()] }, mut cmds)
+    assert s.shelves.len() == 3u64
+}
+
+test "search fills its short sections from the filtered searches" {
+    let s = AppState { live: true, query: "radiohead", search_seq: 2u64 }
+    let cmds = ui.Cmds.new<Msg>()
+    let first = ytm.model.Collection { id: "MPREb_1", kind: .Album, title: "One", subtitle: "" }
+    let second = ytm.model.Collection { id: "MPREb_2", kind: .Album, title: "Two", subtitle: "" }
+    on(mut s, Msg.SearchLoaded { seq: 2u64, results: ytm.model.SearchResults { query: "radiohead", albums: [first.clone()] } }, mut cmds)
+    let asked = 0u64
+    for job in s.jobs { if job is .SearchFilter { .. } { asked += 1u64 } }
+    assert asked == 3u64
+    on(mut s, Msg.SetFilter { filter: .Videos }, mut cmds)
+    on(mut s, Msg.SetFilter { filter: .Videos }, mut cmds)
+    asked = 0u64
+    for job in s.jobs { if job is .SearchFilter { .. } { asked += 1u64 } }
+    assert asked == 4u64
+    on(mut s, Msg.SearchFilled { seq: 2u64, filter: .Albums, results: ytm.model.SearchResults { query: "radiohead", albums: [first, second] } }, mut cmds)
+    assert s.results is .Some(res) && res.albums.len() == 2u64
+}
+
+test "liked and recent songs keep their own lists" {
+    let s = AppState { live: true, page: .Liked }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikedLoaded { seq: s.liked_seq, tracks: songs("l", 3u64) }, mut cmds)
+    assert s.browse_tracks.len() == 3u64
+    on(mut s, Msg.Nav { page: .Recent }, mut cmds)
+    assert s.browse_tracks.is_empty()
+    on(mut s, Msg.RecentLoaded { seq: s.recent_seq, tracks: songs("r", 2u64) }, mut cmds)
+    on(mut s, Msg.Nav { page: .Liked }, mut cmds)
+    assert s.browse_tracks.len() == 3u64
+    assert s.browse_tracks[0].id == "l0"
+}
+
+test "artist cards open the artist page" {
+    let s = AppState { live: true }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenCollection { collection: ytm.model.Collection { id: "UCqueen", kind: .Artist, title: "Queen", subtitle: "Artist" } }, mut cmds)
+    assert s.page is .Artist
+    assert s.artist_id == "UCqueen"
+}
+
+test "liked and library lists scroll to their last row" {
+    provide { ui.WindowHost } {
+        let s = open_mix(3u64)
+        s.collection = .None
+        s.signed_in = true
+        s.page = .Liked
+        s.browse_tracks = songs("l", 2000u64)
+        if !wheel_over(mut s, 500.0, 500.0, 40_000.0, 4u64) { return }
+        let end = s.library_scroll
+        assert end > 2000.0 * 56.0 - 740.0
+        assert wheel_over(mut s, 500.0, 500.0, 40_000.0, 1u64)
+        assert s.library_scroll == end
+        s.page = .Library
+        s.library_scroll = 0.0
+        s.library_section = .Albums
+        s.library_data_loaded = true
+        let albums: Vec<ytm.model.Collection> = []
+        for i in 0u64..300u64 { albums.push(ytm.model.Collection { id: "MPREb_$i", kind: .Album, title: "Album $i", subtitle: "" }) }
+        s.library_data = .Some(ytm.model.LibraryData { albums: albums })
+        assert wheel_over(mut s, 500.0, 500.0, 120.0, 3u64)
+        assert s.library_scroll == 360.0
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, Msg.LibraryView { m: .SelectSection { section: .Songs } }, mut cmds)
+        assert s.library_scroll == 0.0
+    }
+}

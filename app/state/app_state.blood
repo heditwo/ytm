@@ -1,0 +1,200 @@
+namespace ytm
+
+pub struct AppState {
+    pub draws_titlebar: bool = false
+    pub maximized: bool = false
+    pub window_focused: bool = true
+    pub window_scale: f32 = 1.0
+    pub page: Page = .Home
+    pub right_tab: RightTab = .UpNext
+    pub query: str = ""
+    pub filter: SearchFilter = .Top
+    pub results: Option<ytm.model.SearchResults> = .None
+    pub shelves: Vec<ytm.model.Shelf> = []
+    pub saved: Vec<ytm.model.Collection> = []
+    pub signed_in: bool = true
+    pub normalize_volume: bool = true
+    pub audio_quality: ytm.model.AudioQuality = .Auto
+    pub playback: Playback = Playback {}
+    pub status: str = ""
+    pub can_go_back: bool = false
+    pub live: bool = false
+    pub headless: bool = false
+    pub session: Option<ytm.auth.Session> = .None
+    pub jobs: Vec<Job> = []
+    pub player_ops: Vec<PlayerOp> = []
+    pub home_seq: u64 = 0
+    pub home_loaded: bool = false
+    pub search_seq: u64 = 0
+    pub search_loaded: bool = false
+    pub search_waiting: bool = false
+    pub search_due_ms: u64 = 0
+    pub pending_query: str = ""
+    pub now_ms: u64 = 0
+    /// Unix seconds; `now_ms` counts from boot.
+    pub now_secs: u64 = 0
+    pub play_gen: u64 = 0
+    pub player_handle: u64 = 0
+    pub player_fd: i32 = -1
+    pub player_loaded_id: str = ""
+    pub player_loaded_gen: u64 = 0
+    pub engine: ytm.player.Engine = ytm.player.Engine {}
+    pub prefetch_gen: u64 = 0
+    /// Prefetches older than this belong to another session.
+    pub prefetch_floor: u64 = 0
+    pub prefetching: Vec<str> = []
+    pub hover_prefetching: Vec<str> = []
+    pub next_check_ms: u64 = 0
+    pub hover_id: str = ""
+    pub hover_ms: u64 = 0
+    pub autoplay_for: str = ""
+    /// The queue ended before its radio arrived.
+    pub autoplay_waiting: bool = false
+    pub player_check_ms: u64 = 0
+    pub update_check_ms: u64 = 0
+    /// Ends the app and starts the installed update.
+    pub restarting: bool = false
+    /// Text on its way to the clipboard.
+    pub copy_text: str = ""
+    pub crossfading: bool = false
+    pub crossfade_next_index: u64 = 0
+    pub crossfade_next_id: str = ""
+    pub recent_seq: u64 = 0
+    pub recent_loaded: bool = false
+    pub liked_seq: u64 = 0
+    pub liked_loaded: bool = false
+    pub streams: Map<str, ytm.model.Stream> = Map.new()
+    pub stream_lru: Vec<str> = []
+    pub image_lru: Vec<str> = []
+    pub play_retries: u32 = 0u32
+    /// When the current track was first heard, and which play request that was.
+    pub audio_ms: u64 = 0
+    pub audio_gen: u64 = 0
+    pub audio_id: str = ""
+    pub ended_ms: u64 = 0
+    pub mpris_enabled: bool = false
+    pub mpris_fd: i32 = -1
+    pub mpris_sent_id: str = ""
+    pub mpris_sent_paused: bool = true
+    pub mpris_sent_pos: f32 = 0.0
+    pub settings_dirty: bool = false
+    pub art_requested: Set<str> = Set.new()
+    pub art_failed: Set<str> = Set.new()
+    pub art_attempts: Map<str, u32> = Map.new()
+    pub art_view: ArtView = ArtView {}
+    pub art_wanted: Set<str> = Set.new()
+    pub art_queue: Vec<str> = []
+    pub art_next: u64 = 0
+    pub art_in_flight: u64 = 0
+    pub images: Map<str, ui.ImageId> = Map.new()
+    pub pending_uploads: Vec<ArtUpload> = []
+    pub history: Vec<HistoryEntry> = []
+    pub collection: Option<ytm.model.Collection> = .None
+    pub collection_artists: str = ""
+    pub collection_meta: str = ""
+    pub collection_tracks: Vec<ytm.model.Track> = []
+    pub collection_loaded: bool = false
+    pub collection_failed: bool = false
+    pub collection_seq: u64 = 0
+    pub library_seq: u64 = 0
+    pub resolve_path: str = ""
+    pub stream_failed: bool = false
+    pub last_end_reason: str = ""
+    pub end_count: u64 = 0
+    pub seek_hover_active: bool = false
+    pub seek_hover_x: f32 = 0.0
+    pub seek_hover_width: f32 = 316.0
+    pub browse_tracks: Vec<ytm.model.Track> = []
+    pub library_data: Option<ytm.model.LibraryData> = .None
+    pub library_data_loaded: bool = false
+    pub library_section: LibrarySection = .Playlists
+    pub library_sort: LibrarySort = .Recent
+    pub library_data_seq: u64 = 0
+
+    pub report_history: bool = true
+    pub auto_update: bool = true
+    pub cache_limit_bytes: u64 = 2147483648u64
+    pub cache_bytes: u64 = 0u64
+    pub cache_loaded: bool = false
+    pub cache_clearing: bool = false
+    pub cache_notice: str = ""
+    pub discord_presence: bool = false
+    pub sleep_mode: SleepMode = .Off
+    pub sleep_remaining: u64 = 0u64
+    pub update: UpdateStatus = UpdateStatus.Idle
+    pub downloads: ytm.model.DownloadsSnapshot = ytm.model.DownloadsSnapshot {}
+    pub explore_shelves: Vec<ytm.model.Shelf> = []
+    pub explore_genres: Vec<ytm.model.Genre> = []
+    pub explore_loaded: bool = false
+    pub explore_seq: u64 = 0
+    pub genre_id: str = ""
+    pub genre_title: str = ""
+    pub genre_shelves: Vec<ytm.model.Shelf> = []
+    pub genre_loaded: bool = false
+    pub artist_page: Option<ytm.model.ArtistPage> = .None
+    pub artist_id: str = ""
+    pub artist_loaded: bool = false
+    pub artist_failed: bool = false
+    pub artist_seq: u64 = 0
+    pub artist_subscribed: bool = false
+    pub artist_description_expanded: bool = false
+    pub collection_owned: bool = false
+    pub search_suggestions: Vec<str> = []
+    pub suggestions_open: bool = false
+    pub suggestion_index: Option<u64> = .None
+    pub query_focused: bool = false
+    /// Where the search field is in the window.
+    pub search_box: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub lyrics: Option<ytm.model.Lyrics> = .None
+    pub lyrics_track_id: str = ""
+    pub lyrics_loaded: bool = false
+    pub lyrics_failed: bool = false
+    pub lyrics_position_ms: u32 = 0u32
+    pub liked_tracks: Set<str> = Set.new()
+    pub disliked_tracks: Set<str> = Set.new()
+    pub menu: Option<MenuTarget> = .None
+    pub menu_highlighted: Option<u64> = .None
+    pub menu_submenu_open: bool = false
+    pub menu_submenu_highlighted: Option<u64> = .None
+    pub autoplay_seq: u64 = 0
+    pub autoplay_loading: bool = false
+    pub recorded_play_id: str = ""
+    pub account: AccountLookup = AccountLookup {}
+    /// Messages of the parts that could not load, by `Part.key`.
+    pub load_errors: Map<str, str> = Map.new()
+    pub saved_loaded: bool = false
+    pub discord_sent: Option<ytm.discord.DiscordNowPlaying> = .None
+    /// When the song in `discord_sent` would have started, on the `now_ms` clock.
+    pub discord_started_ms: f64 = 0.0
+    /// Playback was stopped, not paused: nothing is loaded.
+    pub stopped: bool = false
+    pub ui_rev: u64 = 0u64
+    pub search_start: u64 = 0u64
+    pub collection_start: u64 = 0u64
+    pub queue_start: u64 = 0u64
+    pub page_start: u64 = 0u64
+    /// Points scrolled past the start row, for each `ScrollList`.
+    pub list_within: [f32; 4] = [0.0; 4]
+    pub collection_feed: TrackFeed = TrackFeed {}
+    pub collection_controls: CollectionControls = CollectionControls {}
+    pub edit: EditState = EditState {}
+    pub report: PlayReport = PlayReport {}
+    pub dialog: PlaylistDialog = PlaylistDialog {}
+    /// Points scrolled in the library and liked lists.
+    pub library_scroll: f32 = 0.0
+    /// The furthest it scrolls, as of the last wheel turn.
+    pub library_scroll_max: f32 = 0.0
+    pub queue_feed: TrackFeed = TrackFeed {}
+    pub feeds_loading: Vec<str> = []
+    pub search_filled: Vec<SearchFilter> = []
+    pub recent_list: Vec<ytm.model.Track> = []
+    pub liked_list: Vec<ytm.model.Track> = []
+    pub library_local: bool = false
+    pub dialog_open: str = ""
+    pub dialog_text: str = ""
+    pub toast: str = ""
+    pub offline: bool = false
+    pub signing_in: bool = false
+}
+
+fn has_query(s: AppState) -> bool { !s.query.trim().is_empty() }

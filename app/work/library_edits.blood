@@ -1,0 +1,33 @@
+namespace ytm
+
+/// Sends one edit; returns the id of a new playlist, else "".
+fn perform_edit(session: ytm.auth.Session, edit: LibraryEdit) -> str needs { http.Client, std.sys.Clock } fails { ytm.innertube.Error } {
+    match edit {
+        .Rate { track, rating, .. } => ytm.innertube.set_rating(session, .Video { id: track.id.clone() }, rating)?,
+        .Create { title, track } => {
+            let ids: Vec<str> = match track { .Some(t) => [t.id.clone()], .None => [] }
+            return ytm.innertube.create_playlist(session, title, "PRIVATE", ids)?
+        }
+        .Rename { id, title, .. } => ytm.innertube.rename_playlist(session, id, title)?,
+        .Delete { collection, .. } => ytm.innertube.delete_playlist(session, collection.id)?,
+        .Add { id, track, .. } => ytm.innertube.add_to_playlist(session, id, track.id)?,
+        .Remove { id, track, set_id, .. } => ytm.innertube.remove_from_playlist(session, id, track.id, set_id)?,
+        .Move { id, set_id, before, .. } => ytm.innertube.move_playlist_item(session, id, set_id, before)?,
+        .Save { save_id, save, .. } => {
+            if save { ytm.innertube.add_playlist_to_library(session, save_id)? } else { ytm.innertube.remove_playlist_from_library(session, save_id)? }
+        }
+        .Subscribe { channel_id, on, .. } => {
+            if on { ytm.innertube.subscribe(session, channel_id)? } else { ytm.innertube.unsubscribe(session, channel_id)? }
+        }
+    }
+    ""
+}
+
+fn edit_error_text(err: ytm.innertube.Error) -> str {
+    match err {
+        .Action { detail } => detail.clone()
+        .Transport { .. } => "can’t reach YouTube"
+        .Status { status } => "YouTube refused it ($status)"
+        _ => "unexpected reply from YouTube"
+    }
+}

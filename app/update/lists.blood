@@ -1,0 +1,28 @@
+/// Scrolls the lists that draw only the rows on screen.
+namespace ytm
+
+fn on_list_scroll(mut s: AppState, list: ScrollList, dy: f32, view_h: f32) {
+    if list is .None || !std.f32.is_finite(dy) { return }
+    let slot = list_slot(list)
+    let at = list_start(s, list).to_f32() * ROW_H + s.list_within[slot] + dy
+    let max = list_max(list_len(s, list), view_h)
+    let to = if at < 0.0 { 0.0 } else if at > max { max } else { at }
+    let row = (to / ROW_H).to_u64()
+    s.list_within[slot] = to - row.to_f32() * ROW_H
+    set_list_start(mut s, list, row)
+}
+
+priv fn set_list_start(mut s: AppState, list: ScrollList, row: u64) {
+    match list {
+        .Collection => s.collection_start = row,
+        .Queue => s.queue_start = row,
+        .Page => s.page_start = row,
+        .Search => s.search_start = row,
+        .None => (),
+    }
+}
+
+fn reset_list(mut s: AppState, list: ScrollList) {
+    s.list_within[list_slot(list)] = 0.0
+    set_list_start(mut s, list, 0u64)
+}

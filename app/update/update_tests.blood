@@ -1,0 +1,35 @@
+namespace ytm
+
+test "id messages resolve tracks, collections and menu targets" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    let track = s.playback.queue[4].clone()
+    on(mut s, Msg.PlayTrackId { id: track.id.clone() }, mut cmds)
+    assert s.playback.queue[0].id == track.id
+    on(mut s, Msg.OpenCollectionId { id: "MPREb_ram" }, mut cmds)
+    assert s.collection is .Some(c) && c.title == "Random Access Memories"
+    on(mut s, Msg.OpenTrackMenuId {
+        track_id: "e"
+        origin: .List
+        index: 1u64
+        collection_id: ""
+        x: 10.0
+        y: 20.0
+    }, mut cmds)
+    assert s.menu is .Some(m) && m.track.id == "e" && m.x == 10.0 && m.y == 20.0
+}
+
+test "async result messages update state" {
+    let s = AppState {}
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.HomeLoaded { seq: 0u64, shelves: fixtures.home_shelves() }, mut cmds)
+    assert s.shelves.len() == 5u64
+    on(mut s, Msg.QueryChanged { text: "daft" }, mut cmds)
+    on(mut s, Msg.SearchLoaded { seq: 1u64, results: fixtures.daft_search() }, mut cmds)
+    assert s.results is .Some(_)
+    assert s.search_loaded
+    on(mut s, Msg.PlayerTick { pos: 30.0, duration: 200.0, paused: true }, mut cmds)
+    assert s.playback.elapsed == 30.0
+    assert s.playback.duration == 200.0
+    assert s.playback.paused
+}

@@ -1,0 +1,93 @@
+namespace ytm
+
+fn has_clear_cache_job(s: AppState) -> bool {
+    for i in 0..s.jobs.len() {
+        if s.jobs[i] is .ClearUrlCache { return true }
+    }
+    false
+}
+
+test "sign out clears caches and drops in-flight work" {
+    let s = fixtures.demo_scene()
+    s.live = true
+    s.signed_in = true
+    s.session = .Some(ytm.auth.Session { cookie_header: "SID=secret" })
+    s.streams.insert("a", smoke_stream())
+    s.results = .Some(fixtures.daft_search())
+    s.collection = .Some(ytm.model.Collection { id: "MPREb_x", kind: .Album, title: "X", subtitle: "" })
+    s.library_data_loaded = true
+    s.home_seq = 3u64
+    s.search_seq = 4u64
+    s.collection_seq = 5u64
+    s.play_gen = 6u64
+    let cmds = ui.Cmds.new<Msg>()
+    let pre_home = s.home_seq
+    let pre_search = s.search_seq
+    let pre_collection = s.collection_seq
+    let pre_gen = s.play_gen
+    on(mut s, Msg.SignOut, mut cmds)
+    assert !s.signed_in
+    assert s.session is .None
+    assert s.streams.lookup("a") is .None
+    assert s.saved.is_empty()
+    assert s.results is .None
+    assert s.collection is .None
+    assert !s.library_data_loaded
+    assert s.home_seq > pre_home
+    assert s.search_seq > pre_search
+    assert s.collection_seq > pre_collection
+    assert s.play_gen > pre_gen
+    assert has_clear_cache_job(s)
+    on(mut s, Msg.HomeLoaded { seq: pre_home, shelves: fixtures.home_shelves() }, mut cmds)
+    assert s.shelves.len() == 0u64
+    on(mut s, Msg.StreamReady { gen: pre_gen, id: "b", stream: smoke_stream(), path: "direct" }, mut cmds)
+    assert s.streams.lookup("b") is .None
+    on(mut s, Msg.SearchLoaded { seq: pre_search, results: fixtures.daft_search() }, mut cmds)
+    assert s.results is .None
+}
+
+test "sign in clears stream cache and bumps sequences" {
+    let s = AppState { live: true, signed_in: false }
+    s.session = .Some(ytm.auth.Session { cookie_header: "SID=secret" })
+    s.streams.insert("a", smoke_stream())
+    s.home_seq = 2u64
+    s.play_gen = 3u64
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.SignIn, mut cmds)
+    assert s.signed_in
+    assert s.streams.lookup("a") is .None
+    assert s.home_seq > 2u64
+    assert s.play_gen > 3u64
+    assert has_clear_cache_job(s)
+    on(mut s, Msg.StreamReady { gen: 3u64, id: "a", stream: smoke_stream(), path: "direct" }, mut cmds)
+    assert s.streams.lookup("a") is .None
+}
+
+test "auth session change invalidates in-flight results" {
+    let s = AppState { live: true, signed_in: true }
+    s.session = .Some(ytm.auth.Session { cookie_header: "OLD=1" })
+    s.home_seq = 7u64
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.AuthLoaded { session: .Some(ytm.auth.Session { cookie_header: "NEW=2" }) }, mut cmds)
+    assert s.home_seq > 7u64
+    on(mut s, Msg.HomeLoaded { seq: 7u64, shelves: fixtures.home_shelves() }, mut cmds)
+    assert s.shelves.len() == 0u64
+}
+
+test "session expired shows signed out and drops in-flight work" {
+    let s = AppState { live: true, signed_in: true }
+    s.session = .Some(ytm.auth.Session { cookie_header: "SID=1" })
+    s.streams.insert("a", smoke_stream())
+    s.home_seq = 11u64
+    s.play_gen = 12u64
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.SessionExpired, mut cmds)
+    assert !s.signed_in
+    assert s.session is .None
+    assert s.streams.lookup("a") is .None
+    assert s.home_seq > 11u64
+    assert s.play_gen > 12u64
+    assert s.status == "Session expired"
+    on(mut s, Msg.HomeLoaded { seq: 11u64, shelves: fixtures.home_shelves() }, mut cmds)
+    assert s.shelves.len() == 0u64
+}

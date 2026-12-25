@@ -1,0 +1,59 @@
+namespace ytm
+
+priv fn autoplay_asks(s: AppState) -> str {
+    let out = ""
+    for job in s.jobs { if job is .Autoplay { video_id, .. } { out.push("$video_id ") } }
+    out
+}
+
+test "a song outside a list replaces the queue with itself and its radio" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayCollectionAt { index: 1u64 }, mut cmds)
+    assert s.playback.queue.len() == 4u64
+    assert autoplay_asks(s).is_empty()
+    on(mut s, Msg.PlayTrack { track: edit_song("x") }, mut cmds)
+    assert s.playback.queue.len() == 1u64
+    assert autoplay_asks(s) == "x "
+    on(mut s, Msg.AutoplayLoaded { seq: s.autoplay_seq, video_id: "x", tracks: [edit_song("x"), edit_song("r1"), edit_song("r2")] }, mut cmds)
+    assert s.playback.queue.len() == 3u64
+    assert s.playback.current is .Some(0u64)
+    // A radio for a song that is no longer the queue is dropped.
+    let old = s.autoplay_seq
+    on(mut s, Msg.StartRadio { track: edit_song("y") }, mut cmds)
+    on(mut s, Msg.AutoplayLoaded { seq: old, video_id: "x", tracks: [edit_song("r3")] }, mut cmds)
+    assert s.playback.queue.len() == 1u64
+}
+
+test "a radio that arrives after another list starts stays out of its queue" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayTrack { track: edit_song("x") }, mut cmds)
+    let seq = s.autoplay_seq
+    on(mut s, Msg.PlayCollectionAt { index: 0u64 }, mut cmds)
+    on(mut s, Msg.AutoplayLoaded { seq: seq, video_id: "x", tracks: [edit_song("r1")] }, mut cmds)
+    assert s.playback.queue.len() == 4u64
+}
+
+test "each page plays as the Rust client plays it" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    // Liked and recent rows: the song and its radio.
+    s.page = .Liked
+    s.browse_tracks = edit_songs(5u64)
+    on(mut s, Msg.PlayBrowseAt { index: 2u64 }, mut cmds)
+    assert s.playback.queue.len() == 1u64 && s.playback.queue[0].id == "t2"
+    // Library songs: the list as it is sorted.
+    s.library_data = .Some(ytm.model.LibraryData { songs: [ytm.model.Track { id: "z", title: "Zebra", artists: "" }, ytm.model.Track { id: "a", title: "Apple", artists: "" }] })
+    s.library_sort = .Name
+    on(mut s, Msg.PlayLibrarySongs { index: 0u64 }, mut cmds)
+    assert s.playback.queue.len() == 2u64 && s.playback.queue[0].id == "a"
+    // Top songs: all of the artist's songs from the chosen one.
+    s.artist_page = .Some(ytm.model.ArtistPage { id: "UC", name: "Band", tracks: edit_songs(6u64) })
+    on(mut s, Msg.ArtistView { m: .PlayTop { index: 2u64 } }, mut cmds)
+    assert s.playback.queue.len() == 6u64 && s.playback.current is .Some(2u64)
+    // Downloads: all of them from the chosen one.
+    s.downloads.tracks = [ytm.model.DownloadedTrack { track: edit_song("d0") }, ytm.model.DownloadedTrack { track: edit_song("d1") }]
+    on(mut s, Msg.DownloadsView { m: .PlayTrack { id: "d1" } }, mut cmds)
+    assert s.playback.queue.len() == 2u64 && s.playback.current is .Some(1u64)
+}

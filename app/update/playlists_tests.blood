@@ -1,0 +1,130 @@
+namespace ytm
+
+test "removing a playlist row names its item id and comes back when refused" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.RemoveFromPlaylist { id: "PL1", index: 1u64 }, mut cmds)
+    assert row_ids(s) == "t0 t2 t3 "
+    let calls = answer(mut s, 200u16, REFUSED)
+    assert calls[0].0 == "browse/edit_playlist"
+    assert calls[0].1.contains("\"action\":\"ACTION_REMOVE_VIDEO\",\"removedVideoId\":\"t1\",\"setVideoId\":\"s1\"")
+    assert row_ids(s) == "t0 t1 t2 t3 "
+    assert s.collection_controls.set_ids[1] == "s1"
+    assert s.toast == "Couldn’t remove from playlist: No permission"
+    on(mut s, Msg.RemoveFromPlaylist { id: "PL1", index: 1u64 }, mut cmds)
+    let _ = answer(mut s, 200u16, "{\"status\":\"STATUS_SUCCEEDED\"}")
+    assert row_ids(s) == "t0 t2 t3 "
+    assert s.toast == "Removed from “List PL1”"
+}
+
+test "moving playlist rows sends the row they go before" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.MoveInPlaylist { id: "PL1", index: 0u64, down: true }, mut cmds)
+    assert row_ids(s) == "t1 t0 t2 t3 "
+    let down = answer(mut s, 200u16, "{\"status\":\"STATUS_SUCCEEDED\"}")
+    assert down[0].1.contains("\"setVideoId\":\"s0\",\"movedSetVideoIdSuccessor\":\"s2\"")
+    on(mut s, Msg.MoveInPlaylist { id: "PL1", index: 3u64, down: false }, mut cmds)
+    assert row_ids(s) == "t1 t0 t3 t2 "
+    let up = answer(mut s, 200u16, "{\"status\":\"STATUS_FAILED\"}")
+    assert up[0].1.contains("\"setVideoId\":\"s3\",\"movedSetVideoIdSuccessor\":\"s2\"")
+    assert row_ids(s) == "t1 t0 t2 t3 "
+    on(mut s, Msg.MoveInPlaylist { id: "PL1", index: 2u64, down: true }, mut cmds)
+    let last = answer(mut s, 200u16, "{}")
+    assert !last[0].1.contains("movedSetVideoIdSuccessor")
+    on(mut s, Msg.MoveInPlaylist { id: "PL1", index: 3u64, down: true }, mut cmds)
+    assert s.jobs.is_empty()
+}
+
+test "adding to the open playlist shows the song and then reads its item id" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    add_to_playlist(mut s, "PL1", "List PL1", edit_song("new"))
+    assert row_ids(s) == "t0 t1 t2 t3 new "
+    let refused = answer(mut s, 200u16, REFUSED)
+    assert refused[0].1.contains("\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":\"new\"")
+    assert row_ids(s) == "t0 t1 t2 t3 "
+    add_to_playlist(mut s, "PL1", "List PL1", edit_song("new"))
+    let _ = answer(mut s, 200u16, "{\"status\":\"STATUS_SUCCEEDED\"}")
+    s.jobs.clear()
+    s.now_ms += 1_000u64
+    on(mut s, Msg.Tick, mut cmds)
+    assert s.jobs[0] is .Collection { id, .. } && id == "PL1"
+    // A failed reload leaves the page as it is.
+    on(mut s, Msg.CollectionFailed { seq: s.collection_seq, id: "PL1", message: "offline" }, mut cmds)
+    assert s.collection_loaded && !s.collection_failed
+}
+
+test "playlists are created, renamed and deleted from their dialogs" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenNewPlaylistDialog { track: .Some(edit_song("t9")) }, mut cmds)
+    on(mut s, Msg.ConfirmDialog, mut cmds)
+    assert s.toast == "Enter a playlist name"
+    on(mut s, Msg.DialogText { text: "a < b" }, mut cmds)
+    on(mut s, Msg.ConfirmDialog, mut cmds)
+    assert s.dialog_open == "new"
+    on(mut s, Msg.DialogText { text: " Mix " }, mut cmds)
+    on(mut s, Msg.ConfirmDialog, mut cmds)
+    let created = answer(mut s, 200u16, "{\"playlistId\":\"PLnew\"}")
+    assert created[0].0 == "playlist/create"
+    assert created[0].1.contains("\"title\":\"Mix\"")
+    assert created[0].1.contains("\"privacyStatus\":\"PRIVATE\",\"videoIds\":[\"t9\"]")
+    assert s.saved[1].id == "PLnew"
+
+    on(mut s, Msg.OpenRenamePlaylistDialog { id: "PL1", title: "List PL1" }, mut cmds)
+    on(mut s, Msg.DialogText { text: "Better" }, mut cmds)
+    on(mut s, Msg.ConfirmDialog, mut cmds)
+    assert s.collection is .Some(c) && c.title == "Better"
+    let renamed = answer(mut s, 200u16, REFUSED)
+    assert renamed[0].1.contains("ACTION_SET_PLAYLIST_NAME")
+    assert s.collection is .Some(c) && c.title == "List PL1"
+
+    on(mut s, Msg.OpenDeletePlaylistDialog { id: "PL1", title: "List PL1" }, mut cmds)
+    on(mut s, Msg.ConfirmDialog, mut cmds)
+    assert !(s.page is .Collection)
+    assert s.saved.len() == 3u64
+    let deleted = answer(mut s, 200u16, REFUSED)
+    assert deleted[0].0 == "playlist/delete"
+    assert s.saved.len() == 4u64
+    assert s.saved[2].id == "PL1"
+}
+
+test "saving to the library rates the page's playlist and undoes a refusal" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenCollection { collection: ytm.model.Collection { id: "MPREb_a", kind: .Album, title: "Album", subtitle: "" } }, mut cmds)
+    let page = ytm.innertube.CollectionPage { title: "Album", subtitle: "Album • 2001", cover: .None, tracks: edit_songs(1u64), save_id: .Some("OLAK5uy_a") }
+    on(mut s, Msg.CollectionLoaded { seq: s.collection_seq, id: "MPREb_a", page: page }, mut cmds)
+    s.jobs.clear()
+    on(mut s, Msg.ToggleSaved, mut cmds)
+    assert s.collection_controls.saved
+    assert s.library_data is .Some(d) && d.albums.len() == 1u64
+    let saved = answer(mut s, 200u16, "{}")
+    assert saved[0].0 == "like/like"
+    assert saved[0].1 == "{\"target\":{\"playlistId\":\"OLAK5uy_a\"}}"
+    on(mut s, Msg.ToggleSaved, mut cmds)
+    assert s.saved.len() == 3u64
+    let refused = answer(mut s, 200u16, REFUSED)
+    assert refused[0].0 == "like/removelike"
+    assert s.collection_controls.saved
+    assert s.saved.len() == 4u64
+}
+
+test "subscribing names the channel and goes back when refused" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenArtist { id: "UCpage" }, mut cmds)
+    on(mut s, Msg.ArtistLoaded { seq: s.artist_seq, page: ytm.model.ArtistPage { id: "UCpage", name: "Band", channel_id: "UCchannel" } }, mut cmds)
+    s.jobs.clear()
+    on(mut s, Msg.ArtistView { m: .ToggleSubscribe }, mut cmds)
+    assert s.artist_subscribed
+    let calls = answer(mut s, 200u16, "{}")
+    assert calls[0].0 == "subscription/subscribe"
+    assert calls[0].1 == "{\"channelIds\":[\"UCchannel\"]}"
+    assert s.toast == "Subscribed to Band"
+    on(mut s, Msg.ArtistView { m: .ToggleSubscribe }, mut cmds)
+    let refused = answer(mut s, 500u16, "")
+    assert refused[0].0 == "subscription/unsubscribe"
+    assert s.artist_subscribed
+}

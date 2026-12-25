@@ -1,0 +1,30 @@
+namespace ytm
+
+/// What Discord should show: nothing when the setting is off or playback stopped.
+priv fn discord_now_playing(s: AppState) -> Option<ytm.discord.DiscordNowPlaying> {
+    if !s.discord_presence || s.stopped { return .None }
+    let i = s.playback.index()?
+    let track = s.playback.queue[i].clone()
+    let duration = if s.playback.duration > 0.0 { s.playback.duration.to_f64() } else { (track.duration ?? 0u32).to_f64() }
+    .Some(ytm.discord.DiscordNowPlaying { track, position: s.playback.elapsed.to_f64(), duration, paused: s.playback.paused })
+}
+
+/// The song's position moves by itself in Discord, so only a jump of it is news.
+priv const DISCORD_DRIFT_MS: f64 = 2_000.0
+
+/// Tells the presence task about a new song, a pause, a seek or a stop.
+fn sync_discord(mut s: AppState) {
+    if !s.live || s.headless { return }
+    let now_playing = discord_now_playing(s)
+    let started_ms = s.now_ms.to_f64() - (match now_playing { .Some(n) => n.position * 1000.0, .None => 0.0 })
+    let same = match (now_playing, s.discord_sent) {
+        (.Some(a), .Some(b)) => a.track.id == b.track.id && a.paused == b.paused && (a.duration - b.duration).abs() < 1.0
+            && (a.paused || (started_ms - s.discord_started_ms).abs() < DISCORD_DRIFT_MS),
+        (.None, .None) => true,
+        _ => false,
+    }
+    if same { return }
+    s.discord_started_ms = started_ms
+    s.discord_sent = now_playing.clone()
+    s.jobs.push(Job.Discord { now_playing: now_playing })
+}

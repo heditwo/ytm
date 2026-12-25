@@ -1,0 +1,55 @@
+namespace ytm
+
+fn on_select_right_tab(mut s: AppState, tab: RightTab) {
+    s.right_tab = tab
+    if tab is .Lyrics { ensure_lyrics(mut s) }
+}
+
+fn on_lyrics_loaded(mut s: AppState, track_id: str, move lyrics: Option<ytm.model.Lyrics>) {
+    if track_id != s.lyrics_track_id { return }
+    s.lyrics = move lyrics
+    s.lyrics_loaded = true
+    s.lyrics_failed = false
+}
+
+fn on_lyrics_failed(mut s: AppState, track_id: str, move message: str) {
+    if track_id != s.lyrics_track_id { return }
+    s.lyrics_loaded = true
+    s.lyrics_failed = true
+    s.lyrics = .None
+    s.status = move message
+}
+
+fn on_lyrics_view(mut s: AppState, move m: ytm.views.lyrics.Msg) {
+    let st = lyrics_state(s)
+    if ytm.views.lyrics.update(mut st, move m) is .Some(.Seek { ms }) { on_seek(mut s, ms.to_f32() / 1000.0) }
+}
+
+/// Asks for the lyrics of the song that plays, when their tab is open.
+fn ensure_lyrics(mut s: AppState) {
+    if !(s.right_tab is .Lyrics) { return }
+    let id = current_track_id(s) ?? ""
+    if id.is_empty() || s.lyrics_track_id != id {
+        s.lyrics_track_id = id.clone()
+        s.lyrics = .None
+        s.lyrics_loaded = false
+        s.lyrics_failed = false
+    }
+    if id.is_empty() { return }
+    update_lyrics_position(mut s)
+    if s.live && !s.lyrics_loaded && !s.lyrics_failed {
+        s.lyrics_loaded = true
+        s.jobs.push(Job.Lyrics { seq: 1u64, track_id: id, session: request_session(s) })
+    }
+}
+
+fn update_lyrics_position(mut s: AppState) {
+    let ms = s.playback.elapsed * 1000.0
+    if ms < 0.0 {
+        s.lyrics_position_ms = 0u32
+    } else if ms > 4294967295.0 {
+        s.lyrics_position_ms = 4294967295u32
+    } else {
+        s.lyrics_position_ms = ms.to_u32()
+    }
+}

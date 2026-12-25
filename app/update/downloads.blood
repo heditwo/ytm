@@ -1,0 +1,104 @@
+/// Downloads. Without the worker lanes (previews and tests) the lists change here.
+namespace ytm
+
+fn on_download_track(mut s: AppState, move track: ytm.model.Track) {
+    s.menu = .None
+    if s.live {
+        s.status = "Downloading…"
+        s.jobs.push(Job.DownloadTrack { track: track })
+        return
+    }
+    for d in s.downloads.tracks { if d.track.id == track.id { return } }
+    for d in s.downloads.active { if d.track.id == track.id { return } }
+    s.downloads.active.push(ytm.model.ActiveDownload { track: track, state: .Queued })
+}
+
+fn on_remove_download(mut s: AppState, id: str) {
+    s.menu = .None
+    if s.live {
+        s.jobs.push(Job.RemoveDownload { id: id.clone() })
+        return
+    }
+    s.downloads.tracks = [d.clone() for d in s.downloads.tracks if d.track.id != id]
+    s.downloads.active = [d.clone() for d in s.downloads.active if d.track.id != id]
+}
+
+fn on_download_collection(mut s: AppState, move collection: ytm.model.Collection) {
+    let open = current_collection_id(s) == collection.id
+    let tracks: Vec<ytm.model.Track> = if open { s.collection_tracks.clone() } else { [] }
+    if s.live {
+        s.status = "Downloading collection…"
+        s.jobs.push(Job.DownloadCollection { collection: collection, tracks: tracks })
+        return
+    }
+    for track in tracks { queue_collection_track(mut s, collection.id, track) }
+}
+
+priv fn queue_collection_track(mut s: AppState, collection_id: str, track: ytm.model.Track) {
+    let known = false
+    for d in s.downloads.active { if d.track.id == track.id { known = true } }
+    for i in 0..s.downloads.tracks.len() {
+        if s.downloads.tracks[i].track.id != track.id { continue }
+        known = true
+        if !s.downloads.tracks[i].collection_ids.contains(collection_id) { s.downloads.tracks[i].collection_ids.push(collection_id.clone()) }
+    }
+    if !known {
+        s.downloads.active.push(ytm.model.ActiveDownload { track: track.clone(), collection_ids: [collection_id.clone()], state: .Queued })
+    }
+}
+
+fn on_download_collection_id(mut s: AppState, id: str) {
+    if find_collection(s, id) is .Some(collection) { on_download_collection(mut s, collection) }
+}
+
+fn on_remove_collection_download(mut s: AppState, id: str) {
+    if s.live {
+        s.jobs.push(Job.RemoveCollectionDownload { id: id.clone() })
+        return
+    }
+    s.downloads.collections = [d.clone() for d in s.downloads.collections if d.collection.id != id]
+    s.downloads.active = [d.clone() for d in s.downloads.active if !d.collection_ids.contains(id)]
+}
+
+fn on_play_downloads(mut s: AppState) {
+    play_queue_from(mut s, downloaded_tracks(s), 0u64)
+}
+
+fn on_play_downloaded(mut s: AppState, id: str) {
+    let tracks = downloaded_tracks(s)
+    // A song that is not downloaded yet is not in the list, so it does not play.
+    let .Some(index) = index_of_track(tracks, id) else { return }
+    play_queue_from(mut s, move tracks, index)
+}
+
+fn on_play_downloaded_collection(mut s: AppState, id: str) {
+    play_queue_from(mut s, [d.track.clone() for d in s.downloads.tracks if d.collection_ids.contains(id)], 0u64)
+}
+
+priv fn downloaded_tracks(s: AppState) -> Vec<ytm.model.Track> { [d.track.clone() for d in s.downloads.tracks] }
+
+fn on_downloads_updated(mut s: AppState, move snapshot: ytm.model.DownloadsSnapshot) {
+    s.downloads = move snapshot
+}
+
+fn on_downloads_view(mut s: AppState, move m: ytm.views.downloads.Msg) {
+    // Downloads play as one list from the chosen song.
+    match m {
+        .PlayAll => return on_play_downloads(mut s),
+        .PlayTrack { id } => return on_play_downloaded(mut s, id),
+        .PlayCollection { id } => return on_play_downloaded_collection(mut s, id),
+        _ => (),
+    }
+    let st = downloads_state(s)
+    let .Some(wanted) = ytm.views.downloads.update(mut st, move m) else { return }
+    match wanted {
+        .PlayTrack { track } => on_play_track(mut s, track),
+        .OpenCollection { collection } => on_open_collection(mut s, collection),
+        .Delete { track, collection } => {
+            if track is .Some(t) { on_remove_download(mut s, t.id) }
+            if collection is .Some(c) { on_remove_collection_download(mut s, c.id) }
+        }
+        .Retry { track } => on_download_track(mut s, track),
+        .Cancel { track } => on_remove_download(mut s, track.id),
+    }
+}

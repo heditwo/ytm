@@ -1,0 +1,83 @@
+namespace ytm
+
+test "a like shows at once, reaches YouTube and is kept" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikeTrack { id: "t1" }, mut cmds)
+    assert is_liked(s, "t1")
+    assert s.liked_list.len() == 1u64
+    let calls = answer(mut s, 200u16, "{}")
+    assert calls.len() == 1u64
+    assert calls[0].0 == "like/like"
+    assert calls[0].1 == "{\"target\":{\"videoId\":\"t1\"}}"
+    assert is_liked(s, "t1")
+    assert s.toast == "Liked"
+    let kept = false
+    for job in s.jobs { if job is .SetLiked { id, liked, .. } && id == "t1" && liked { kept = true } }
+    assert kept
+}
+
+test "a refused rating goes back to what it was" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikedLoaded { seq: s.liked_seq, tracks: edit_songs(3u64) }, mut cmds)
+    on(mut s, Msg.DislikeTrack { id: "t1" }, mut cmds)
+    assert !is_liked(s, "t1")
+    assert s.disliked_tracks.contains("t1")
+    assert s.liked_list.len() == 2u64
+    let calls = answer(mut s, 403u16, "{}")
+    assert calls[0].0 == "like/dislike"
+    assert is_liked(s, "t1")
+    assert !s.disliked_tracks.contains("t1")
+    assert s.liked_list[1].id == "t1"
+    assert s.toast == "Couldn’t update liked songs: YouTube refused it (403)"
+}
+
+test "quick ratings of one song go in order and the last one wins" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikeTrack { id: "t1" }, mut cmds)
+    on(mut s, Msg.UnlikeTrack { id: "t1" }, mut cmds)
+    on(mut s, Msg.LikeTrack { id: "t1" }, mut cmds)
+    assert s.jobs.len() == 1u64
+    let first = answer(mut s, 500u16, "{}")
+    assert first[0].0 == "like/like"
+    assert is_liked(s, "t1")
+    let second = answer(mut s, 200u16, "{}")
+    assert second[0].0 == "like/removelike"
+    let third = answer(mut s, 200u16, "{}")
+    assert third[0].0 == "like/like"
+    assert is_liked(s, "t1")
+    assert s.edit.queue.is_empty()
+}
+
+test "the heart follows the playing song and signed-out ratings are refused" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikedCached { tracks: [edit_song("t2")] }, mut cmds)
+    on(mut s, Msg.PlayCollectionAt { index: 2u64 }, mut cmds)
+    assert current_liked(s)
+    on(mut s, Msg.PlayAt { index: 0u64 }, mut cmds)
+    assert !current_liked(s)
+    let out = AppState { live: true, signed_in: false }
+    on(mut out, Msg.LikeTrack { id: "t1" }, mut cmds)
+    assert out.toast == "Sign in to like songs"
+    assert out.jobs.is_empty()
+}
+
+test "liked songs are read again after a rating and join the list" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikedLoaded { seq: s.liked_seq, tracks: edit_songs(3u64) }, mut cmds)
+    on(mut s, Msg.LikeTrack { id: "new" }, mut cmds)
+    let _ = answer(mut s, 200u16, "{}")
+    s.jobs.clear()
+    s.now_ms += 5_000u64
+    on(mut s, Msg.Tick, mut cmds)
+    let asked = false
+    for job in s.jobs { if job is .LikedFirst { .. } { asked = true } }
+    assert asked
+    on(mut s, Msg.LikedFirstLoaded { seq: s.liked_seq, tracks: [edit_song("new"), edit_song("t0")] }, mut cmds)
+    assert s.liked_list.len() == 4u64
+    assert s.liked_list[0].id == "new"
+}

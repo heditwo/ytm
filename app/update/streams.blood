@@ -1,0 +1,125 @@
+/// Gets a stream for the song that plays, and early for the ones that may follow.
+namespace ytm
+
+priv const NEXT_CHECK_MS: u64 = 1_000u64
+const PREFETCH_RETRY_MS: u64 = 10_000u64
+priv const HOVER_DELAY_MS: u64 = 150u64
+priv const MAX_HOVER_PREFETCHES: u64 = 2u64
+
+fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.model.Stream, move path: str) {
+    let current = current_track_id(s) is .Some(playing) && playing == id
+    if is_prefetch_gen(gen) {
+        if (gen & ~PREFETCH_BIT) <= s.prefetch_floor { return }
+        prefetch_done(mut s, id)
+        stream_put(mut s, id.clone(), stream.clone())
+        // Clicked while its prefetch was still running.
+        if current && s.player_loaded_id.is_empty() && !s.stream_failed && !s.playback.paused {
+            s.resolve_path = path
+            s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: s.play_gen })
+            s.player_loaded_id = id
+            s.player_loaded_gen = s.play_gen
+        }
+        return
+    }
+    if gen != s.play_gen || !current || (s.player_loaded_id == id && s.player_loaded_gen == gen) { return }
+    stream_put(mut s, id.clone(), stream.clone())
+    s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
+    if path.starts_with("proxy-") { s.jobs.push(Job.Keep { id: id }) }
+    s.resolve_path = path
+}
+
+fn on_stream_failed(mut s: AppState, gen: u64, id: str, move message: str, move path: str) {
+    if is_prefetch_gen(gen) {
+        prefetch_done(mut s, id)
+        s.next_check_ms = s.now_ms + PREFETCH_RETRY_MS
+        return
+    }
+    if gen != s.play_gen { return }
+    s.resolve_path = path
+    s.stream_failed = true
+    s.status = move message
+    s.playback.paused = true
+    s.player_loaded_id = ""
+    s.crossfading = false
+    s.player_ops.push(PlayerOp.Stop)
+}
+
+/// A pointer that rests on a song gets its stream ready.
+fn tick_hover(mut s: AppState) {
+    if s.hover_id.is_empty() || s.now_ms < s.hover_ms + HOVER_DELAY_MS { return }
+    let id = s.hover_id.clone()
+    s.hover_id = ""
+    prefetch(mut s, id, true)
+}
+
+fn request_stream(mut s: AppState, gen: u64, id: str, force: bool) {
+    s.jobs.push(Job.ResolveStream { gen: gen, video_id: id.clone(), session: request_session(s), quality: s.audio_quality, force: force })
+}
+
+fn on_hover_track(mut s: AppState, move id: str) {
+    s.hover_id = id
+    s.hover_ms = s.now_ms
+}
+
+fn on_hover_track_end(mut s: AppState, id: str) {
+    if s.hover_id == id { s.hover_id = "" }
+}
+
+priv fn prefetch_done(mut s: AppState, id: str) {
+    s.prefetching = [x.clone() for x in s.prefetching if x != id]
+    s.hover_prefetching = [x.clone() for x in s.hover_prefetching if x != id]
+}
+
+/// Resolves a track in the background, so playing it needs no request.
+fn prefetch(mut s: AppState, id: str, hover: bool) {
+    if !s.live || id.is_empty() || s.prefetching.contains(id) || stream_usable(s, id, EXPIRY_LEAD_SECS) { return }
+    if hover {
+        if s.hover_prefetching.len() >= MAX_HOVER_PREFETCHES { return }
+        s.hover_prefetching.push(id.clone())
+    }
+    s.prefetching.push(id.clone())
+    s.prefetch_gen += 1u64
+    let expiring = s.streams.contains(id)
+    request_stream(mut s, PREFETCH_BIT | s.prefetch_gen, id, expiring)
+}
+
+/// While a track plays: gets the next one ready, and the radio when the queue ends with this track.
+fn ensure_next(mut s: AppState) {
+    if !s.live || s.playback.paused || s.player_loaded_id.is_empty() || s.now_ms < s.next_check_ms { return }
+    s.next_check_ms = s.now_ms + NEXT_CHECK_MS
+    if s.playback.repeat is .One { return }
+    match next_index(s) {
+        .Some(next) => {
+            let id = s.playback.queue[next].id.clone()
+            prefetch(mut s, id, false)
+        }
+        .None => {
+            if s.playback.index() is .Some(i) && !s.autoplay_loading && s.autoplay_for != s.playback.queue[i].id {
+                request_autoplay(mut s, i)
+            }
+        }
+    }
+}
+
+/// Starts the current song, from its known stream or a new request.
+fn begin_stream(mut s: AppState) {
+    if !s.live { return }
+    let .Some(id) = current_track_id(s) else { return }
+    s.crossfading = false
+    s.next_check_ms = s.now_ms + NEXT_CHECK_MS
+    s.play_gen += 1u64
+    let gen = s.play_gen
+    s.stream_failed = false
+    s.stopped = false
+    s.player_loaded_id = ""
+    s.playback.elapsed = 0.0
+    s.playback.paused = false
+    if stream_usable(s, id, 0u64) && stream_get(mut s, id) is .Some(stream) {
+        s.player_ops.push(PlayerOp.Load { stream: stream, id: id, gen: gen })
+        return
+    }
+    let expired = s.streams.contains(id)
+    if expired { stream_evict(mut s, id) }
+    s.player_ops.push(PlayerOp.Stop)
+    request_stream(mut s, gen, id, expired)
+}

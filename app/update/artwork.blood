@@ -1,0 +1,265 @@
+/// Which covers a page needs, in the order a person sees them, and the queue that fetches them.
+///
+/// Keys: `s:` row size, `l:` card and header size, `r:` round artist images.
+namespace ytm
+
+/// Requests handed to the art lane at once; the lane runs ART_WORKERS of them in parallel.
+const ART_IN_FLIGHT: u64 = 16u64
+const ART_WORKERS: u64 = 8u64
+priv const ART_ATTEMPTS: u32 = 3u32
+/// Cards of each shelf that fit on a wide screen; the rest of a shelf comes after every shelf's first.
+priv const CARDS_FIRST: u64 = 8u64
+/// Rows fetched around a list position before the rest of the list.
+priv const ROWS_AHEAD: u64 = 40u64
+/// More than one screen of library cards on a wide window.
+priv const CARDS_AROUND: u64 = 96u64
+priv const ART_KEYS_MAX: u64 = 384u64
+
+fn on_artwork_loaded(mut s: AppState, move url: str, w: u32, h: u32, move rgba: Vec<u8>) {
+    artwork_done(mut s)
+    s.pending_uploads.push(ArtUpload { url: url, w: w, h: h, rgba: rgba })
+}
+
+fn art_view(s: AppState) -> ArtView {
+    let downloads = s.downloads.tracks.len() + s.downloads.active.len() + s.downloads.collections.len()
+    let artist = match s.artist_page { .Some(p) => 1u64 + p.tracks.len(), .None => 0u64 }
+    let flags = (if s.library_data_loaded { 1u64 } else { 0u64 }) + (if s.collection_loaded { 2u64 } else { 0u64 }) + (if s.home_loaded { 4u64 } else { 0u64 })
+    ArtView {
+        page: s.page
+        filter: s.filter
+        searching: has_query(s)
+        section: s.library_section
+        sort: s.library_sort
+        library_step: (s.library_scroll / ROW_H).to_u64()
+        found: match s.results { .Some(r) => r.songs.len() + r.videos.len() + r.albums.len() + r.artists.len() + r.playlists.len(), .None => 0u64 }
+        seqs: [s.home_seq, s.search_seq, s.collection_seq, s.library_data_seq, s.artist_seq, s.explore_seq, s.library_seq, flags]
+        lens: [s.shelves.len(), s.collection_tracks.len(), s.playback.queue.len(), s.browse_tracks.len(), s.saved.len(), s.explore_shelves.len(), s.genre_shelves.len(), downloads, artist, s.playback.current ?? std.u64.MAX]
+        starts: [s.collection_start, s.queue_start, s.page_start, s.search_start]
+    }
+}
+
+struct ArtList {
+    keys: Vec<str> = []
+    seen: Set<str> = Set.new()
+}
+
+priv fn art_want(mut out: ArtList, prefix: str, url: Option<str>) {
+    if url is .Some(u) && !u.is_empty() {
+        let key = prefix.clone()
+        key.push(u)
+        if out.seen.insert(key.clone()) { out.keys.push(move key) }
+    }
+}
+
+/// Rows from `start` on, then the ones above it.
+priv fn want_rows(mut out: ArtList, tracks: Vec<ytm.model.Track>, start: u64, count: u64) {
+    let from = if start > 8u64 { start - 8u64 } else { 0u64 }
+    let end = if start + count < tracks.len() { start + count } else { tracks.len() }
+    for i in start..end { art_want(mut out, "s:", tracks[i].cover) }
+    for i in from..(if start < tracks.len() { start } else { tracks.len() }) { art_want(mut out, "s:", tracks[i].cover) }
+}
+
+priv fn want_collections(mut out: ArtList, prefix: str, items: Vec<ytm.model.Collection>, from: u64, to: u64) {
+    for i in from..(if to < items.len() { to } else { items.len() }) { art_want(mut out, prefix, items[i].cover) }
+}
+
+priv fn want_shelves(mut out: ArtList, shelves: Vec<ytm.model.Shelf>) {
+    for pass in 0u64..2u64 {
+        for shelf in shelves {
+            let rows = true
+            for item in shelf.items { if item is .Coll(_) { rows = false } }
+            let prefix = if rows { "s:" } else { "l:" }
+            let n = shelf.items.len()
+            let split = if n < CARDS_FIRST { n } else { CARDS_FIRST }
+            for i in (if pass == 0u64 { 0u64 } else { split })..(if pass == 0u64 { split } else { n }) {
+                match shelf.items[i] {
+                    .Song(t) => art_want(mut out, prefix, t.cover),
+                    .Coll(c) => art_want(mut out, prefix, c.cover),
+                }
+            }
+        }
+    }
+}
+
+priv fn want_search(mut out: ArtList, s: AppState, res: ytm.model.SearchResults) {
+    match s.filter {
+        .Songs => want_rows(mut out, res.songs, s.search_start, ROWS_AHEAD),
+        .Videos => want_rows(mut out, res.videos, s.search_start, ROWS_AHEAD),
+        .Albums => want_collections(mut out, "l:", res.albums, 0u64, res.albums.len()),
+        .Playlists => want_collections(mut out, "l:", res.playlists, 0u64, res.playlists.len()),
+        .Artists => for a in res.artists { art_want(mut out, "r:", a.cover) },
+        .Top => {
+            if res.top_result is .Some(top) {
+                match top {
+                    .Song(t) => art_want(mut out, "l:", t.cover),
+                    .Album(c) => art_want(mut out, "l:", c.cover),
+                    .Playlist(c) => art_want(mut out, "l:", c.cover),
+                    .Artist(a) => art_want(mut out, "r:", a.cover),
+                }
+            }
+            want_rows(mut out, res.songs, 0u64, 5u64)
+            want_collections(mut out, "l:", res.albums, 0u64, res.albums.len())
+            for a in res.artists { art_want(mut out, "r:", a.cover) }
+            want_collections(mut out, "l:", res.playlists, 0u64, res.playlists.len())
+        }
+    }
+}
+
+priv fn want_page(mut out: ArtList, s: AppState) {
+    if has_query(s) {
+        if s.results is .Some(res) { want_search(mut out, s, res) }
+        return
+    }
+    match s.page {
+        .Home => want_shelves(mut out, s.shelves),
+        .Explore => want_shelves(mut out, s.explore_shelves),
+        .Genre => want_shelves(mut out, s.genre_shelves),
+        .Collection => {
+            if s.collection is .Some(c) { art_want(mut out, "l:", c.cover) }
+            want_rows(mut out, s.collection_tracks, s.collection_start, ROWS_AHEAD)
+        }
+        .Recent => want_rows(mut out, s.browse_tracks, s.page_start, ROWS_AHEAD),
+        .Liked => want_rows(mut out, s.browse_tracks, (s.library_scroll / ROW_H).to_u64(), ROWS_AHEAD),
+        .Library => if s.library_data is .Some(data) { want_library(mut out, s, data) },
+        .Artist => if s.artist_page is .Some(p) {
+            art_want(mut out, "r:", p.cover)
+            want_rows(mut out, p.tracks, 0u64, p.tracks.len())
+            want_collections(mut out, "s:", p.albums, 0u64, p.albums.len())
+            want_collections(mut out, "s:", p.singles, 0u64, p.singles.len())
+            want_rows(mut out, p.videos, 0u64, p.videos.len())
+            want_collections(mut out, "s:", p.featured, 0u64, p.featured.len())
+            for a in p.similar { art_want(mut out, "r:", a.cover) }
+        },
+        .Downloads => {
+            for d in s.downloads.active { art_want(mut out, "s:", d.track.cover) }
+            for d in s.downloads.collections { art_want(mut out, "s:", d.collection.cover) }
+            for d in s.downloads.tracks { art_want(mut out, "s:", d.track.cover) }
+        }
+        .Settings => (),
+    }
+}
+
+priv fn want_library(mut out: ArtList, s: AppState, data: ytm.model.LibraryData) {
+    let sort = library_sort_to_view(s.library_sort)
+    let row = (s.library_scroll / ROW_H).to_u64()
+    match s.library_section {
+        .Playlists => want_cards(mut out, s, ytm.views.library.ordered_collections(data.playlists, sort)),
+        .Albums => want_cards(mut out, s, ytm.views.library.ordered_collections(data.albums, sort)),
+        .Songs => want_rows(mut out, ytm.views.library.ordered_tracks(data.songs, sort), row, ROWS_AHEAD),
+        .Artists => {
+            let artists = ytm.views.library.ordered_artists(data.artists, sort)
+            let (from, to) = cards_near(s, artists.len())
+            for i in from..to { art_want(mut out, "r:", artists[i].cover) }
+        }
+        .Podcasts => want_cards(mut out, s, ytm.views.library.ordered_collections(data.podcasts, sort)),
+        .Uploads => {
+            if data.upload_albums.is_empty() {
+                want_rows(mut out, ytm.views.library.ordered_tracks(data.upload_tracks, sort), row, ROWS_AHEAD)
+            } else {
+                want_cards(mut out, s, ytm.views.library.ordered_collections(data.upload_albums, sort))
+            }
+        }
+    }
+}
+
+priv fn want_cards(mut out: ArtList, s: AppState, items: Vec<ytm.model.Collection>) {
+    let (from, to) = cards_near(s, items.len())
+    want_collections(mut out, "s:", items, from, to)
+}
+
+/// The cards around the scroll position. Only the view knows how many columns the grid has, so the
+/// position comes from how far the page is scrolled.
+priv fn cards_near(s: AppState, count: u64) -> (u64, u64) {
+    let part = if s.library_scroll_max > 0.0 { s.library_scroll / s.library_scroll_max } else { 0.0 }
+    let at = ((if part > 1.0 { 1.0 } else { part }) * count.to_f32()).to_u64()
+    let from = if at > CARDS_AROUND { at - CARDS_AROUND } else { 0u64 }
+    let to = if at + CARDS_AROUND < count { at + CARDS_AROUND } else { count }
+    (from, to)
+}
+
+/// Every cover the current screen can show, most visible first.
+fn wanted_covers(s: AppState) -> Vec<str> {
+    let out = ArtList {}
+    if s.playback.index() is .Some(i) { art_want(mut out, "s:", s.playback.queue[i].cover) }
+    let sidebar_first = if s.saved.len() < 12u64 { s.saved.len() } else { 12u64 }
+    let page = ArtList {}
+    want_page(mut page, s)
+    // One screen of the page, then the queue and sidebar next to it, then the rest.
+    let screen = if page.keys.len() < 24u64 { page.keys.len() } else { 24u64 }
+    for i in 0..screen { art_key_add(mut out, page.keys[i]) }
+    want_rows(mut out, s.playback.queue, s.queue_start, ROWS_AHEAD)
+    want_collections(mut out, "s:", s.saved, 0u64, sidebar_first)
+    for i in screen..page.keys.len() { art_key_add(mut out, page.keys[i]) }
+    want_collections(mut out, "s:", s.saved, sidebar_first, s.saved.len())
+    if out.keys.len() > ART_KEYS_MAX { out.keys.truncate(ART_KEYS_MAX) }
+    out.keys
+}
+
+priv fn art_key_add(mut out: ArtList, key: str) {
+    if out.seen.insert(key.clone()) { out.keys.push(key.clone()) }
+}
+
+/// Rebuilds the fetch queue when the screen changed, then tops up the art lane.
+fn sync_artwork(mut s: AppState) {
+    if !s.live { return }
+    let now = art_view(s)
+    if now != s.art_view {
+        if now.page != s.art_view.page || now.searching != s.art_view.searching {
+            for key in s.art_failed.items_view() { let _ = s.art_requested.remove(key) }
+            s.art_failed.clear()
+            s.art_attempts.clear()
+        }
+        s.art_view = now
+        s.art_wanted.clear()
+        s.art_queue.clear()
+        for key in wanted_covers(s) {
+            let _ = s.art_wanted.insert(key.clone())
+            if s.images.contains(key) {
+                s.image_lru = lru_touch(s.image_lru, key)
+            } else if !s.art_requested.contains(key) {
+                s.art_queue.push(key.clone())
+            }
+        }
+        s.art_next = 0u64
+    }
+    while s.art_in_flight < ART_IN_FLIGHT && s.art_next < s.art_queue.len() {
+        let key = s.art_queue[s.art_next].clone()
+        s.art_next += 1u64
+        if !s.art_requested.insert(key.clone()) { continue }
+        s.art_in_flight += 1u64
+        s.jobs.push(Job.Artwork { key: key })
+    }
+}
+
+fn artwork_settled(s: AppState) -> bool {
+    s.art_in_flight == 0u64 && s.art_next >= s.art_queue.len() && s.pending_uploads.is_empty()
+}
+
+/// Covers on the current screen that still draw as a coloured placeholder.
+fn artwork_missing(s: AppState) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in wanted_covers(s) { if !s.images.contains(key) { out.push(key.clone()) } }
+    out
+}
+
+priv fn artwork_done(mut s: AppState) {
+    if s.art_in_flight > 0u64 { s.art_in_flight -= 1u64 }
+}
+
+fn on_artwork_failed(mut s: AppState, key: str) {
+    artwork_done(mut s)
+    let tries = (s.art_attempts.lookup(key) ?? 0u32) + 1u32
+    s.art_attempts.insert(key.clone(), tries)
+    if tries < ART_ATTEMPTS {
+        let _ = s.art_requested.remove(key)
+        s.art_queue.push(key.clone())
+    } else {
+        let _ = s.art_failed.insert(key.clone())
+    }
+}
+
+/// The oldest image that is not on the current screen.
+fn artwork_victim(s: AppState) -> Option<str> {
+    for key in s.image_lru { if !s.art_wanted.contains(key) { return .Some(key.clone()) } }
+    .None
+}
