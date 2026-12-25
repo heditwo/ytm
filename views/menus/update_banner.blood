@@ -110,9 +110,7 @@ pub fn update_banner_render<Msg>(s: UpdateBannerState, mut v: ui.View<Msg>, move
     if update_banner_is_actionable(s.status) {
         v.on_click(move activate_msg)
     }
-    let f = ytm.theme.font(12.0, 500u16)
-    let ts = v.style(ui.Style { font: f, color: .Some(ink) })
-    v.label_styled(label.clone(), ts)
+    ytm.theme.label(mut v, label.clone(), ytm.theme.font(12.0, 500u16), ink)
 }
 
 priv fn banner_ink(status: UpdateStatus, pal: ytm.theme.Palette) -> ui.Color {

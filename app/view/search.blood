@@ -1,179 +1,20 @@
 namespace ytm
 
-pub fn content(s: AppState, mut v: ui.View<Msg>) {
-    if shown_part(s) is .Some(part) && load_error(s, part) is .Some(message) {
-        failure_page(mut v, message, part)
-        return
-    }
-    if has_query(s) {
-        search_page(s, mut v)
-        return
-    }
-    match s.page {
-        .Home => home_page(s, mut v)
-        .Explore => explore_view(s, mut v)
-        .Recent => {
-            let hint = if s.browse_tracks.is_empty() {
-                if s.live && !s.recent_loaded { "Loading…" } else { "Nothing played yet" }
-            } else {
-                ""
-            }
-            lib_track_page(s, "Recently played", hint, mut v)
-        }
-        .Liked => library_view(s, mut v)
-        .Library => library_view(s, mut v)
-        .Downloads => downloads_view(s, mut v)
-        .Settings => settings_view(s, mut v)
-        .Artist => artist_view(s, mut v)
-        .Genre => explore_view(s, mut v)
-        .Collection => collection_page(s, mut v)
-    }
-}
+priv const HERO_MAX_W: f32 = 540.0
+priv const TOP_SONGS: u64 = 5u64
 
-pub fn credits_text(track: ytm.model.Track, include_album: bool) -> str {
-    let out = track.artists.clone()
-    if include_album {
-        if track.album is .Some(album) {
-            if !out.is_empty() { out.push(" • ") }
-            out.push(album)
-        }
-    }
-    out
-}
-
-priv fn section_title(mut v: ui.View<Msg>, title: str) {
-    let pal = ytm.theme.palette()
-    let st = v.style(ui.Style { font: ytm.theme.font(18.0, 700u16), color: .Some(pal.text) })
-    v.label_styled(title, st)
-}
-
-pub fn track_row(
-    mut v: ui.View<Msg>,
-    s: AppState,
-    track: ytm.model.Track,
-    ix: u64,
-    text_w: f32,
-    show_album: bool,
-    move play_msg: Msg,
-    origin: TrackOrigin,
-    collection_id: str,
-    list: ScrollList,
-) {
-    let list_h = list_view_h(list, v.vp().h)
-    let pal = ytm.theme.palette()
-    let playing = match s.playback.index() {
-        .Some(idx) => s.playback.queue[idx].id == track.id
-        .None => false
-    }
-    let row_st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(pal.hover)
-        radius: 8.0
-    })
-    v.row_ix(
-        ix,
-        ui.Box {
-            w: .Fill
-            h: .Fixed { pt: 56.0 }
-            pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
-            gap: 12.0
-            align: .Center
-            style: row_st
-        },
-        |mut v| {
-    let dur: str = match track.duration {
-        .Some(secs) => ytm.theme.duration_text(secs)
-        .None => ""
-    }
-    // `text_w` leaves room for "0:00"; a longer time takes it from the text.
-    let dur_font = ytm.theme.font(12.0, 500u16)
-    let extra = v.measure_text(dur, dur_font) - 26.0
-    let fit_w = if extra <= 0.0 { text_w } else if text_w - extra > 1.0 { text_w - extra } else { 1.0 }
-    cover(mut v, s.images, "cover", track.cover, track.id, 40.0, false)
-    v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
-        let title_font = ytm.theme.font(13.0, 400u16)
-        let title_st = v.style(ui.Style {
-            font: title_font
-            color: .Some(if playing { pal.accent } else { pal.text })
-        })
-        ytm.theme.label_fit(mut v, track.title, title_st, fit_w)
-        let credits_font = ytm.theme.font(12.0, 500u16)
-        let credits = credits_text(track, show_album)
-        let sub_st = v.style(ui.Style { font: credits_font, color: .Some(pal.text_secondary) })
-        ytm.theme.label_fit(mut v, credits, sub_st, fit_w)
-    })
-    let dur_st = v.style(ui.Style { font: dur_font, color: .Some(pal.text_secondary) })
-    v.label_styled(dur, dur_st)
-    let menu_st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(pal.hover)
-        radius: 14.0
-    })
-    click_col(
-        mut v,
-        "track-menu-button",
-        ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: menu_st },
-        Msg.OpenTrackMenuId { track_id: track.id.clone(), origin: origin, index: ix, collection_id: collection_id.clone(), x: 620.0, y: 280.0 },
-        |mut v| {
-            let st = v.style(ui.Style {
-                font: ytm.theme.font(13.0, 500u16)
-                color: .Some(ui.Color.clear())
-                hover_color: .Some(pal.text_secondary)
-                inherit_hover: true
-            })
-            v.label_styled("…", st)
-        },
-    )
-    })
-    v.on_click(move play_msg)
-    let hover_tid = track.id.clone()
-    v.on_hover(|move ev: ui.HoverEvent| -> Option<Msg> {
-        match ev.kind {
-            .Enter => .Some(Msg.HoverTrack { id: hover_tid.clone() }),
-            .Leave => .Some(Msg.HoverTrackEnd { id: hover_tid.clone() }),
-            .Move => .None,
-        }
-    })
-    let menu_tid = track.id.clone()
-    let menu_cid = collection_id.clone()
-    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
-        match ev.kind {
-            .Down { button: .Right, .. } => .Send(Msg.OpenTrackMenuId {
-                track_id: menu_tid.clone()
-                origin: origin
-                index: ix
-                collection_id: menu_cid.clone()
-                x: ev.rect.x + ev.x
-                y: ev.rect.y + ev.y
-            }),
-            // A row takes the wheel before the list around it sees it.
-            .Wheel { dy, .. } => if list is .None { .Pass } else { .Send(Msg.ListScroll { list: list, dy: dy, view_h: list_h }) },
-            _ => .Pass,
-        }
-    })
-}
-
-priv fn search_page(s: AppState, mut v: ui.View<Msg>) {
+fn search_page(s: AppState, mut v: ui.View<Msg>) {
     v.col("search-page", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
         filter_bar(s, mut v)
         if s.results is .Some(res) {
             search_body(s, mut v, res)
         } else {
-            let pal = ytm.theme.palette()
-            v.col(
-                "search-empty",
-                ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center },
-                |mut v| {
-                    let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
-                    v.label_styled("Searching…", st)
-                },
-            )
+            ytm.theme.hint(mut v, "search-empty", "Searching…")
         }
     })
 }
 
 priv fn filter_bar(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
     v.col(
         "search-filters",
         ui.Box {
@@ -183,228 +24,50 @@ priv fn filter_bar(s: AppState, mut v: ui.View<Msg>) {
             style: v.style(ui.Style { clip_children: true })
         },
         |mut v| {
-            v.row(
-                "search-filter-chips",
-                // Wider than all chips, so a narrow window cuts them off instead of squeezing them.
-                ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center },
-                |mut v| {
-                    let filters = all_filters()
-                    for i in 0..6u64 {
-                        let f = filters[i]
-                        let active = s.filter == f
-                        let chip_st = v.style(ui.Style {
-                            bg: .Some(if active { pal.text } else { pal.card })
-                            border_w: 1.0
-                            border: .Some(if active { pal.text } else { pal.card_border })
-                            hover_bg: .Some(if active { pal.text } else { pal.hover })
-                            radius: 16.0
-                            pad: ui.Insets.xy(14.0, 0.0)
-                        })
-                        click_row_ix(
-                            mut v,
-                            i,
-                            ui.Box {
-                                w: .Hug
-                                h: .Fixed { pt: 32.0 }
-                                align: .Center
-                                style: chip_st
-                            },
-                            Msg.SetFilter { filter: f },
-                            |mut v| {
-                                let label_font = ytm.theme.font(12.0, 500u16)
-                                let label_text = f.label()
-                                let label_w = v.measure_text(label_text, label_font) + 1.0
-                                let txt_st = v.style(ui.Style {
-                                    font: label_font
-                                    color: .Some(if active { pal.bg } else { pal.text })
-                                })
-                                v.text_box("chip-label", label_text, .Fixed { pt: label_w }, .Hug, txt_st)
-                            },
-                        )
-                    }
-                },
-            )
+            // Wider than all chips, so a narrow window cuts them off instead of squeezing them.
+            v.row("search-filter-chips", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }, |mut v| {
+                let filters = all_filters()
+                for i in 0..6u64 { filter_chip(mut v, i, filters[i], s.filter == filters[i]) }
+            })
         },
     )
+}
+
+priv fn filter_chip(mut v: ui.View<Msg>, ix: u64, filter: SearchFilter, active: bool) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.text } else { pal.card })
+        border_w: 1.0
+        border: .Some(if active { pal.text } else { pal.card_border })
+        hover_bg: .Some(if active { pal.text } else { pal.hover })
+        radius: 16.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let chip = ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, style: st }
+    ytm.theme.click_row_ix(mut v, ix, chip, Msg.SetFilter { filter: filter }, |mut v| {
+        let font = ytm.theme.font(12.0, 500u16)
+        let label = filter.label()
+        let label_w = v.measure_text(label, font) + 1.0
+        let label_st = v.style(ui.Style { font, color: .Some(if active { pal.bg } else { pal.text }) })
+        v.text_box("chip-label", label, .Fixed { pt: label_w }, .Hug, label_st)
+    })
 }
 
 priv fn search_body(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResults) {
     match s.filter {
-        .Top => top_results(s, mut v, res)
+        .Top => top_results(s, mut v, res),
         .Songs => track_results(s, mut v, res.songs, "Songs"),
         .Videos => track_results(s, mut v, res.videos, "Videos"),
         .Albums => collection_grid(mut v, s, res.albums),
-        .Artists => artist_grid(mut v, s, res.artists),
+        .Artists => card_grid(mut v, res.artists.len(), |mut v, slot, i| artist_card(mut v, s, slot, res.artists[i])),
         .Playlists => collection_grid(mut v, s, res.playlists),
     }
 }
 
-priv fn top_results(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResults) {
-    let content_w = v.vp().w - 636.0
-    let inner_w = if content_w > 100.0 { content_w } else { 300.0 }
-    v.scroll(
-        "search-scroll",
-        ui.Box { w: .Fill, h: .Fill, min_h: 0.0 },
-        |mut v| {
-            v.col(
-                "search-scroll-body",
-                ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 32.0 }
-                    gap: 24.0
-                },
-                |mut v| {
-                    if res.top_result is .Some(top) {
-                        v.col("top-result-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-                            section_title(mut v, "Top result")
-                            hero_card(mut v, s, top.clone(), inner_w)
-                        })
-                    }
-                    if !res.songs.is_empty() {
-                        let count = if res.songs.len() < 5u64 { res.songs.len() } else { 5u64 }
-                        let text_w = inner_w - 162.0
-                        v.col("top-songs-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-                            section_title(mut v, "Songs")
-                            v.col("top-songs", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                                for i in 0..count {
-                                    track_row(mut v, s, res.songs[i], i, text_w, true, Msg.PlayTrackId { id: res.songs[i].id.clone() }, .List, "", .None)
-                                }
-                            })
-                        })
-                    }
-                    if !res.albums.is_empty() {
-                        v.col("top-albums-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-                            section_title(mut v, "Albums")
-                            collection_strip(mut v, s, "top-albums-strip", res.albums)
-                        })
-                    }
-                    if !res.artists.is_empty() {
-                        v.col("top-artists-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-                            section_title(mut v, "Artists")
-                            artist_strip(mut v, s, "top-artists-strip", res.artists)
-                        })
-                    }
-                    if !res.playlists.is_empty() {
-                        v.col("top-playlists-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-                            section_title(mut v, "Community playlists")
-                            collection_strip(mut v, s, "top-playlists-strip", res.playlists)
-                        })
-                    }
-                },
-            )
-        },
-    )
-}
-
-priv struct HeroText {
-    kind: str
-    title: str
-    subtitle: str
-    seed: str
-}
-
-priv fn hero_card_body(
-    mut v: ui.View<Msg>,
-    s: AppState,
-    text: HeroText,
-    cover_url: Option<str>,
-    round_flag: bool,
-) {
-    let pal = ytm.theme.palette()
-    cover(mut v, s.images, "cover", cover_url, text.seed, 128.0, round_flag)
-    v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 6.0 }, |mut v| {
-        let kind_st = v.style(ui.Style { font: ytm.theme.font(11.5, 600u16), color: .Some(pal.text_secondary) })
-        v.label_styled(text.kind, kind_st)
-        let title_st = v.style(ui.Style { font: ytm.theme.font(22.0, 700u16), color: .Some(pal.text) })
-        v.label_styled(text.title, title_st)
-        let sub_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
-        v.label_styled(text.subtitle, sub_st)
-    })
-}
-
-const HERO_MAX_W: f32 = 540.0
-
-priv fn hero_card(mut v: ui.View<Msg>, s: AppState, move top: ytm.model.TopResult, max_w: f32) {
-    let pal = ytm.theme.palette()
-    let kind: str = ""
-    let title: str = ""
-    let subtitle: str = ""
-    let seed: str = ""
-    let cover_url: Option<str> = .None
-    let action: Option<Msg> = .None
-    let round_flag = match move top {
-        .Artist(artist) => {
-            kind = "Artist"
-            title = artist.name.clone()
-            subtitle = match artist.subscribers {
-                .Some(text) => text.clone()
-                .None => "Artist"
-            }
-            seed = artist.id.clone()
-            cover_url = artist.cover.clone()
-            action = .Some(Msg.OpenArtist { id: artist.id.clone() })
-            true
-        }
-        .Album(c) => {
-            kind = "Album"
-            title = c.title.clone()
-            subtitle = c.subtitle.clone()
-            seed = c.id.clone()
-            cover_url = c.cover.clone()
-            action = .Some(Msg.OpenCollectionId { id: c.id.clone() })
-            false
-        }
-        .Playlist(c) => {
-            kind = "Playlist"
-            title = c.title.clone()
-            subtitle = c.subtitle.clone()
-            seed = c.id.clone()
-            cover_url = c.cover.clone()
-            action = .Some(Msg.OpenCollectionId { id: c.id.clone() })
-            false
-        }
-        .Song(track) => {
-            kind = "Song"
-            title = track.title.clone()
-            subtitle = credits_text(track, true)
-            seed = track.id.clone()
-            cover_url = track.cover.clone()
-            action = .Some(Msg.PlayTrackId { id: track.id.clone() })
-            false
-        }
-    }
-    let card_st = v.style(ui.Style {
-        bg: .Some(pal.card)
-        border_w: 1.0
-        border: .Some(pal.card_border)
-        hover_bg: .Some(pal.hover)
-        radius: 14.0
-    })
-    let card_box = ui.Box {
-        w: .Fill
-        h: .Hug
-        max_w: if max_w < HERO_MAX_W { max_w } else { HERO_MAX_W }
-        pad: ui.Insets.all(16.0)
-        gap: 18.0
-        align: .Center
-        style: card_st
-    }
-    let text = HeroText { kind: kind, title: title, subtitle: subtitle, seed: seed }
-    match move action {
-        .Some(msg) => click_row(mut v, "top-result-card", card_box, move msg, |mut v| hero_card_body(mut v, s, text.clone(), cover_url, round_flag)),
-        .None => v.row("top-result-card", card_box, |mut v| hero_card_body(mut v, s, text, cover_url, round_flag)),
-    }
-}
-
-pub fn search_row_count(s: AppState) -> u64 {
-    let res = match s.results {
-        .Some(r) => r
-        .None => return 0u64
-    }
+fn search_row_count(s: AppState) -> u64 {
+    let Some(res) = s.results else { return 0u64 }
     match s.filter {
-        .Top => res.songs.len(),
-        .Songs => res.songs.len(),
+        .Top | .Songs => res.songs.len(),
         .Videos => res.videos.len(),
         .Albums => res.albums.len(),
         .Artists => res.artists.len(),
@@ -412,216 +75,149 @@ pub fn search_row_count(s: AppState) -> u64 {
     }
 }
 
-priv fn track_results(
-    s: AppState,
-    mut v: ui.View<Msg>,
-    tracks: Vec<ytm.model.Track>,
-    title: str,
-) {
-    let content_w = v.vp().w - 636.0
-    let text_w = if content_w > 100.0 { content_w - 162.0 } else { 160.0 }
-    if tracks.is_empty() {
+priv fn top_results(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResults) {
+    let inner_w = page_inner_w(v)
+    v.scroll("search-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
         v.col(
-            "results-scroll",
+            "search-scroll-body",
             ui.Box {
                 w: .Fill
-                h: .Fill
-                min_h: 0.0
-                pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 24.0 }
+                h: .Hug
+                pad: ui.Insets { left: 24.0, top: 4.0, right: 24.0, bottom: 32.0 }
+                gap: 24.0
             },
             |mut v| {
-                let pal = ytm.theme.palette()
-                let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text_secondary) })
-                v.label_styled(title, st)
+                if res.top_result is .Some(top) {
+                    top_section(mut v, "top-result-section", "Top result", |mut v| hero_card(mut v, s, top, inner_w))
+                }
+                if !res.songs.is_empty() {
+                    top_section(mut v, "top-songs-section", "Songs", |mut v| top_songs(mut v, s, res.songs, inner_w - 162.0))
+                }
+                if !res.albums.is_empty() {
+                    top_section(mut v, "top-albums-section", "Albums", |mut v| collection_strip(mut v, s, res.albums))
+                }
+                if !res.artists.is_empty() {
+                    top_section(mut v, "top-artists-section", "Artists", |mut v| {
+                        clipped_cards(mut v, |mut v| {
+                            for i in 0..res.artists.len() { artist_card(mut v, s, i, res.artists[i]) }
+                        })
+                    })
+                }
+                if !res.playlists.is_empty() {
+                    top_section(mut v, "top-playlists-section", "Community playlists", |mut v| collection_strip(mut v, s, res.playlists))
+                }
             },
         )
-        return
-    }
-    let total = tracks.len()
-    let list_h = list_view_h(.Search, v.vp().h)
-    let at = list_at(s, .Search, total, list_h)
-    v.list(
-        "results-scroll",
-        ui.Box {
-            w: .Fill
-            h: .Fill
-            min_h: 0.0
-            pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 24.0 }
-        },
-        at,
-        |mut v| {
-            for i in at.first..at.end {
-                track_row(mut v, s, tracks[i], i, text_w, true, Msg.PlayTrackId { id: tracks[i].id.clone() }, .List, "", .Search)
-            }
-        },
-    )
-    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
-        match ev.kind {
-            .Wheel { dy, .. } => ui.Reply.Send(Msg.ListScroll { list: .Search, dy: dy, view_h: list_h }),
-            _ => ui.Reply.Pass,
+    })
+}
+
+priv fn top_section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        section_title(mut v, title)
+        body(mut v)
+    })
+}
+
+priv fn top_songs(mut v: ui.View<Msg>, s: AppState, songs: Vec<ytm.model.Track>, text_w: f32) {
+    let count = if songs.len() < TOP_SONGS { songs.len() } else { TOP_SONGS }
+    v.col("top-songs", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        for i in 0..count {
+            track_row(mut v, s, songs[i], i, text_w, Msg.PlayTrackId { id: songs[i].id.clone() }, .List, "", .None)
         }
     })
 }
 
-pub fn collection_card(mut v: ui.View<Msg>, s: AppState, ix: u64, c: ytm.model.Collection) {
-    let pal = ytm.theme.palette()
-    let st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(pal.hover)
-        radius: 10.0
-    })
-    let g = v.open_col_ix(
-        ix,
-        ui.Box {
-            w: .Fixed { pt: 176.0 }
-            h: .Fixed { pt: 220.0 }
-            pad: ui.Insets.all(8.0)
-            gap: 8.0
-            style: st
-        },
-    )
-    defer v.end(move g)
-    v.on_click(Msg.OpenCollectionId { id: c.id.clone() })
-    cover(mut v, s.images, "cover", c.cover, c.id, 160.0, false)
-            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                let title_font = ytm.theme.font(13.5, 550u16)
-                let title = ytm.theme.fit_text(mut v, c.title, title_font, 160.0)
-                let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
-                v.label_styled(title, title_st)
-                let sub_font = ytm.theme.font(12.0, 500u16)
-                let sub = ytm.theme.fit_text(mut v, c.subtitle, sub_font, 160.0)
-                let sub_st = v.style(ui.Style { font: sub_font, color: .Some(pal.text_secondary) })
-                v.label_styled(sub, sub_st)
-            })
+priv struct Hero {
+    kind: str
+    title: str
+    subtitle: str
+    seed: str
+    cover: Option<str>
+    round: bool = false
 }
 
-pub fn track_card(mut v: ui.View<Msg>, s: AppState, ix: u64, t: ytm.model.Track) {
-    let pal = ytm.theme.palette()
-    let st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(pal.hover)
-        radius: 10.0
-    })
-    let g = v.open_col_ix(
-        ix,
-        ui.Box {
-            w: .Fixed { pt: 176.0 }
-            h: .Fixed { pt: 220.0 }
-            pad: ui.Insets.all(8.0)
-            gap: 8.0
-            style: st
-        },
-    )
-    defer v.end(move g)
-    v.on_click(Msg.PlayTrackId { id: t.id.clone() })
-    cover(mut v, s.images, "cover", t.cover, t.id, 160.0, false)
-            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                let title_font = ytm.theme.font(13.5, 550u16)
-                let title = ytm.theme.fit_text(mut v, t.title, title_font, 160.0)
-                let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
-                v.label_styled(title, title_st)
-                let sub_font = ytm.theme.font(12.0, 500u16)
-                let sub = ytm.theme.fit_text(mut v, t.artists, sub_font, 160.0)
-                let sub_st = v.style(ui.Style { font: sub_font, color: .Some(pal.text_secondary) })
-                v.label_styled(sub, sub_st)
-            })
-}
-
-pub fn artist_card(mut v: ui.View<Msg>, s: AppState, ix: u64, a: ytm.model.ArtistSummary) {
-    let pal = ytm.theme.palette()
-    let st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(pal.hover)
-        radius: 10.0
-    })
-    let subtitle = match a.subscribers {
-        .Some(text) => text
-        .None => "Artist"
+priv fn hero_of(top: ytm.model.TopResult) -> (Hero, Msg) {
+    match top {
+        .Artist(a) => (
+            Hero { kind: "Artist", title: a.name.clone(), subtitle: (a.subscribers ?? "Artist").clone(), seed: a.id.clone(), cover: a.cover.clone(), round: true },
+            Msg.OpenArtist { id: a.id.clone() },
+        ),
+        .Album(c) => (collection_hero("Album", c), Msg.OpenCollectionId { id: c.id.clone() }),
+        .Playlist(c) => (collection_hero("Playlist", c), Msg.OpenCollectionId { id: c.id.clone() }),
+        .Song(t) => (
+            Hero { kind: "Song", title: t.title.clone(), subtitle: ytm.theme.credits_text(t.artists, t.album), seed: t.id.clone(), cover: t.cover.clone() },
+            Msg.PlayTrackId { id: t.id.clone() },
+        ),
     }
-    v.col_ix(
-        ix,
-        ui.Box {
-            w: .Fixed { pt: 176.0 }
-            h: .Fixed { pt: 220.0 }
-            pad: ui.Insets.all(8.0)
-            gap: 8.0
-            align: .Center
-            style: st
-        },
-        |mut v| {
-            cover(mut v, s.images, "cover", a.cover, a.id, 160.0, true)
-            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
-                let title_font = ytm.theme.font_aligned(13.5, 550u16, .Center)
-                let title = ytm.theme.fit_text(mut v, a.name, title_font, 160.0)
-                let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
-                v.text_box("title", title, .Fill, .Hug, title_st)
-                let sub_font = ytm.theme.font_aligned(12.0, 500u16, .Center)
-                let sub = ytm.theme.fit_text(mut v, subtitle, sub_font, 160.0)
-                let sub_st = v.style(ui.Style { font: sub_font, color: .Some(pal.text_secondary) })
-                v.text_box("subtitle", sub, .Fill, .Hug, sub_st)
-            })
-        },
-    )
 }
 
-pub fn collection_strip(mut v: ui.View<Msg>, s: AppState, key: str, cols: Vec<ytm.model.Collection>) {
-    v.col(
-        key,
-        ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, style: v.style(ui.Style { clip_children: true }) },
-        |mut v| {
-            v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: 220.0 }, gap: 16.0 }, |mut v| {
-                for i in 0..cols.len() {
-                    collection_card(mut v, s, i, cols[i])
-                }
-            })
-        },
-    )
+priv fn collection_hero(kind: str, c: ytm.model.Collection) -> Hero {
+    Hero { kind: kind.clone(), title: c.title.clone(), subtitle: c.subtitle.clone(), seed: c.id.clone(), cover: c.cover.clone() }
 }
 
-pub fn artist_strip(mut v: ui.View<Msg>, s: AppState, key: str, artists: Vec<ytm.model.ArtistSummary>) {
-    v.col(
-        key,
-        ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, style: v.style(ui.Style { clip_children: true }) },
-        |mut v| {
-            v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: 220.0 }, gap: 16.0 }, |mut v| {
-                for i in 0..artists.len() {
-                    artist_card(mut v, s, i, artists[i])
-                }
-            })
-        },
-    )
-}
-
-priv fn collection_grid(mut v: ui.View<Msg>, s: AppState, cols: Vec<ytm.model.Collection>) {
-    v.col("grid-scroll-wrap", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
-        v.scroll(
-            "grid-scroll",
-            ui.Box {
-                w: .Fill
-                h: .Fill
-                min_h: 0.0
-                pad: ui.Insets { left: 24.0, top: 6.0, right: 24.0, bottom: 32.0 }
-            },
-            |mut v| {
-                let n = cols.len()
-                let rows = (n + 1u64) / 2u64
-                for r in 0..rows {
-                    v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
-                        let a = r * 2u64
-                        if a < n {
-                            collection_card(mut v, s, 0u64, cols[a])
-                        }
-                        if a + 1u64 < n {
-                            collection_card(mut v, s, 1u64, cols[a + 1u64])
-                        }
-                    })
-                }
-            },
-        )
+priv fn hero_card(mut v: ui.View<Msg>, s: AppState, top: ytm.model.TopResult, max_w: f32) {
+    let pal = ytm.theme.palette()
+    let (hero, open) = hero_of(top)
+    let st = v.style(ui.Style {
+        bg: .Some(pal.card)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        hover_bg: .Some(pal.hover)
+        radius: 14.0
+    })
+    let card = ui.Box {
+        w: .Fill
+        h: .Hug
+        max_w: if max_w < HERO_MAX_W { max_w } else { HERO_MAX_W }
+        pad: ui.Insets.all(16.0)
+        gap: 18.0
+        align: .Center
+        style: st
+    }
+    ytm.theme.click_row(mut v, "top-result-card", card, move open, |mut v| {
+        cover(mut v, s.images, "cover", hero.cover, hero.seed, 128.0, hero.round)
+        v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 6.0 }, |mut v| {
+            ytm.theme.label(mut v, hero.kind, ytm.theme.font(11.5, 600u16), pal.text_secondary)
+            ytm.theme.label(mut v, hero.title, ytm.theme.font(22.0, 700u16), pal.text)
+            ytm.theme.label(mut v, hero.subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary)
+        })
     })
 }
 
-priv fn artist_grid(mut v: ui.View<Msg>, s: AppState, artists: Vec<ytm.model.ArtistSummary>) {
+priv fn track_results(s: AppState, mut v: ui.View<Msg>, tracks: Vec<ytm.model.Track>, title: str) {
+    let content_w = v.vp().w - 636.0
+    let text_w = if content_w > 100.0 { content_w - 162.0 } else { 160.0 }
+    let pad = ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 24.0 }
+    if tracks.is_empty() {
+        v.col("results-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad }, |mut v| {
+            ytm.theme.label(mut v, title, ytm.theme.font(13.0, 400u16), ytm.theme.palette().text_secondary)
+        })
+        return
+    }
+    track_list(mut v, s, "results-scroll", .Search, tracks.len(), pad, |mut v, i| {
+        track_row(mut v, s, tracks[i], i, text_w, Msg.PlayTrackId { id: tracks[i].id.clone() }, .List, "", .Search)
+    })
+}
+
+/// One line of cards, cut off at the edge of the page.
+priv fn clipped_cards(mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
+    v.col("strip", ui.Box { w: .Fill, h: .Fixed { pt: ytm.theme.CARD_H }, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
+        v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: ytm.theme.CARD_H }, gap: ytm.theme.CARD_GAP }, |mut v| cards(mut v))
+    })
+}
+
+priv fn collection_strip(mut v: ui.View<Msg>, s: AppState, items: Vec<ytm.model.Collection>) {
+    clipped_cards(mut v, |mut v| {
+        for i in 0..items.len() { collection_card(mut v, s, i, items[i]) }
+    })
+}
+
+priv fn collection_grid(mut v: ui.View<Msg>, s: AppState, items: Vec<ytm.model.Collection>) {
+    card_grid(mut v, items.len(), |mut v, slot, i| collection_card(mut v, s, slot, items[i]))
+}
+
+/// Cards in rows of two. `card` gets the place in the row and the index.
+priv fn card_grid(mut v: ui.View<Msg>, count: u64, card: |mut ui.View<Msg>, u64, u64| -> ()) {
     v.col("grid-scroll-wrap", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
         v.scroll(
             "grid-scroll",
@@ -632,16 +228,11 @@ priv fn artist_grid(mut v: ui.View<Msg>, s: AppState, artists: Vec<ytm.model.Art
                 pad: ui.Insets { left: 24.0, top: 6.0, right: 24.0, bottom: 32.0 }
             },
             |mut v| {
-                let n = artists.len()
-                let rows = (n + 1u64) / 2u64
-                for r in 0..rows {
+                for r in 0..(count + 1u64) / 2u64 {
                     v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
-                        let a = r * 2u64
-                        if a < n {
-                            artist_card(mut v, s, 0u64, artists[a])
-                        }
-                        if a + 1u64 < n {
-                            artist_card(mut v, s, 1u64, artists[a + 1u64])
+                        for slot in 0u64..2u64 {
+                            let i = r * 2u64 + slot
+                            if i < count { card(mut v, slot, i) }
                         }
                     })
                 }

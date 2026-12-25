@@ -1,0 +1,55 @@
+namespace ytm.views.menus
+
+fn close(a: f32, b: f32) -> bool {
+    let d = a - b
+    d < 0.001 && d > -0.001
+}
+
+test "menu placement opens at the point when it fits" {
+    let p = place_menu(600.0, 250.0, 180.0, 340.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 600.0)
+    assert close(p.y, 250.0)
+    assert !p.flip_x
+    assert !p.flip_y
+}
+
+test "menu placement flips left at the right edge" {
+    let p = place_menu(1000.0, 100.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 800.0)
+    assert p.flip_x
+    assert close(p.y, 100.0)
+    assert !p.flip_y
+}
+
+test "menu placement flips up at the bottom edge" {
+    let p = place_menu(600.0, 600.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.y, 300.0)
+    assert p.flip_y
+    assert close(p.x, 600.0)
+    assert !p.flip_x
+}
+
+test "menu placement clamps oversized or edge anchors inside the margin" {
+    let p = place_menu(2.0, 2.0, 200.0, 300.0, 1120.0, 740.0, 8.0)
+    assert close(p.x, 8.0)
+    assert close(p.y, 8.0)
+    let huge = place_menu(1000.0, 700.0, 1200.0, 800.0, 1120.0, 740.0, 8.0)
+    assert close(huge.x, 8.0)
+    assert close(huge.y, 8.0)
+    let clamp = place_menu(500.0, 300.0, 1100.0, 700.0, 1120.0, 740.0, 8.0)
+    assert close(clamp.x, 12.0)
+    assert close(clamp.y, 32.0)
+}
+
+test "submenu placement goes right or flips left and clamps vertical" {
+    let right = place_submenu(600.0, 300.0, 160.0, 180.0, 120.0, 1120.0, 740.0, 8.0)
+    assert close(right.x, 760.0)
+    assert !right.flip_x
+    assert close(right.y, 300.0)
+    let left = place_submenu(880.0, 300.0, 160.0, 200.0, 120.0, 1120.0, 740.0, 8.0)
+    assert close(left.x, 680.0)
+    assert left.flip_x
+    let bottom = place_submenu(200.0, 700.0, 160.0, 200.0, 100.0, 1120.0, 740.0, 8.0)
+    assert close(bottom.y, 632.0)
+    assert bottom.flip_y
+}

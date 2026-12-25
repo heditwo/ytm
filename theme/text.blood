@@ -1,0 +1,89 @@
+namespace ytm.theme
+
+pub fn label<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, ink: ui.Color) {
+    v.label_styled(text, v.style(ui.Style { font, color: .Some(ink) }))
+}
+
+/// A label cut to `max_w` points.
+pub fn fitted_label<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, ink: ui.Color, max_w: f32) {
+    label(mut v, fit_text(mut v, text, font, max_w), font, ink)
+}
+
+/// One line of text in the middle of an empty page.
+pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center }, |mut v| {
+        label(mut v, text, font(13.0, 400u16), palette().text_secondary)
+    })
+}
+/// "3:44", or "1:00:30" from an hour on.
+pub fn duration_text(secs: u32) -> str {
+    let h = secs / 3600u32
+    let m = secs / 60u32 % 60u32
+    let s = secs % 60u32
+    let ss = if s < 10u32 { "0$s" } else { "$s" }
+    if h == 0u32 { return "$m:$ss" }
+    if m < 10u32 { "$h:0$m:$ss" } else { "$h:$m:$ss" }
+}
+
+pub fn is_safe_text(text: str) -> bool {
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 32u8 || b >= 127u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Single-line display text: drops C0/C1 controls and bidi overrides, caps at 512 chars.
+pub fn safe_text(text: str) -> str {
+    if is_safe_text(text) { return text.clone() }
+    let clean2 = ui.field_single_line(text)
+    let out: str = ""
+    std.text.reserve(mut out, clean2.len)
+    let at: u64 = 0u64
+    let count: u64 = 0u64
+    while at < clean2.len && count < 512u64 {
+        let c = std.text.decode_char(clean2, at)
+        at += c.len
+        let bidi = (c.c >= 0x202au32 && c.c <= 0x202eu32) || (c.c >= 0x2066u32 && c.c <= 0x2069u32)
+            || c.c == 0x200eu32 || c.c == 0x200fu32
+        if !bidi {
+            out.push_char(c.c)
+            count += 1u64
+        }
+    }
+    out
+}
+
+pub fn label_fit<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId, max_w: f32) {
+    if is_safe_text(text) {
+        v.label_fit(text, style, max_w)
+    } else {
+        let clean = safe_text(text)
+        v.label_fit(clean, style, max_w)
+    }
+}
+
+pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
+    let clean = safe_text(text)
+    if max_w <= 0.0 || clean.is_empty() { return clean }
+    if v.measure_text(clean, font) <= max_w { return clean }
+    let ell_w = v.measure_text("…", font)
+    let budget: f32 = if max_w > ell_w { max_w - ell_w } else { 0.0 }
+    let lo: u64 = 0u64
+    let hi: u64 = clean.len()
+    while lo < hi {
+        let mid = (lo + hi + 1u64) / 2u64
+        let b = clean.floor_char_boundary(mid)
+        if b <= lo { break }
+        if v.measure_text(clean[0..b], font) <= budget {
+            lo = b
+        } else {
+            hi = b - 1u64
+        }
+    }
+    while lo > 0u64 && clean.byte(lo - 1u64) == ' ' { lo -= 1u64 }
+    if lo == 0u64 { return "…" }
+    "${clean[0..lo]}…"
+}

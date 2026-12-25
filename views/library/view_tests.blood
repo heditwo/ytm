@@ -1,0 +1,11 @@
+namespace ytm.views.library
+
+test "a long list draws only the rows on screen" {
+    let top = visible_rows(0.0, 5000u64, 56.0, 560.0)
+    assert top.at.first == 0u64
+    assert top.at.end < 16u64
+    let bottom = visible_rows(1.0e9, 5000u64, 56.0, 560.0)
+    assert bottom.at.end == 5000u64
+    assert bottom.at.end - bottom.at.first < 16u64
+    assert visible_rows(50.0, 3u64, 56.0, 560.0).max == 0.0
+}

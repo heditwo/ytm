@@ -4,24 +4,21 @@ namespace ytm
 fn failure_page(mut v: ui.View<Msg>, message: str, part: Part) {
     let pal = ytm.theme.palette()
     v.col("load-failed", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center, gap: 14.0 }, |mut v| {
-        let st = v.style(ui.Style { font: ytm.theme.font_aligned(13.0, 400u16, .Center), color: .Some(pal.text_secondary) })
-        v.text_box("load-failed-text", message, .Fill, .Hug, st)
-        let button = v.style(ui.Style {
+        let text_st = v.style(ui.Style { font: ytm.theme.font_aligned(13.0, 400u16, .Center), color: .Some(pal.text_secondary) })
+        v.text_box("load-failed-text", message, .Fill, .Hug, text_st)
+        let button_st = v.style(ui.Style {
             bg: .Some(pal.card)
             border_w: 1.0
             border: .Some(pal.card_border)
             hover_bg: .Some(pal.hover)
             radius: 16.0
         })
-        click_row(
+        ytm.theme.click_row(
             mut v,
             "retry",
-            ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(18.0, 0.0), align: .Center, style: button },
+            ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(18.0, 0.0), align: .Center, style: button_st },
             Msg.Retry { part: part },
-            |mut v| {
-                let text = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text) })
-                v.label_styled("Retry", text)
-            },
+            |mut v| ytm.theme.label(mut v, "Retry", ytm.theme.font(12.0, 500u16), pal.text),
         )
     })
 }

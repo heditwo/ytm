@@ -1,120 +1,90 @@
 namespace ytm
 
-fn overlay_layer_st<Msg>(mut v: ui.View<Msg>, block: bool) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, blocks_input: block, bg: .Some(ui.Color.clear()) })
-}
-
-pub fn overlays(s: AppState, mut v: ui.View<Msg>) {
+fn overlays(s: AppState, mut v: ui.View<Msg>) {
     suggestions_view(s, mut v)
     track_menu_view(s, mut v)
-    dialog_overlay(s, mut v)
-    toast_overlay(s, mut v)
+    if !s.dialog_open.is_empty() { playlist_dialog(s, mut v) }
+    if !s.toast.is_empty() { toast(s.toast, mut v) }
 }
 
-priv fn dialog_overlay(s: AppState, mut v: ui.View<Msg>) {
-    if s.dialog_open.is_empty() { return }
-    let pal = ytm.theme.palette()
-    let is_delete = s.dialog_open == "delete"
-    let title = if is_delete { "Delete playlist?" } else if s.dialog_open == "rename" { "Rename playlist" } else { "New playlist" }
-    let confirm_label = if is_delete { "Delete" } else if s.dialog_open == "rename" { "Save" } else { "Create" }
-    let layer_st = overlay_layer_st(mut v, true)
-    v.stack(
-        "dialog-layer",
-        ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: layer_st },
-        |mut v| {
-            let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.35)), pad: ui.Insets.zero() })
-            let bg = v.open_col("dialog-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
-            defer v.end(move bg)
-            v.on_click(Msg.CloseDialog)
-        },
-    )
-    let layer2 = overlay_layer_st(mut v, false)
-    v.col(
-        "dialog-layer2",
-        ui.Box {
-            w: .Fill
-            h: .Fill
-            align: .Center
-            justify: .Center
-            style: layer2
-        },
-        |mut v| {
-            let card_st = v.style(ui.Style {
-                bg: .Some(pal.card)
-                border_w: 1.0
-                border: .Some(pal.card_border)
-                radius: 12.0
-                pad: ui.Insets.all(18.0)
-                shadow_blur: 24.0
-                shadow_dy: 8.0
-                shadow_alpha: 0.4
-            })
-            v.col(
-                "dialog-card",
-                ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 12.0, style: card_st },
-                |mut v| {
-                    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseDialog)
-                    let title_st = v.style(ui.Style { font: ytm.theme.font(16.0, 650u16), color: .Some(pal.text) })
-                    v.label_styled(title, title_st)
-                    if is_delete {
-                        let desc_st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
-                        v.label_styled(ytm.theme.fit_text(mut v, "“${s.dialog.title}” will be deleted for good.", ytm.theme.font(12.0, 500u16), 380.0), desc_st)
-                    } else {
-                        let field_st = v.style(ui.Style {
-                            bg: .Some(pal.bg)
-                            border_w: 1.0
-                            border: .Some(pal.card_border)
-                            radius: 6.0
-                            pad: ui.Insets.xy(10.0, 0.0)
-                        })
-                        v.row("playlist-field", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: field_st }, |mut v| {
-                            let st = v.style(ui.Style {
-                                font: ytm.theme.font(13.0, 400u16)
-                                color: .Some(pal.text)
-                                bg: .Some(ui.Color.clear())
-                                pad: ui.Insets.zero()
-                            })
-                            v.field("playlist-name", "Playlist name", s.dialog_text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 20.0 }, style: st }, |move text| Msg.DialogText { text: text })
-                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.ConfirmDialog)
-                        })
-                    }
-                    v.row("dialog-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }, |mut v| {
-                        click_row(
-                            mut v,
-                            "dialog-cancel",
-                            ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(14.0, 0.0), align: .Center },
-                            Msg.CloseDialog,
-                            |mut v| {
-                                let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text) })
-                                v.label_styled("Cancel", st)
-                            },
-                        )
-                        let confirm_box = ui.Box {
-                            w: .Hug
-                            h: .Fixed { pt: 30.0 }
-                            pad: ui.Insets.xy(14.0, 0.0)
-                            align: .Center
-                            style: v.style(ui.Style {
-                                bg: .Some(pal.text)
-                                hover_bg: .Some(pal.knob)
-                                radius: 15.0
-                            })
-                        }
-                        click_row(mut v, "dialog-confirm", confirm_box, Msg.ConfirmDialog, |mut v| {
-                            let st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.bg) })
-                            v.label_styled(confirm_label, st)
-                        })
-                    })
-                },
-            )
-        },
-    )
+priv fn layer_style(mut v: ui.View<Msg>, blocks_input: bool) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, blocks_input, bg: .Some(ui.Color.clear()) })
 }
 
-priv fn toast_overlay(s: AppState, mut v: ui.View<Msg>) {
-    if s.toast.is_empty() { return }
+/// The dialog to make, rename or delete a playlist.
+priv fn playlist_dialog(s: AppState, mut v: ui.View<Msg>) {
     let pal = ytm.theme.palette()
-    let layer_st = overlay_layer_st(mut v, false)
+    let backdrop = layer_style(mut v, true)
+    v.stack("dialog-layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop }, |mut v| {
+        let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.35)), pad: ui.Insets.zero() })
+        ytm.theme.click_col(mut v, "dialog-backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim_st }, Msg.CloseDialog, |mut _v| ())
+    })
+    let layer = layer_style(mut v, false)
+    v.col("dialog-layer2", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: layer }, |mut v| {
+        let card_st = v.style(ui.Style {
+            bg: .Some(pal.card)
+            border_w: 1.0
+            border: .Some(pal.card_border)
+            radius: 12.0
+            pad: ui.Insets.all(18.0)
+            shadow_blur: 24.0
+            shadow_dy: 8.0
+            shadow_alpha: 0.4
+        })
+        v.col("dialog-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 12.0, style: card_st }, |mut v| {
+            v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+            let (title, confirm) = match s.dialog_open {
+                "delete" => ("Delete playlist?", "Delete")
+                "rename" => ("Rename playlist", "Save")
+                _ => ("New playlist", "Create")
+            }
+            ytm.theme.label(mut v, title, ytm.theme.font(16.0, 650u16), pal.text)
+            if s.dialog_open == "delete" {
+                let text = "“${s.dialog.title}” will be deleted for good."
+                ytm.theme.fitted_label(mut v, text, ytm.theme.font(12.0, 500u16), pal.text_secondary, 380.0)
+            } else {
+                playlist_name_field(mut v, s.dialog_text)
+            }
+            dialog_actions(mut v, confirm)
+        })
+    })
+}
+
+priv fn playlist_name_field(mut v: ui.View<Msg>, name: str) {
+    let pal = ytm.theme.palette()
+    let box_st = v.style(ui.Style {
+        bg: .Some(pal.bg)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row("playlist-field", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: box_st }, |mut v| {
+        let st = v.style(ui.Style {
+            font: ytm.theme.font(13.0, 400u16)
+            color: .Some(pal.text)
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+        })
+        v.field("playlist-name", "Playlist name", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 20.0 }, style: st }, |move text| Msg.DialogText { text: text })
+        v.on_key(.Enter, ui.Mods {}, Msg.ConfirmDialog)
+    })
+}
+
+priv fn dialog_actions(mut v: ui.View<Msg>, confirm: str) {
+    let pal = ytm.theme.palette()
+    let font = ytm.theme.font(12.0, 500u16)
+    v.row("dialog-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }, |mut v| {
+        let button = ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(14.0, 0.0), align: .Center }
+        ytm.theme.click_row(mut v, "dialog-cancel", button, Msg.CloseDialog, |mut v| ytm.theme.label(mut v, "Cancel", font, pal.text))
+        button.style = v.style(ui.Style { bg: .Some(pal.text), hover_bg: .Some(pal.knob), radius: 15.0 })
+        ytm.theme.click_row(mut v, "dialog-confirm", button, Msg.ConfirmDialog, |mut v| ytm.theme.label(mut v, confirm, font, pal.bg))
+    })
+}
+
+priv fn toast(text: str, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let layer = layer_style(mut v, false)
     v.col(
         "toast-layer",
         ui.Box {
@@ -123,7 +93,7 @@ priv fn toast_overlay(s: AppState, mut v: ui.View<Msg>) {
             align: .Center
             justify: .End
             pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 104.0 }
-            style: layer_st
+            style: layer
         },
         |mut v| {
             let card_st = v.style(ui.Style {
@@ -135,21 +105,12 @@ priv fn toast_overlay(s: AppState, mut v: ui.View<Msg>) {
                 shadow_dy: 4.0
                 shadow_alpha: 0.35
             })
-            click_row(
+            ytm.theme.click_row(
                 mut v,
                 "toast",
-                ui.Box {
-                    w: .Hug
-                    h: .Fixed { pt: 38.0 }
-                    pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
-                    align: .Center
-                    style: card_st
-                },
+                ui.Box { w: .Hug, h: .Fixed { pt: 38.0 }, pad: ui.Insets.xy(16.0, 0.0), align: .Center, style: card_st },
                 Msg.DismissToast,
-                |mut v| {
-                    let st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(pal.text) })
-                    v.label_styled(s.toast, st)
-                },
+                |mut v| ytm.theme.label(mut v, text, ytm.theme.font(13.0, 400u16), pal.text),
             )
         },
     )

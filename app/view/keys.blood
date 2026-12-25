@@ -1,4 +1,4 @@
-/// Keyboard shortcuts, the same as in the Rust versions.
+/// Keyboard shortcuts.
 namespace ytm
 
 priv const VOLUME_STEP: f32 = 5.0
