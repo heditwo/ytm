@@ -1,5 +1,7 @@
 namespace ytm
 
+const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2147483648u64
+
 pub struct AppState {
     pub draws_titlebar: bool = false
     pub maximized: bool = false
@@ -113,7 +115,7 @@ pub struct AppState {
 
     pub report_history: bool = true
     pub auto_update: bool = true
-    pub cache_limit_bytes: u64 = 2147483648u64
+    pub cache_limit_bytes: u64 = DEFAULT_AUDIO_CACHE_LIMIT
     pub cache_bytes: u64 = 0u64
     pub cache_loaded: bool = false
     pub cache_clearing: bool = false

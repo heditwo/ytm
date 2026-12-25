@@ -9,7 +9,6 @@ priv const MAX_VOLUME: f64 = 100.0
 priv const MAX_CROSSFADE_SECONDS: f64 = 12.0
 const MIN_AUDIO_CACHE_LIMIT: u64 = 67108864u64
 const MAX_AUDIO_CACHE_LIMIT: u64 = 68719476736u64
-const DEFAULT_AUDIO_CACHE_LIMIT: u64 = 2147483648u64
 
 fn clamp_volume(percent: f64) -> f64 {
     if !std.f64.is_finite(percent) { 0.0 } else if percent < 0.0 { 0.0 } else if percent > MAX_VOLUME { MAX_VOLUME } else { percent }
