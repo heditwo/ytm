@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Works on vendor/, our copy of Blood's pkg/ui. See vendor/UPSTREAM.md.
-#   vendor.sh check               vendor/ is upstream's pkg/ui with vendor/patches and nothing else
-#   vendor.sh tree DIR            put upstream's files with the patches in DIR, one Git commit per patch
-#   vendor.sh test [--unpatched]  run upstream's own tests on the patched files
-#   vendor.sh repro [LETTER...]   run the programs of vendor/issues on upstream's files
+#   vendor.sh check                         vendor/ is upstream's pkg/ui with vendor/patches and nothing else
+#   vendor.sh tree DIR                      put upstream's files with the patches in DIR, one Git commit per patch
+#   vendor.sh test [--unpatched] [FILE...]  run upstream's own tests on the patched files
+#   vendor.sh repro [LETTER...]             run the programs of vendor/issues on upstream's files
 # Upstream's files come from GitHub once and stay in .blood/upstream.
 set -euo pipefail
 
@@ -61,11 +61,15 @@ check() {
     echo "vendor/ is pkg/ui $tag with $(ls "$root"/vendor/patches/*.patch | wc -l) patches"
 }
 
+# Upstream looks for them only in /usr/local.
+add_wgpu_headers() { cp -r "$root/vendor/ui/linux/third_party/webgpu" "$1/linux/third_party/"; }
+
 # Upstream's folders, tests and manifests, because its tests read their own sources by path.
 run_tests() {
     local dir=$work/test part
     rm -rf "$dir"
     if [[ ${1:-} == --unpatched ]]; then
+        shift
         fetch_source
         mkdir -p "$dir"
     else
@@ -76,12 +80,15 @@ run_tests() {
         find "$dir/pkg" -name '*_tests.blood' -delete
         find "$source/pkg/ui" \( -name '*_tests.blood' -o -name package.blood \) -printf '%P\n' |
             while read -r file; do cp "$source/pkg/ui/$file" "$dir/pkg/ui/$file"; done
+        cp -r "$root/vendor/ui/fonts" "$dir/pkg/ui/"
     fi
     cp -rn "$source/pkg" "$source/tools" "$dir/"
+    add_wgpu_headers "$dir/pkg/ui"
     printf 'Workspace { members: ["pkg/abi", "pkg/verify", "pkg/ui", %s] }\n' \
         "$(printf '"pkg/ui/%s", ' "${parts[@]}" | sed 's/, $//')" > "$dir/workspace.blood"
     . "$root/tools/env.sh"
-    (cd "$dir" && BLOOD_DB=$work/db blood test)
+    [[ $# -gt 0 ]] || set -- --all-reaching ui "${parts[@]/#/ui.}"
+    (cd "$dir" && BLOOD_DB=$work/db blood test "$@")
 }
 
 # Each letter has the command of its issue and the text that shows the problem.
@@ -89,18 +96,17 @@ repro() {
     local dir=$work/repro letter folder command expect
     fetch_source
     . "$root/tools/env.sh"
-    # Upstream looks for wgpu-native only in /usr/local.
-    export CPATH=${WGPU_NATIVE_DIR:-$HOME/.local/opt/wgpu-native}/include
     [[ $# -gt 0 ]] || set -- a b b2 c d e f g h i j k l m n o
     rm -rf "$dir"
     cp -r "$root/vendor/repro" "$dir"
     cp -r "$source/pkg/ui" "$source/pkg/abi" "$source/pkg/verify" "$dir/ui/pkg/"
+    add_wgpu_headers "$dir/ui/pkg/ui"
     for letter in "$@"; do
         folder=$letter
         case $letter in
             a) command="blood pkg lock && env -u BLOOD_CC blood build app.main -o out" expect="inline assembly is disabled" ;;
             b) command="env -u BLOOD_CC blood build pkg -o out" expect="is not allowed in 'c_flags'" ;;
-            b2) command="env -u CPATH -u BLOOD_CC blood build pkg -o out" expect="'webgpu/webgpu.h' file not found" ;;
+            b2) command="env -u BLOOD_CC blood build pkg -o out" expect="'webgpu/webgpu.h' file not found" ;;
             c) command="env -u CI -u BLOOD_CPU BLOOD_CC=\$PWD/pkg/ccwrap blood test pkg" expect="__blood_heap_allocs: TLS definition" ;;
             d) command="blood test good" expect="bad/bad.blood" ;;
             o) command="blood test app" expect="a closure is second-class" ;;
@@ -128,7 +134,7 @@ repro() {
 case ${1:-} in
     check) check ;;
     tree) make_tree "${2:?usage: vendor.sh tree DIR}" ;;
-    test) run_tests "${2:-}" ;;
+    test) run_tests "${@:2}" ;;
     repro) repro "${@:2}" ;;
     *) usage ;;
 esac
