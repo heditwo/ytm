@@ -1,0 +1,100 @@
+namespace ytm.innertube
+
+test "parses explore new albums and videos fixtures" {
+    provide { std.sys.SystemFs } {
+        let albums = parse_new_albums_page(read_fixture("explore_new_albums.json")?)?
+        assert albums.len() == 4
+        assert albums[0].id == "MPREb_6A6D0I28kGc"
+        assert albums[0].title == "Watch Me Rise"
+        assert albums[0].kind == .Album
+        assert albums[0].subtitle == "RAVNLORE"
+        assert albums[0].cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        let videos = parse_new_videos_page(read_fixture("explore_new_videos.json")?)?
+        assert videos.len() == 4
+        assert videos[0].id == "ZZ2_NH52mVs"
+        assert videos[0].title.starts_with("Moresson - Money Money")
+        assert videos[0].artists == "Moresson"
+        assert videos[0].album is .None
+        assert videos[0].cover is .Some(c) && c.contains("ytimg.com")
+    }
+}
+
+test "parses charts shelves and genres" {
+    provide { std.sys.SystemFs } {
+        let shelves = parse_charts_page(read_fixture("charts.json")?)?
+        assert shelves.len() == 5
+        assert shelves[0].title == "Video charts"
+        assert shelves[0].items.len() == 4
+        if shelves[0].items[0] is .Coll { collection } {
+            assert collection.title.starts_with("Top 100 Live Performances")
+            assert collection.kind == .Playlist
+        } else {
+            assert false
+        }
+        assert shelves[1].title == "Genres"
+        assert shelves[2].title == "Top albums"
+        if shelves[2].items[0] is .Coll { collection } {
+            assert collection.title == "NITROUS"
+            assert collection.id == "MPREb_guBwKxyD5gR"
+            assert collection.kind == .Album
+            assert collection.subtitle == "Don Toliver • 2026"
+        } else {
+            assert false
+        }
+        assert shelves[3].title == "Top artists"
+        if shelves[3].items[0] is .Coll { collection } {
+            assert collection.title == "YoungBoy Never Broke Again"
+            assert collection.kind == .Artist
+            assert collection.subtitle == "Artist"
+        } else {
+            assert false
+        }
+        assert shelves[4].title == "Weekly top podcast shows"
+        if shelves[4].items[0] is .Coll { collection } {
+            assert collection.title == "Financial Audit"
+            assert collection.kind == .Playlist
+        } else {
+            assert false
+        }
+        let genres = parse_genres(read_fixture("genres.json")?)?
+        assert genres.len() == 16
+        assert genres[0].name == "Chill"
+        assert genres[0].is_mood
+        assert genres[0].id.starts_with("ggMPOg1u")
+        assert genres[0].color is .Some(4288988671)
+        assert !genres[8].is_mood
+        assert genres[8].name == "African"
+        assert genres[8].color is .Some(4278232339)
+    }
+}
+
+test "parses genre page fixture" {
+    provide { std.sys.SystemFs } {
+        let shelves = parse_genre_page(read_fixture("genre.json")?)?
+        assert shelves.len() == 5
+        assert shelves[0].title == "Songs"
+        assert shelves[0].items.len() == 4
+        if shelves[0].items[0] is .Song { track } {
+            assert track.id == "tQiNQL-FEgU"
+            assert track.title == "Free Mind"
+            assert track.artists == "Tems"
+            assert track.album is .Some("For Broken Ears")
+            assert track.duration is .None
+        } else {
+            assert false
+        }
+        assert shelves[1].title == "Featured playlists"
+        if shelves[1].items[0] is .Coll { collection } {
+            assert collection.kind == .Mix
+        } else {
+            assert false
+        }
+        assert shelves[3].title == "Music videos"
+        if shelves[3].items[0] is .Song { track } {
+            assert track.id.len() > 0
+        } else {
+            assert false
+        }
+        assert shelves[4].title == "Albums"
+    }
+}

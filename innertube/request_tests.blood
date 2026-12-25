@@ -1,0 +1,90 @@
+namespace ytm.innertube
+
+test "signed-in responses surface set-cookie headers" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str("{}"),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let reply = send("browse", "{}", .Some(session))?
+        assert reply.meta.set_cookies.len() == 1
+        assert reply.meta.set_cookies[0] == "SID=new; Path=/; Domain=.youtube.com"
+        let anon = send("browse", "{}", .None)?
+        assert anon.meta.set_cookies.len() == 0
+    }
+}
+
+test "a reply says whether the session is signed in" {
+    let yes = r#"{"responseContext":{"visitorData":"FAKE","serviceTrackingParams":[{"service":"CSI","params":[{"key":"c","value":"WEB_REMIX"}]},{"service":"GFEEDBACK","params":[{"key":"browse_id","value":"FEmusic_home"},{"key":"logged_in","value":"1"}]}]},"contents":{}}"#
+    assert logged_in(yes) is .Some(true)
+    let no = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    assert logged_in(no) is .Some(false)
+    assert logged_in(r#"{"responseContext":{}}"#) is .None
+    assert logged_in("not json") is .None
+}
+
+test "account menu probes logged_in read-only" {
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("secret"), auth_user: .Some("0") }
+        assert account_menu(session) is .Some(false)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].method == http.Method.Post
+        assert sent[0].url == "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false"
+        assert sent[0].headers.get("cookie") is .Some("SID=fake")
+        let auth = sent[0].headers.get("authorization") ?? ""
+        assert auth.starts_with("SAPISIDHASH ")
+        match sent[0].body {
+            http.ClientBody.Json { data } => assert data.contains("context"),
+            _ => assert false,
+        }
+    }
+}
+
+test "account menu reports logged in" {
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"1"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") }
+        assert account_menu(session) is .Some(true)
+    }
+}
+
+test "without a known account a read goes out unnamed, like rustypipe, and a change stays home" {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, "{}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Live } {
+        let session = ytm.auth.Session { cookie_header: "SID=1", sapisid: .Some("s") }
+        let _ = send("browse", "{}", .Some(session.clone()))?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1u64 && sent[0].headers.get("x-goog-authuser") is .None
+        assert sent[0].headers.get("cookie") is .Some("SID=1") && sent[0].headers.get("authorization") is .Some(_)
+        for endpoint in ["like/like", "playlist/create", "browse/edit_playlist", "subscription/subscribe", "feedback"] {
+            let refused = try { let _ = send(endpoint, "{}", .Some(session.clone()))?; false } catch { Error.Action { .. } => true, err => fail err }
+            assert refused
+        }
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}
+
+test "requests name the active account" {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, "{}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=1", sapisid: .Some("s"), auth_user: .Some("2"), page_id: .Some("77") }
+        let _ = send("browse", "{}", .Some(session))?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("x-goog-authuser") is .Some("2")
+        assert sent[0].headers.get("x-goog-pageid") is .Some("77")
+    }
+}

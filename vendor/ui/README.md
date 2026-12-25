@@ -39,7 +39,6 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`, 
 - **Text overflow, wrapping & measurement** — `lint_layout_frame` passes empty `run_advances` and skips `AuditKind.TextOverflow`; call `ui.audit_frame_panes` with one advance in points per `fb.runs` entry (and `check_all_text_runs: true` to cover left-aligned single-line runs). Text runs taller than `size_pt * 2.2` take the wrapped multiline path unless `Style.text_trim: .Cap` is set on a non-field label. `v.measure_text`/`v.measure_bytes` cache strings up to 4096 bytes and may trigger up to 3 resolve-and-redraw retries (4 passes total), so avoid making stateful-control existence depend on an uncached measurement; snap manual fit offsets with `ui.snap_utf8_cluster`. `v.label_fit`/`v.text_fit`/`v.text_box_fit(text, ..., max_w)` truncate a single-line text leaf on a grapheme boundary with a trailing `…` through the measure cache, with zero heap allocations on warm frames.
 - **Scroll axes** — `v.scroll(key, b)` is a vertical column viewport, `v.scroll_x(key, b)` a horizontal row viewport that keeps its content's natural width, and `v.scroll_both(key, b)` a vertical column viewport that also pans horizontally; each has `open_*`/`_ctx` forms. Wheels route `dx` horizontally, Shift+wheel converts `dy` into horizontal panning, and a horizontal-only viewport takes a plain vertical wheel until its end before bubbling to an enclosing vertical viewport.
 
-
 ## Check & test
 
 ```sh

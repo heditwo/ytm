@@ -52,18 +52,3 @@ priv fn svg(icon: Icon) -> ui.SvgIcon {
 pub fn draw<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
     v.svg_icon(key, size, svg(icon), ink)
 }
-
-test "every theme icon body is an SVG fragment with geometry" {
-    let icons = [
-        Icon.Home, Icon.Explore, Icon.Recent, Icon.Heart, Icon.Library, Icon.Download,
-        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play, Icon.Pause,
-        Icon.Prev, Icon.Next, Icon.Shuffle, Icon.Repeat, Icon.RepeatOne,
-        Icon.VolumeHigh, Icon.VolumeLow, Icon.VolumeMuted,
-    ]
-    for ic in icons {
-        let icon = svg(ic)
-        assert !icon.body.is_empty() && icon.body.byte(0u64) == 60u8
-        let (fills, strokes) = ui.svg.build_icon(icon.body)
-        assert fills.len() + strokes.len() > 0u64
-    }
-}

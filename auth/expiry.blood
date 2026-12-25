@@ -1,49 +1,5 @@
-/// Session expiry checks: GFEEDBACK logged_in from fixtures plus the confirmation state machine.
+/// Decides whether YouTube ended the session, from its answers about being signed in.
 namespace ytm.auth
-
-priv fn json_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match std.json.Value.get_view(v, key) {
-        Option.Some(found) => Option.Some(found.to_owned()),
-        Option.None => Option.None,
-    }
-}
-
-priv fn json_str(v: std.json.Value, key: str) -> Option<str> {
-    let field = match json_get(v, key) { Option.Some(x) => x, Option.None => return Option.None }
-    match field {
-        std.json.Value.Str { value } => Option.Some(value.clone()),
-        _ => Option.None,
-    }
-}
-
-/// Reads GFEEDBACK's logged_in parameter from an InnerTube response JSON.
-pub fn logged_in(response_json: str) -> Option<bool> {
-    let root = try { std.json.decode<std.json.Value>(response_json)? } catch { std.json.Bad { .. } => return Option.None }
-    let context = match json_get(root, "responseContext") { Option.Some(v) => v, Option.None => return Option.None }
-    let services = match json_get(context, "serviceTrackingParams") { Option.Some(v) => v, Option.None => return Option.None }
-    match services {
-        std.json.Value.List { items } => {
-            for i in 0u64..items.len() {
-                let svc = items[i].clone()
-                let params = match json_get(svc, "params") { Option.Some(v) => v, Option.None => continue }
-                match params {
-                    std.json.Value.List { items: pitems } => {
-                        for j in 0u64..pitems.len() {
-                            let param = pitems[j].clone()
-                            let key = match json_str(param, "key") { Option.Some(k) => k, Option.None => continue }
-                            if key != "logged_in" { continue }
-                            let val = match json_str(param, "value") { Option.Some(x) => x, Option.None => return Option.None }
-                            return Option.Some(val == "1")
-                        }
-                    },
-                    _ => (),
-                }
-            }
-        },
-        _ => return Option.None,
-    }
-    Option.None
-}
 
 /// Remembers consecutive signed-out probes; two in a row confirm suspicion.
 @derive(Eq, Copy)
@@ -84,9 +40,4 @@ pub fn confirm_session_verdict(probe: SessionProbe, first: Option<bool>, retry: 
             }
         },
     }
-}
-
-/// Fixture-only helper: parses the three GFEEDBACK responses and applies the confirmation rule.
-pub fn confirm_from_json(probe: SessionProbe, first_json: str, retry_json: str, account_menu_json: str) -> (SessionProbe, SessionVerdict) {
-    confirm_session_verdict(probe, logged_in(first_json), logged_in(retry_json), logged_in(account_menu_json))
 }

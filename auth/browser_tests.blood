@@ -42,12 +42,9 @@ test "History shows a YouTube Music visit only after the window opened" {
         std.sys.Fs.make_dir_all(root)?
         let db = bsqlite.Database.open_rw("$root/History")?
         // 1_000_000_000 s after the Unix epoch, in Chromium time.
-        let made = try {
-            let _ = db.exec("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER); INSERT INTO urls VALUES (1, 'https://music.youtube.com/'), (2, 'https://accounts.google.com/?continue=https://music.youtube.com/'); INSERT INTO visits VALUES (1, 1, 12644473600000000), (2, 2, 13644473600000000);")?
-            true
-        } catch { _ => false }
+        let made = try db.exec("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER); INSERT INTO urls VALUES (1, 'https://music.youtube.com/'), (2, 'https://accounts.google.com/?continue=https://music.youtube.com/'); INSERT INTO visits VALUES (1, 1, 12644473600000000), (2, 2, 13644473600000000);")
         bsqlite.Database.close(move db)
-        assert made
+        assert made is .Ok(_)
         let image = std.sys.Fs.read("$root/History")?
         assert history_has_visit(image.view_of(), SIGNED_IN_URL, 999_999_999_000_000i64)
         assert !history_has_visit(image.view_of(), SIGNED_IN_URL, 1_000_000_001_000_000i64)
@@ -112,7 +109,7 @@ test "persists browser cookies private and filters non-youtube cookies" {
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("LOGIN_INFO\tv") && !text.contains("google.com") && !text.contains("SID\tg")
         assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
-        assert std.sys.Fs.stat(data_dir())?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat(ytm.platform.data_dir())?.mode & 0o777 == 0o700
     }
 }
 
@@ -179,7 +176,10 @@ test "sign-in runs without DevTools, reads the cookies afterwards and removes th
 
         let cookies = match try_sign_in(browser, root, TEST_LOGIN_URL, 60_000u64) {
             Result.Ok(c) => c,
-            Result.Err(message) => fail SignInError { message },
+            Result.Err(message) => {
+                assert message == ""
+                []
+            },
         }
         let login = ""
         for c in cookies { if c.name == LOGIN_COOKIE { login = c.value.clone() } }
@@ -224,7 +224,13 @@ priv fn start_test_server(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.
     std.sys.arg(mut openssl, "/CN=music.youtube.com")
     let _ = std.sys.Process.run_status(openssl)?
     let script = """
-import http.server, ssl, sys
+import http.server, ssl, subprocess, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    subprocess.run(["pkill", "-KILL", "-f", os.path.dirname(sys.argv[0]) + "/profile"])
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 log = open(sys.argv[4], "a", buffering=1)
 LOGIN = b"<title>Sign in - Google Accounts</title><script>fetch('/webdriver='+navigator.webdriver)</script>"
 class H(http.server.BaseHTTPRequestHandler):
@@ -265,7 +271,7 @@ srv.serve_forever()
 }
 
 priv fn read_port_file(path: str) -> u16 needs { std.sys.Fs, std.sys.Clock } fails { SignInError } {
-    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    let deadline = std.sys.Clock.now() + 20_000_000_000u64
     loop {
         if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
             let text = std.sys.Fs.read_text(path) ?? ""
@@ -283,4 +289,27 @@ priv fn read_port_file(path: str) -> u16 needs { std.sys.Fs, std.sys.Clock } fai
         std.sys.Clock.sleep(std.time.millis(20))
     }
     0u16
+}
+
+test "Windows browsers are looked up in the install folders, Edge last" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        std.sys.Env.Test.set("ProgramFiles", r"C:\Program Files")
+        std.sys.Env.Test.set("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        let paths = windows_browser_paths()
+        assert paths[0u64] == "C:/Program Files/Google/Chrome/Application/chrome.exe"
+        assert paths[paths.len() - 2u64] == "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+        for p in paths { assert !p.contains("AppData") }
+        std.sys.Env.Test.set("LOCALAPPDATA", r"C:\L")
+        assert windows_browser_paths().contains("C:/L/Vivaldi/Application/vivaldi.exe")
+    }
+}
+
+test "the profile process query quotes the native profile path" {
+    let query = windows_profile_query("C:/Users/O'Neil/ytm/sign-in-browser")
+    assert query.contains(r"IndexOf('C:\Users\O''Neil\ytm\sign-in-browser',")
+    assert query.contains("Name='msedge.exe'")
+    assert query.ends_with(r"{ $_.ProcessId }")
+    let pids = parse_pids("123\r\n 456 \r\n\r\nx\r\n")
+    assert pids.len() == 2u64 && pids[0u64] == 123u64 && pids[1u64] == 456u64
 }

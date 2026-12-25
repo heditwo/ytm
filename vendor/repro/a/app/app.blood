@@ -1,0 +1,9 @@
+namespace app
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(64.0, 64.0, "a", .Dark, .Headless {})
+        if sh.is_open() { sh.close() }
+        0u8
+    }
+}

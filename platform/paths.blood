@@ -1,0 +1,98 @@
+/// Where files are: the data and cache folders, the running program and its helpers.
+///
+/// Paths use `/` on every OS. Windows accepts it, and `std.path.join` and `std.path.parent_view`
+/// only know `/`; use `native_path` for text that another Windows program reads.
+namespace ytm.platform
+
+/// `path` with `/` separators when `windows`; Linux names can hold a backslash, so they stay as is.
+pub fn slash_path_in(windows: bool, path: str) -> str {
+    if windows { path.replace("\\", "/") } else { path.clone() }
+}
+
+/// `path` with `\` separators when `windows`.
+pub fn native_path_in(windows: bool, path: str) -> str {
+    if windows { path.replace("/", "\\") } else { path.clone() }
+}
+
+pub fn native_path(path: str) -> str {
+    native_path_in(std.os.target() is .Windows, path)
+}
+
+/// A folder from an environment variable, without a trailing separator.
+pub fn env_dir(name: str) -> Option<str> needs { std.sys.Env } {
+    let raw = std.sys.Env.var_non_empty(name) ?? return .None
+    let path = slash_path_in(std.sys.host_is_windows(), raw)
+    while path.len() > 1u64 && path.ends_with("/") {
+        path = path[0u64..path.len() - 1u64].clone()
+    }
+    .Some(path)
+}
+
+/// `%LOCALAPPDATA%`, the per-user folder that does not roam.
+pub fn local_app_data() -> Option<str> needs { std.sys.Env } {
+    if env_dir("LOCALAPPDATA") is .Some(dir) { return .Some(dir) }
+    let profile = env_dir("USERPROFILE") ?? return .None
+    .Some(std.path.join(profile, "AppData/Local"))
+}
+
+/// The running program's path. After an update replaced the file, Linux adds " (deleted)" to it.
+pub fn exe_path() -> Option<str> needs { std.sys.Process } {
+    let raw = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
+    if raw.is_empty() { return .None }
+    if raw.ends_with(" (deleted)") { return .Some(raw[0u64..raw.len() - 10u64].clone()) }
+    .Some(slash_path_in(std.os.target() is .Windows, raw))
+}
+
+/// The folder that holds the running program and, on Windows, its bundled helpers.
+pub fn exe_dir() -> Option<str> needs { std.sys.Process } {
+    let exe = exe_path() ?? return .None
+    match std.path.parent_view(exe) {
+        .Some(dir) => .Some(dir.to_owned()),
+        .None => .None,
+    }
+}
+
+/// A Windows program by name without `.exe`: next to ytm.exe (`dir`) first, then on `PATH`.
+pub fn find_windows_program(dir: Option<str>, name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if dir is .Some(d) {
+        let bundled = std.path.join(d, "$name.exe")
+        if is_file(bundled) { return .Some(bundled) }
+    }
+    let found = std.sys.which_for(std.path.PathFlavor.Windows, "$name.exe", std.sys.WhichMode.BinaryOnly) ?? return .None
+    .Some(slash_path_in(true, found))
+}
+
+priv fn data_base() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() { return local_app_data() ?? "." }
+    match std.sys.Env.var_non_empty("XDG_DATA_HOME") {
+        Option.Some(v) => v,
+        Option.None => {
+            let home = std.sys.Env.var_non_empty("HOME") ?? "."
+            std.path.join(std.path.join(home, ".local"), "share")
+        },
+    }
+}
+
+/// `~/.local/share/ytm` (or `$XDG_DATA_HOME/ytm`); `%LOCALAPPDATA%\ytm` on Windows.
+pub fn data_dir() -> str needs { std.sys.Env } {
+    std.path.join(data_base(), "ytm")
+}
+
+/// `~/.cache/ytm` (or `$XDG_CACHE_HOME/ytm`). Windows has one local folder for both, so
+/// the cache is `cache` in the data directory there.
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.host_is_windows() { return std.path.join(data_dir(), "cache") }
+    let base = match std.sys.Env.var_non_empty("XDG_CACHE_HOME") {
+        Option.Some(v) => v,
+        Option.None => {
+            let home = std.sys.Env.var_non_empty("HOME") ?? "."
+            std.path.join(home, ".cache")
+        },
+    }
+    std.path.join(base, "ytm")
+}
+
+/// Verified update archives before install.
+pub fn updates_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(cache_dir(), "updates")
+}

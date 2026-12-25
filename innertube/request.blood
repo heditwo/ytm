@@ -1,0 +1,257 @@
+namespace ytm.innertube
+
+priv const CLIENT_VERSION: str = "1.20261213.16.00"
+pub const BROWSER_UA: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+priv const VISIONOS_UA: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+priv const ORIGIN: str = "https://music.youtube.com"
+priv const VISIONOS_VERSION: str = "1.02"
+
+@derive(Eq, Show)
+pub enum Error {
+    Transport { detail: str }
+    Status { status: u16 }
+    Parse { detail: str }
+    Io { detail: str }
+    Process { detail: str }
+    Challenge { detail: str }
+    NotPlayable { reason: str }
+    NoStream { id: str, reason: str }
+    Action { detail: str }
+}
+
+/// Session metadata carried by a signed-in Innertube response.
+@derive(Eq)
+pub struct SignedInMeta {
+    pub set_cookies: Vec<str> = [],
+    pub logged_in: Option<bool> = .None,
+}
+
+priv fn absorb_meta(mut meta: SignedInMeta, next: SignedInMeta) {
+    for c in next.set_cookies {
+        meta.set_cookies.push(c.clone())
+    }
+    if meta.logged_in is .None {
+        if next.logged_in is .Some(v) { meta.logged_in = .Some(v) }
+    }
+}
+
+priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
+    try {
+        r.with_header(name, value)?
+    } catch {
+        _ => fail Error.Transport { detail: "invalid header" },
+    }
+}
+
+priv fn context_json(visitor: Option<str>) -> str {
+    let vd = ""
+    if visitor is .Some(v) {
+        if v.len() > 0 {
+            vd = ",\"visitorData\":"
+            vd.push(std.json.encode(v))
+        }
+    }
+    "{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"$CLIENT_VERSION\",\"platform\":\"DESKTOP\",\"originalUrl\":\"https://music.youtube.com/\",\"hl\":\"en\",\"gl\":\"US\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0$vd},\"request\":{\"internalExperimentFlags\":[],\"useSsl\":true},\"user\":{\"lockedSafetyMode\":false}}"
+}
+
+/// A request body without its closing brace, for fields that are not strings.
+priv fn open_body(visitor: Option<str>, fields: [(str, str)]) -> str {
+    let body = "{\"context\":"
+    body.push(context_json(visitor))
+    for (name, value) in fields {
+        body.push(",\"$name\":")
+        body.push(std.json.encode(value))
+    }
+    body
+}
+
+priv fn request_body(visitor: Option<str>, fields: [(str, str)]) -> str {
+    let body = open_body(visitor, fields)
+    body.push("}")
+    body
+}
+
+priv struct Reply {
+    text: str,
+    meta: SignedInMeta,
+}
+
+/// Why a request got no reply, for the log.
+priv fn transport_detail(err: http.ClientError) -> str {
+    match err {
+        .Request { kind, .. } => std.text.show(kind)
+        .Response { status, .. } => "HTTP $status"
+    }
+}
+
+priv fn is_read_endpoint(endpoint: str) -> bool {
+    endpoint == "browse" || endpoint == "search" || endpoint == "next" || endpoint == "account/account_menu"
+}
+
+priv fn changes_account(endpoint: str) -> bool {
+    for start in ["like/", "playlist/", "subscription/", "feedback", "browse/edit_playlist"] {
+        if endpoint.starts_with(start) { return true }
+    }
+    false
+}
+
+/// Sends a request that changes nothing on the server. A kept connection can be dead (the server
+/// closed it, the computer slept, the network changed), so a failure is repeated on a new one.
+priv fn execute_read(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let timed = req.clone().with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 30000, idle_ms: 8000 })
+    try {
+        http.Client.execute(timed)?
+    } catch {
+        _ => {
+            let again = add_header(move timed, "connection", "close")?
+            try { http.Client.execute(again)? } catch { err => fail Error.Transport { detail: transport_detail(err) } }
+        },
+    }
+}
+
+priv fn request_as_visitor(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+    visitor: Option<str>,
+) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let url = "https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false"
+    let req = http.ClientRequest.post(url)
+    req = add_header(move req, "content-type", "application/json")?
+    req = add_header(move req, "user-agent", BROWSER_UA)?
+    req = add_header(move req, "origin", ORIGIN)?
+    req = add_header(move req, "referer", "https://music.youtube.com/")?
+    req = add_header(move req, "x-youtube-client-name", "67")?
+    req = add_header(move req, "x-youtube-client-version", CLIENT_VERSION)?
+    if visitor is .Some(v) {
+        if v.len() > 0 {
+            req = add_header(move req, "x-goog-visitor-id", v)?
+        }
+    }
+    if session is .Some(s) {
+        req = add_header(move req, "cookie", s.cookie_header)?
+        let maybe_auth = ytm.auth.authorization(s, ORIGIN, ytm.platform.unix_secs())
+        if maybe_auth is .Some(auth) {
+            req = add_header(move req, "authorization", auth)?
+        }
+        req = add_header(move req, "x-origin", ORIGIN)?
+        match s.auth_user {
+            .Some(user) => req = add_header(move req, "x-goog-authuser", user)?,
+            // Like rustypipe: without the header YouTube takes the browser's first account. That is good
+            // enough to read, but a change must never go to somebody's other account.
+            .None => if changes_account(endpoint) { fail Error.Action { detail: "the YouTube account is not known yet" } },
+        }
+        if s.page_id is .Some(page) { req = add_header(move req, "x-goog-pageid", page)? }
+    } else {
+        req = add_header(move req, "cookie", "SOCS=CAISAiAD")?
+    }
+    req = req.with_json_body(body)
+    let res = if is_read_endpoint(endpoint) {
+        execute_read(req)?
+    } else {
+        try { http.Client.execute(req)? } catch { err => fail Error.Transport { detail: transport_detail(err) } }
+    }
+    if !res.is_ok() {
+        fail Error.Status { status: res.status }
+    }
+    let set_cookies: Vec<str> = []
+    if session is .Some(_) {
+        for h in res.headers.get_all("set-cookie") {
+            if h.len() > 0 { set_cookies.push(h.clone()) }
+        }
+    }
+    let text = try {
+        res.text()?
+    } catch {
+        _ => fail Error.Transport { detail: "response body" },
+    }
+    let signed_in: Option<bool> = if session is .Some(_) { logged_in(text) } else { .None }
+    Reply { text: text, meta: SignedInMeta { set_cookies: set_cookies, logged_in: signed_in } }
+}
+
+priv fn send(
+    endpoint: str,
+    body: str,
+    session: Option<ytm.auth.Session>,
+) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    request_as_visitor(endpoint, body, session, .None)?
+}
+
+/// Asks for the page `browse_id`.
+priv fn browse(browse_id: str, session: Option<ytm.auth.Session>) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    send("browse", request_body(.None, [("browseId", browse_id.clone())]), session)?
+}
+
+priv fn browse_params(browse_id: str, params: str, session: Option<ytm.auth.Session>) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    send("browse", request_body(.None, [("browseId", browse_id.clone()), ("params", params.clone())]), session)?
+}
+
+priv fn browse_more(continuation: str, session: Option<ytm.auth.Session>) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    send("browse", request_body(.None, [("continuation", continuation.clone())]), session)?
+}
+
+/// Read-only session probe: calls `account/account_menu` and reads GFEEDBACK `logged_in`.
+pub fn account_menu(session: ytm.auth.Session) -> Option<bool> needs { http.Client, std.sys.Clock } {
+    let reply = send("account/account_menu", request_body(.None, []), .Some(session.clone())) catch { _ => return .None }
+    reply.meta.logged_in
+}
+
+priv fn get_response(url: str, ua: str, range: Option<str>) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let req = http.ClientRequest.get(url)
+    req = add_header(move req, "user-agent", ua)?
+    req = add_header(move req, "accept-language", "en-US,en;q=0.9")?
+    if range is .Some(r) {
+        req = add_header(move req, "accept-encoding", "identity")?
+        req = add_header(move req, "range", r)?
+        let timeout: http.ClientTimeout = http.ClientTimeout {
+            connect_ms: 5000,
+            headers_ms: 10000,
+            total_ms: 20000,
+            idle_ms: 10000,
+        }
+        req = req.with_timeout(timeout)
+    }
+    let res = try {
+        http.Client.execute(req)?
+    } catch {
+        _ => fail Error.Transport { detail: "request failed" },
+    }
+    res
+}
+
+priv fn get_text(url: str, ua: str) -> str needs { http.Client } fails { Error } {
+    let res = get_response(url, ua, .None)?
+    if !res.is_ok() {
+        fail Error.Status { status: res.status }
+    }
+    try {
+        res.text()?
+    } catch {
+        _ => fail Error.Transport { detail: "response body" },
+    }
+}
+
+priv fn root_visitor(root: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let visitor = string_on_path(root, ["responseContext", "visitorData"])?
+    if visitor.len() > 0 { .Some(visitor) } else { .None }
+}
+
+priv fn read_logged_in(root: std.json.Pull) -> Option<bool> fails { std.json.Bad } {
+    let .Some(services) = path_in(root, ["responseContext", "serviceTrackingParams"])? else { return .None }
+    let in_services = false
+    while next_item(mut services, mut in_services)? {
+        let .Some(params) = field(services, "params")? else { continue }
+        let in_params = false
+        while next_item(mut params, mut in_params)? {
+            if string_in(params, "key")? is .Some("logged_in") {
+                return if string_in(params, "value")? is .Some(value) { .Some(value == "1") } else { .None }
+            }
+        }
+    }
+    .None
+}
+
+/// Whether YouTube saw a signed-in session, from the GFEEDBACK parameters of a reply.
+priv fn logged_in(text: str) -> Option<bool> {
+    try { read_logged_in(json_root(text)?)? } catch { std.json.Bad { .. } => .None }
+}

@@ -1,8 +1,0 @@
-Package {
-    name: "repro_o"
-    caps: []
-    deps: [
-        Dep { name: "ui", allow_ffi: true },
-        Dep { name: "helper" },
-    ]
-}

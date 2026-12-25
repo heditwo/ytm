@@ -1,0 +1,258 @@
+diff --git a/vendor/ui/README.md b/vendor/ui/README.md
+index e54a2541bf..1161704fb6 100644
+--- a/vendor/ui/README.md
++++ b/vendor/ui/README.md
+@@ -33,7 +33,7 @@ Retained UI toolkit layered over `abi`, `ui.authority`, `ui.doc`, `ui.handoff`,
+ - **Single-line `TextField`** — `set`, `paste`, and `commit` normalize through `ui.field_single_line` (tabs and line breaks — CR, LF, CRLF as one, U+0085, U+2028, U+2029 — become spaces; other C0, DEL, and C1 controls are dropped). `set` moves the caret to the end and clears undo/redo; a changing `paste` adds a separate undo step and clears redo (pre-edit values exceeding `ui.FIELD_HISTORY_BYTES` clear the entire undo stack instead of being retained), and an empty normalized paste returns `.Handled` without changing selection.
+ - **Two-layer rendering & frost** — frames render in two layers (base and `Style.overlay: true`), each assigning ascending 8-bit draw bands (`0..=ui.engine.MAX_DRAW_BAND`, 255) and advancing the band when a later lower-rank primitive overlaps an earlier higher-rank primitive's clipped bounds, so `quad -> tri -> image -> stroke -> icon -> glyph` holds within each band (or once band 255 saturates). On macOS, `ui.engine.QUAD_FROST` blurs the base layer once between the base pass and the overlay render pass, paints the `PIPE_FROST` backdrops before the overlay bands in that same pass, applies only to overlay quads, caps at `MAX_FROSTED` (8) per frame, skips `kind == 1`, opaque `kind == 0` (`fill[3] >= 0.996`), frost alpha not `> 0.004`, and sub-1 pt extents, and uses per-corner `radii`.
+ - **Host events & wheel input** — `Window.post_event` takes raw `i32` `a`/`b` arguments carrying `ui.engine.EV_MOVE`/`EV_DOWN`/`EV_UP` coordinates, `EV_RESIZE` sizes, and `EV_SCROLL` deltas in sixteenths of a point, and native hosts coalesce adjacent queued `EV_MOVE` events with matching `mods`. `ui.engine.HostEvent.input` negates `EV_SCROLL` deltas into `ui.Input.Wheel` (`dx`, `dy`, `phase`, `momentum_phase`, `precise`), while the default wheel handler consumes only `x`, `y`, and `dy`; `Input.Wheel` omits modifiers, so decode `ui.engine.HostEvent.mods` with `ui.engine.mac_mods` (on macOS `EV_SCROLL` also packs wheel-phase and `precise` bits into the upper bits; macOS and Windows populate wheel modifier bits, while native Linux sends `0`).
+-- **Text overflow, wrapping & measurement** — `lint_layout_frame` passes empty `run_advances` and skips `AuditKind.TextOverflow`; call `ui.audit_frame_panes` with one advance in points per `fb.runs` entry (and `check_all_text_runs: true` to cover left-aligned single-line runs). Text runs taller than `size_pt * 2.2` take the wrapped multiline path unless `Style.text_trim: .Cap` is set on a non-field label. `v.measure_text`/`v.measure_bytes` cache strings up to 4096 bytes and may trigger up to 3 resolve-and-redraw retries (4 passes total), so avoid making stateful-control existence depend on an uncached measurement; snap manual fit offsets with `ui.snap_utf8_cluster`.
++- **Text overflow, wrapping & measurement** — `lint_layout_frame` passes empty `run_advances` and skips `AuditKind.TextOverflow`; call `ui.audit_frame_panes` with one advance in points per `fb.runs` entry (and `check_all_text_runs: true` to cover left-aligned single-line runs). Text runs taller than `size_pt * 2.2` take the wrapped multiline path unless `Style.text_trim: .Cap` is set on a non-field label. `v.measure_text`/`v.measure_bytes` cache strings up to 4096 bytes and may trigger up to 3 resolve-and-redraw retries (4 passes total), so avoid making stateful-control existence depend on an uncached measurement; snap manual fit offsets with `ui.snap_utf8_cluster`. `v.label_fit`/`v.text_fit`/`v.text_box_fit(text, ..., max_w)` truncate a single-line text leaf on a grapheme boundary with a trailing `…` through the measure cache, with zero heap allocations on warm frames.
+ 
+ ## Check & test
+ 
+diff --git a/vendor/ui/text_fit_tests.blood b/vendor/ui/text_fit_tests.blood
+new file mode 100644
+index 0000000000..c2f77cf23b
+--- /dev/null
++++ b/vendor/ui/text_fit_tests.blood
+@@ -0,0 +1,110 @@
++namespace ui.text_fit_tests
++
++@derive(Copy)
++priv struct App {}
++
++priv fn draw(_s: App, mut v: ui.View<u64>) {
++    let normal = v.style(ui.Style.plain())
++    v.col("root", ui.Box { w: .Fixed(320.0), h: .Fixed(200.0), gap: 4.0 }, |mut v| {
++        v.text_fit("short", "hello", normal, 200.0)
++        v.text_fit("long", "abcdefghij", normal, 30.0)
++        v.label_fit("abcdefghij", normal, 30.0)
++        v.text_box_fit("boxed", "abcdefghij", .Fixed { pt: 40.0 }, .Hug, normal, 30.0)
++        v.text_fit("space", "abc defgh", normal, 40.0)
++        v.label_fit("abcdefghij", normal, 0.0)
++    })
++}
++
++priv layer ByteMeasureHost(adv: f32): ui.engine.MeasureTextHost {
++    fn measure(_handle: u64, text: [u8], size_pt: f32, _face: u8) -> f32 {
++        let count: u64 = 0u64
++        for i in 0..text.len {
++            if ui.utf8_is_lead(text[i]) { count += 1u64 }
++        }
++        adv * (size_pt / 13.0) * count.to_f32()
++    }
++}
++
++priv fn node_len(w: ui.Scene<u64>, id: ui.Id) -> u64 {
++    let .Some(ix) = w.slab.v.decl.find(id) else {
++        assert false
++        return 0u64
++    }
++    w.slab.v.decl.text_len[ix].to_u64()
++}
++
++priv fn node_text_is(w: ui.Scene<u64>, id: ui.Id, text: str) -> bool {
++    let .Some(ix) = w.slab.v.decl.find(id) else {
++        assert false
++        return false
++    }
++    let at = w.slab.v.decl.text_at[ix].to_u64()
++    let len = w.slab.v.decl.text_len[ix].to_u64()
++    let bytes = w.slab.v.decl.bytes.view_of()[at..at + len]
++    let want = std.bytes.of_str(text)
++    std.bytes.eq(bytes, want.view_of())
++}
++
++test "View fit text leaves truncate on UTF-8 boundaries with an ellipsis and keep fitting text" {
++    let v = ui.View.empty<u64>(400.0, 300.0)
++    let st = v.style(ui.Style.plain())
++    // Fallback measure is 7.8 pt per scalar at 13 pt; "…" is 7.8 pt.
++    v.text_fit("long", "abcdefghij", st, 30.0)
++    v.text_fit("fits", "abcdefghij", st, 100.0)
++    v.text_fit("zero", "abcdefghij", st, 0.0)
++    v.text_fit("utf8", "éééé", st, 20.0)
++    v.text_fit("space", "abc defgh", st, 40.0)
++    v.label_fit("abcdefghij", st, 30.0)
++    v.text_box_fit("boxed", "abcdefghij", .Fixed { pt: 40.0 }, .Hug, st, 30.0)
++    v.finish_build()
++
++    let ids = [ui.key("long"), ui.key("fits"), ui.key("zero"), ui.key("utf8"), ui.key("space"), ui.key("boxed")]
++    let expect_len = [5u64, 10u64, 10u64, 5u64, 6u64, 5u64]
++    let expect_text = ["ab…", "abcdefghij", "abcdefghij", "é…", "abc…", "ab…"]
++    for i in 0..ids.len {
++        let .Some(ix) = v.decl.find(ids[i]) else { assert false; return }
++        let at = v.decl.text_at[ix].to_u64()
++        let len = v.decl.text_len[ix].to_u64()
++        assert len == expect_len[i]
++        let bytes = v.decl.bytes.view_of()[at..at + len]
++        let want = std.bytes.of_str(expect_text[i])
++        assert std.bytes.eq(bytes, want.view_of())
++    }
++    // Auto-keyed label_fit emitted "ab…" (5 bytes) after the keyed leaves.
++    assert v.decl.len() == 7u64
++    let at = v.decl.text_at[6u64].to_u64()
++    let len = v.decl.text_len[6u64]
++    assert len == 5u32
++    let want = std.bytes.of_str("ab…")
++    assert std.bytes.eq(v.decl.bytes.view_of()[at..at + len.to_u64()], want.view_of())
++}
++
++test "Scene renders fitted leaves, resolves live host measures before present, and stays zero-alloc warm" {
++    let w = ui.Scene.open<u64>(64u64, 320.0, 200.0)
++    w.prefer(.Instant)
++    let sh = ui.FakeShell {}
++    let ht = ui.engine.HostText { handle: 31u64, fallback_adv: 7.8, fontset_rev: 0u64 }
++    provide { ui.WindowHost, ByteMeasureHost(10.0) } {
++        let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
++        assert sh.presented == 1u64
++        let long_id = ui.key("root").child("long")
++        assert node_len(w, long_id) == 5u64 && node_text_is(w, long_id, "ab…")
++        let short_id = ui.key("root").child("short")
++        assert node_len(w, short_id) == 5u64 && node_text_is(w, short_id, "hello")
++        // 40 pt reserves 10 pt for "…" and fits three 10 pt scalars: "abc…".
++        let space_id = ui.key("root").child("space")
++        assert node_len(w, space_id) == 6u64 && node_text_is(w, space_id, "abc…")
++        // Warm rebuilds allocate zero heap memory.
++        w.invalidate()
++        let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
++        let check = warm_fit_rebuild(mut w, mut sh, ht)
++        assert check
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn warm_fit_rebuild(mut w: ui.Scene<u64>, mut sh: ui.FakeShell, ht: ui.engine.HostText) -> bool needs { ui.WindowHost, ui.engine.MeasureTextHost } {
++    w.invalidate()
++    let _ = w.step_host_text_measured_with(App {}, mut sh, ht, draw)
++    true
++}
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index 71748138e9..e7a7e71ae2 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -460,6 +460,9 @@ priv fn resolve_style_slot(d: ui.engine.Decl, style: ui.StyleId) -> u32 {
+ }
+ 
+ /// Appends one node under the open container: its `Id` is the container's `Id` and `key`.
++priv const ELLIPSIS_TEXT: str = "…"
++priv const ELLIPSIS_BYTES: [u8; 3] = [0xE2u8, 0x80u8, 0xA6u8]
++
+ priv fn put<Msg>(mut v: ui.View<Msg>, key: str, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str) -> u32 {
+     let id = scope_id(v).child(key)
+     put_id_styled(mut v, id, kind, w, h, gap, msg, text, ui.Font.body(), 0u32)
+@@ -477,6 +480,13 @@ priv fn put_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.
+ }
+ 
+ priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str, font: ui.Font, style_slot: u32) -> u32 {
++    let at = v.decl.bytes.len().to_u32()
++    let len = text.len.to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, text)
++    push_node_styled(mut v, id, kind, w, h, gap, msg, at, len, font, style_slot)
++}
++
++priv fn push_node_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text_at: u32, text_len: u32, font: ui.Font, style_slot: u32) -> u32 {
+     let ix = v.decl.id.len()
+     let depth = v.open.len()
+     let parent = if depth > 0 { v.open[depth - 1] } else { ui.NO_NODE }
+@@ -496,15 +506,58 @@ priv fn put_id_styled<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind,
+     v.decl.snap.push(false)
+     v.decl.pad.push(ui.Insets.unset())
+     v.decl.msg.push(msg)
+-    v.decl.text_at.push(v.decl.bytes.len().to_u32())
+-    v.decl.text_len.push(text.len.to_u32())
++    v.decl.text_at.push(text_at)
++    v.decl.text_len.push(text_len)
+     v.decl.font.push(font)
+-    std.buf.push_str(mut v.decl.bytes.items, text)
+     v.edit_gen = v.edit_gen.wrapping_add(1u64)
+     v.last_closed = ix.to_u32()
+     ix.to_u32()
+ }
+ 
++/// Largest prefix of `text` that fits `max_w` after reserving room for a trailing "…" on the
++/// existing measurement cache path; returns `text.len()` when the whole text fits. Warm cache
++/// hits allocate zero heap memory.
++priv fn fit_prefix_len<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> u64 {
++    let n = text.len()
++    if n == 0u64 || v.measure_bytes(text, font) <= max_w { return n }
++    let ell_w = v.measure_text(ELLIPSIS_TEXT, font)
++    let budget: f32 = if max_w > ell_w { max_w - ell_w } else { 0.0 }
++    let lo: u64 = 0u64
++    let hi: u64 = n
++    while lo < hi {
++        let mid = (lo + hi + 1u64) / 2u64
++        let b = ui.snap_utf8_cluster(text, 0u64, n, mid)
++        if b <= lo { break }
++        if v.measure_bytes(text[0u64..b], font) <= budget {
++            lo = b
++        } else {
++            hi = b - 1u64
++        }
++    }
++    while lo > 0u64 && text.byte(lo - 1u64) == ' ' { lo -= 1u64 }
++    lo
++}
++
++priv fn put_id_fit<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str, font: ui.Font, style_slot: u32, max_w: f32) -> u32 {
++    let at = v.decl.bytes.len().to_u32()
++    let n = text.len()
++    let len: u64 = if n == 0u64 || !(max_w > 0.0) || !std.f32.is_finite(max_w) {
++        v.decl.bytes.push_bytes(text)
++        n
++    } else {
++        let cut = fit_prefix_len(mut v, text, font, max_w)
++        if cut >= n {
++            v.decl.bytes.push_bytes(text)
++            n
++        } else {
++            if cut > 0u64 { v.decl.bytes.push_bytes(text[0u64..cut]) }
++            v.decl.bytes.push_bytes(ELLIPSIS_BYTES)
++            cut + 3u64
++        }
++    }
++    push_node_styled(mut v, id, kind, w, h, gap, msg, at, len.to_u32(), font, style_slot)
++}
++
+ // Keep `open_box_id` and `View.open_*` out-of-line (never `@inline(always)`) so caller code size
+ // and L1i stay flat across dense views.
+ priv fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, gap: f32, b: ui.Box) -> ui.Group {
+@@ -1353,12 +1406,38 @@ pub fn View.label_styled<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId)
+     let _ = put_id_styled(mut v, id, ui.engine.Kind.Text, ui.Sizing.Hug, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot)
+ }
+ 
++/// Auto-keyed single-line text truncated to at most `max_w` points with a trailing "…" when it
++/// overflows (non-positive/non-finite `max_w` leaves `text` unchanged). Measures through
++/// `View.measure_bytes` so warm frames hit the text measure cache and allocate zero heap memory.
++pub fn View.label_fit<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId, max_w: f32) {
++    let id = next_auto_id(mut v)
++    let slot = resolve_style_slot(v.decl, style)
++    let font = v.decl.styles[slot.to_u64()].font
++    let _ = put_id_fit(mut v, id, ui.engine.Kind.Text, ui.Sizing.Hug, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot, max_w)
++}
++
++/// Keyed single-line text truncated to fit `max_w` points with a trailing "…". See `View.label_fit`.
++pub fn View.text_fit<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId, max_w: f32) {
++    let id = scope_id(v).child(key)
++    let slot = resolve_style_slot(v.decl, style)
++    let font = v.decl.styles[slot.to_u64()].font
++    let _ = put_id_fit(mut v, id, ui.engine.Kind.Text, ui.Sizing.Hug, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot, max_w)
++}
++
+ /// Text styled by `style` (reading `font` from the interned `ui.Style`) with explicit box sizing
+ /// (e.g. `Sizing.Fill` for centered or right-aligned display text).
+ pub fn View.text_box<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
+     let _ = put_styled(mut v, key, ui.engine.Kind.Text, w, h, 0.0, Option<u32>.None, text, style)
+ }
+ 
++/// Like `View.text_box`, truncating single-line `text` to fit `max_w` points with a trailing "…".
++pub fn View.text_box_fit<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, max_w: f32) {
++    let id = scope_id(v).child(key)
++    let slot = resolve_style_slot(v.decl, style)
++    let font = v.decl.styles[slot.to_u64()].font
++    let _ = put_id_fit(mut v, id, ui.engine.Kind.Text, w, h, 0.0, Option<u32>.None, text, font, slot, max_w)
++}
++
+ /// A row of a list, keyed by its row number `ix` under the list.
+ pub fn View.item<Msg>(mut v: ui.View<Msg>, ix: u64, text: str, font: ui.Font) {
+     let id = scope_id(v).index(ix)

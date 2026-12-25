@@ -1,0 +1,170 @@
+namespace ytm.views.explore
+
+test "fixtures load" {
+    let e = fixture_explore()
+    assert e.explore.shelves.len() == 4u64
+    assert e.explore.genres.len() == 10u64
+    assert e.explore.shelves[0].title == "Top songs"
+    assert e.genre is .None
+    let g = fixture_genre()
+    assert g.genre is .Some(_)
+    let f = State {}
+    assert f.explore.shelves.is_empty()
+}
+
+test "update emits genre intent" {
+    let s = fixture_explore()
+    let genre = s.explore.genres[0].clone()
+    let intent = match update(mut s, Msg.OpenGenre { id: genre.id.clone(), name: genre.name.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .OpenGenre { id, name } && id == "g_pop" && name == "Pop"
+}
+
+test "update emits collection intent" {
+    let s = fixture_explore()
+    let item = s.explore.shelves[1].items[0].clone()
+    let c = match item {
+        .Coll(c) => c,
+        .Song(_) => return,
+    }
+    let intent = match update(mut s, Msg.OpenCollection { id: c.id.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .OpenCollection { id } && id == "MPREb_ram"
+}
+
+test "update emits play intent and records now playing" {
+    let s = fixture_explore()
+    let g = match fixture_genre().genre.clone() {
+        .Some(v) => v,
+        .None => return,
+    }
+    let item = g.shelves[0].items[2].clone()
+    let t = match item {
+        .Song(t) => t,
+        .Coll(_) => return,
+    }
+    let intent = match update(mut s, Msg.PlayTrack { id: t.id.clone() }) {
+        .Some(v) => v,
+        .None => return,
+    }
+    assert intent is .PlayTrack { id } && id == "v3"
+    assert s.now_playing is .Some(id) && id == "v3"
+}
+
+test "genre state sets title and shelves" {
+    let g = fixture_genre()
+    assert g.genre is .Some(view) && view.title == "Pop"
+    assert g.genre is .Some(view) && view.shelves.len() == 2u64
+    assert g.genre is .Some(view) && view.genre.is_mood == false
+}
+
+priv fn song_track(id: str, title: str, artists: str, secs: u32) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: title.clone(), artists: artists.clone(), duration: .Some(secs) }
+}
+
+priv fn album(id: str, title: str, subtitle: str) -> ytm.model.Collection {
+    ytm.model.Collection { id: id.clone(), kind: .Album, title: title.clone(), subtitle: subtitle.clone() }
+}
+
+priv fn explore_genres() -> Vec<ytm.model.Genre> {
+    [
+        ytm.model.Genre { id: "g_pop", name: "Pop", is_mood: false, color: .Some(0xFFE8465Au32) },
+        ytm.model.Genre { id: "g_chill", name: "Chill", is_mood: true, color: .Some(0xFF3D9BE9u32) },
+        ytm.model.Genre { id: "g_rock", name: "Rock", is_mood: false, color: .Some(0xFFD97A2Bu32) },
+        ytm.model.Genre { id: "g_energy", name: "Energy", is_mood: true, color: .Some(0xFFE2B33Au32) },
+        ytm.model.Genre { id: "g_hiphop", name: "Hip-hop & rap", is_mood: false, color: .Some(0xFF8A63D2u32) },
+        ytm.model.Genre { id: "g_focus", name: "Focus", is_mood: true, color: .Some(0xFF3BB273u32) },
+        ytm.model.Genre { id: "g_electronic", name: "Electronic", is_mood: false, color: .Some(0xFF33B5C7u32) },
+        ytm.model.Genre { id: "g_workout", name: "Workout", is_mood: true, color: .Some(0xFFE0567Au32) },
+        ytm.model.Genre { id: "g_jazz", name: "Jazz", is_mood: false, color: .Some(0xFFC49A52u32) },
+        ytm.model.Genre { id: "g_sleep", name: "Sleep", is_mood: true, color: .Some(0xFF5267B8u32) },
+    ]
+}
+
+priv fn fixture_albums() -> Vec<ytm.model.Collection> {
+    [
+        album("MPREb_ram", "Random Access Memories", "Daft Punk • 2013"),
+        album("MPREb_memory", "In Rainbows", "Radiohead • 2007"),
+        album("MPREb_bloom", "Bloom", "Beach House • 2012"),
+        album("MPREb_currents", "Currents", "Tame Impala • 2015"),
+        album("MPREb_immunity", "Immunity", "Jon Hopkins • 2013"),
+        album("MPREb_glow", "The Glow", "Mitski • 2025"),
+        album("MPREb_lux", "Lux", "Röyksopp • 2025"),
+        album("MPREb_justice", "Cross", "Justice • 2007"),
+    ]
+}
+
+priv fn fixture_videos() -> Vec<ytm.model.Track> {
+    [
+        song_track("v1", "Get Lucky (feat. Pharrell Williams)", "Daft Punk, Pharrell Williams, Nile Rodgers", 369u32),
+        song_track("v2", "Instant Crush (feat. Julian Casablancas)", "Daft Punk, Julian Casablancas", 337u32),
+        song_track("v3", "Midnight City", "M83", 243u32),
+        song_track("v4", "D.A.N.C.E.", "Justice", 242u32),
+        song_track("v5", "Time to Pretend", "MGMT", 261u32),
+        song_track("v6", "Electric Feel", "MGMT", 229u32),
+        song_track("v7", "Genesis", "Justice", 234u32),
+        song_track("v8", "One More Time", "Daft Punk", 320u32),
+    ]
+}
+
+priv fn artist_coll(id: str, name: str) -> ytm.model.Collection {
+    ytm.model.Collection { id: id.clone(), kind: .Artist, title: name.clone(), subtitle: "Artist" }
+}
+
+priv fn track_items_of(tracks: Vec<ytm.model.Track>, limit: u64) -> Vec<ytm.model.ShelfItem> {
+    let items: Vec<ytm.model.ShelfItem> = []
+    let n = if tracks.len() < limit { tracks.len() } else { limit }
+    for i in 0..n {
+        items.push(ytm.model.ShelfItem.Song { track: tracks[i].clone() })
+    }
+    items
+}
+
+priv fn coll_items_of(cols: Vec<ytm.model.Collection>) -> Vec<ytm.model.ShelfItem> {
+    let items: Vec<ytm.model.ShelfItem> = []
+    for c in cols {
+        items.push(ytm.model.ShelfItem.Coll { collection: c.clone() })
+    }
+    items
+}
+
+pub fn fixture_explore() -> State {
+    let videos = fixture_videos()
+    let albums = fixture_albums()
+    let artists: Vec<ytm.model.Collection> = [
+        artist_coll("UC_daft", "Daft Punk"),
+        artist_coll("UC_justice", "Justice"),
+        artist_coll("UC_m83", "M83"),
+        artist_coll("UC_mgmt", "MGMT"),
+        artist_coll("UC_lcd", "LCD Soundsystem"),
+        artist_coll("UC_hotchip", "Hot Chip"),
+        artist_coll("UC_phoenix", "Phoenix"),
+    ]
+    let shelves: Vec<ytm.model.Shelf> = [
+        ytm.model.Shelf { title: "Top songs", items: track_items_of(videos, 6u64) },
+        ytm.model.Shelf { title: "New albums", items: coll_items_of(albums) },
+        ytm.model.Shelf { title: "Top artists", items: coll_items_of(artists) },
+        ytm.model.Shelf { title: "New videos", items: track_items_of(videos, 8u64) },
+    ]
+    State {
+        explore: ytm.model.ExplorePage { shelves: shelves, genres: explore_genres() }
+        genre: .None
+        loading: false
+        now_playing: .Some("b")
+    }
+}
+
+pub fn fixture_genre() -> State {
+    let pop = explore_genres()[0].clone()
+    let videos = fixture_videos()
+    let albums = fixture_albums()
+    let shelves: Vec<ytm.model.Shelf> = [
+        ytm.model.Shelf { title: "Pop hits", items: track_items_of(videos, 6u64) },
+        ytm.model.Shelf { title: "New pop albums", items: coll_items_of(albums) },
+    ]
+    genre_state(move pop, "Pop", move shelves, false)
+}

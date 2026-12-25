@@ -1,0 +1,90 @@
+/// Stream URLs on disk, so a track that played before starts without a request.
+namespace ytm.innertube
+
+pub fn url_cache_path() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.cache_dir(), "streams/urls.json")
+}
+
+@derive(std.Json)
+pub struct UrlEntry {
+    pub url: str
+    pub user_agent: Option<str> = .None
+    pub gain_db: f64 = 0.0
+    /// Unix seconds.
+    pub expires_at: u64 = 0
+}
+
+pub fn load_urls(path: str) -> Map<str, UrlEntry> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return Map.new(),
+        std.Malformed { .. } => return Map.new(),
+    }
+    let parsed = std.json.decode<Map<str, UrlEntry>>(text) catch {
+        std.json.Bad { .. } => return Map.new(),
+    }
+    parsed
+}
+
+pub fn save_urls(path: str, entries: Map<str, UrlEntry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if entries.is_empty() {
+        ytm.platform.remove_if_exists(path)?
+        return
+    }
+    let text = std.json.encode(entries)
+    ytm.platform.write_private(path, text)?
+}
+
+priv fn load_url(path: str, video_id: str, now: u64) -> Option<UrlEntry> needs { std.sys.Fs } {
+    let entries = load_urls(path)
+    match entries.lookup(video_id) {
+        Option.Some(entry) => if entry.expires_at > now { Option.Some(entry) } else { Option.None },
+        Option.None => Option.None,
+    }
+}
+
+priv fn save_url(path: str, video_id: str, entry: UrlEntry, now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = load_urls(path)
+    let keys = entries.keys()
+    for k in keys {
+        let expired = match entries.lookup(k) {
+            Option.Some(e) => e.expires_at <= now,
+            Option.None => true,
+        }
+        if expired { entries.remove(k) }
+    }
+    if entry.expires_at > now {
+        entries.insert(video_id.clone(), entry.clone())
+    }
+    save_urls(path, entries)?
+}
+
+/// Saves a resolved URL for the next start. Callers do this after they hand the stream on: the write
+/// waits for the disk, which can take most of a second.
+pub fn cache_stream(video_id: str, s: ytm.model.Stream) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let path = url_cache_path()
+    let entry = UrlEntry {
+        url: s.url.clone(),
+        user_agent: s.user_agent.clone(),
+        gain_db: s.gain_db,
+        expires_at: s.expires_at,
+    }
+    let _ = try {
+        save_url(path, video_id, entry, ytm.platform.unix_secs())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn cached_stream(video_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let path = url_cache_path()
+    if load_url(path, video_id, ytm.platform.unix_secs()) is .Some(entry) {
+        return Option.Some(ytm.model.Stream {
+            url: entry.url,
+            user_agent: entry.user_agent,
+            gain_db: entry.gain_db,
+            expires_at: entry.expires_at,
+        })
+    }
+    Option.None
+}

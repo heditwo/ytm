@@ -1,0 +1,24 @@
+namespace ytm
+
+/// A page that could not load: the reason and a way to try again.
+fn failure_page(mut v: ui.View<Msg>, message: str, part: Part) {
+    let pal = ytm.theme.palette()
+    v.col("load-failed", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center, gap: 14.0 }, |mut v| {
+        let text_st = v.style(ui.Style { font: ytm.theme.font_aligned(13.0, 400u16, .Center), color: .Some(pal.text_secondary) })
+        v.text_box("load-failed-text", message, .Fill, .Hug, text_st)
+        let button_st = v.style(ui.Style {
+            bg: .Some(pal.card)
+            border_w: 1.0
+            border: .Some(pal.card_border)
+            hover_bg: .Some(pal.hover)
+            radius: 16.0
+        })
+        ytm.theme.click_row(
+            mut v,
+            "retry",
+            ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(18.0, 0.0), align: .Center, style: button_st },
+            Msg.Retry { part: part },
+            |mut v| ytm.theme.label(mut v, "Retry", ytm.theme.font(12.0, 500u16), pal.text),
+        )
+    })
+}

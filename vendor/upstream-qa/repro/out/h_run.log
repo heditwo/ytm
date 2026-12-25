@@ -1,5 +1,0 @@
-saved PNG: /home/hedi/Work/worktrees/ytm/blood-work/ui-upstream-qa/blood/vendor/upstream-qa/repro/out/repro_h.png (ok)
-ui headless run (Blood + owned wgpu-native Vulkan + FreeType R8 atlas):
-  last frame: 2 quads, 1 text runs, 0 strokes, 0 images, viewport 200x120@2x
-  frames: 1 paint, 0 relayout, 2 rebuild
-  GPU submit: n=3 min=32 us p50=141 us p99=1194 us max=1194 us

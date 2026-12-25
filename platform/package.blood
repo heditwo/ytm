@@ -1,0 +1,13 @@
+Package {
+    name: "ytm.platform"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["ytm_process_*", "ytm_win_*"]
+        linux: Link { c_sources: ["linux/process.c"] }
+        windows: Link {
+            c_sources: ["windows/process.c", "windows/native.c", "windows/tls_roots.c"]
+            c_flags: ["-std=c23"]
+            libs: ["crypt32", "ole32", "shell32", "advapi32", "uuid", "propsys", "winhttp"]
+        }
+    } }
+}

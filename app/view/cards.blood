@@ -1,0 +1,25 @@
+namespace ytm
+
+fn collection_card(mut v: ui.View<Msg>, s: AppState, ix: u64, c: ytm.model.Collection) {
+    square_card(mut v, s, ix, c.id, c.title, c.subtitle, c.cover, Msg.OpenCollectionId { id: c.id.clone() })
+}
+
+fn track_card(mut v: ui.View<Msg>, s: AppState, ix: u64, t: ytm.model.Track) {
+    square_card(mut v, s, ix, t.id, t.title, t.artists, t.cover, Msg.PlayTrackId { id: t.id.clone() })
+}
+
+priv fn square_card(mut v: ui.View<Msg>, s: AppState, ix: u64, id: str, title: str, subtitle: str, url: Option<str>, move msg: Msg) {
+    let g = v.open_col_ix(ix, ytm.theme.card_box(mut v, .Start))
+    defer v.end(move g)
+    v.on_click(move msg)
+    cover(mut v, s.images, "cover", url, id, ytm.theme.CARD_COVER, false)
+    ytm.theme.card_text(mut v, title, subtitle, ytm.theme.CARD_COVER)
+}
+
+fn artist_card(mut v: ui.View<Msg>, s: AppState, ix: u64, a: ytm.model.ArtistSummary) {
+    let box = ytm.theme.card_box(mut v, .Center)
+    v.col_ix(ix, box, |mut v| {
+        cover(mut v, s.images, "cover", a.cover, a.id, ytm.theme.CARD_COVER, true)
+        ytm.theme.card_text_centered(mut v, a.name, a.subscribers ?? "Artist", ytm.theme.CARD_COVER)
+    })
+}

@@ -1,0 +1,211 @@
+namespace ytm
+
+/// How long the text must stay the same before a search starts.
+priv const TYPING_PAUSE_MS: u64 = 250u64
+priv const CHOSEN_PAUSE_MS: u64 = 180u64
+
+fn on_query_changed(mut s: AppState, move text: str) {
+    reset_list(mut s, .Search)
+    // A page opened from a search keeps that search's results for the way back.
+    if !has_query(s) { s.results = .None }
+    s.query = text
+    s.search_seq += 1u64
+    s.search_loaded = false
+    s.menu = .None
+    s.suggestion_index = .None
+    if !has_query(s) {
+        s.search_waiting = false
+        s.pending_query = ""
+        s.results = .None
+        s.suggestions_open = false
+        return
+    }
+    search_after(mut s, TYPING_PAUSE_MS)
+    request_suggestions(mut s)
+    s.suggestions_open = !s.search_suggestions.is_empty()
+}
+
+fn on_set_search_text(mut s: AppState, text: str) {
+    s.query = text.clone()
+    s.browse_tracks = []
+    on_close_suggestions(mut s)
+    s.search_seq += 1u64
+    s.search_loaded = false
+    s.search_waiting = has_query(s)
+    s.pending_query = s.query.trim().clone()
+    s.search_due_ms = s.now_ms + CHOSEN_PAUSE_MS
+}
+
+fn on_search_submitted(mut s: AppState) {
+    s.search_waiting = false
+    on_close_suggestions(mut s)
+    if !has_query(s) { return }
+    s.search_seq += 1u64
+    s.search_loaded = false
+    if s.live { push_search(mut s, s.query.trim()) }
+}
+
+fn on_clear_search(mut s: AppState) {
+    reset_list(mut s, .Search)
+    clear_search_state(mut s)
+    on_close_suggestions(mut s)
+}
+
+fn on_set_filter(mut s: AppState, filter: SearchFilter) {
+    s.filter = filter
+    if s.search_loaded { request_filter(mut s, filter) }
+    reset_list(mut s, .Search)
+}
+
+fn on_search_loaded(mut s: AppState, seq: u64, move results: ytm.model.SearchResults) {
+    if seq != s.search_seq || !has_query(s) { return }
+    reset_list(mut s, .Search)
+    s.search_filled.clear()
+    s.results = .Some(move results)
+    s.search_loaded = true
+    load_worked(mut s, .Search)
+    fill_search(mut s)
+}
+
+fn on_search_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.search_seq { return }
+    s.search_loaded = true
+    load_failed(mut s, .Search, message)
+}
+
+fn on_search_filled(mut s: AppState, seq: u64, filter: SearchFilter, found: ytm.model.SearchResults) {
+    if seq != s.search_seq { return }
+    let .Some(shown) = s.results.clone() else { return }
+    match filter {
+        .Albums => for c in found.albums { if find_in_collections(shown.albums, c.id) is .None { shown.albums.push(c.clone()) } },
+        .Playlists => for c in found.playlists { if find_in_collections(shown.playlists, c.id) is .None { shown.playlists.push(c.clone()) } },
+        .Artists => {
+            for a in found.artists {
+                let known = false
+                for x in shown.artists { if x.id == a.id { known = true } }
+                if !known { shown.artists.push(a.clone()) }
+            }
+        }
+        .Videos => if !found.videos.is_empty() { shown.videos = found.videos.clone() },
+        .Songs | .Top => (),
+    }
+    s.results = .Some(move shown)
+}
+
+fn on_suggestions_loaded(mut s: AppState, seq: u64, query: str, move suggestions: Vec<str>) {
+    if seq != s.search_seq || query != s.query { return }
+    s.search_suggestions = move suggestions
+    s.suggestions_open = !s.search_suggestions.is_empty()
+    s.suggestion_index = .None
+}
+
+fn on_suggestion_move(mut s: AppState, delta: i64) {
+    let n = s.search_suggestions.len()
+    if n == 0u64 || !s.suggestions_open { return }
+    let cur: i64 = match s.suggestion_index {
+        .Some(i) => i.to_i64(),
+        .None => if delta > 0i64 { -1i64 } else { n.to_i64() },
+    }
+    let next = cur + delta
+    if next < 0i64 { next = n.to_i64() - 1i64 }
+    if next >= n.to_i64() { next = 0i64 }
+    s.suggestion_index = .Some(next.to_u64())
+}
+
+fn on_suggestion_accept(mut s: AppState) {
+    let .Some(i) = s.suggestion_index else { return }
+    if i >= s.search_suggestions.len() { return }
+    s.query = s.search_suggestions[i].clone()
+    on_close_suggestions(mut s)
+    s.search_seq += 1u64
+    s.search_loaded = false
+    search_after(mut s, CHOSEN_PAUSE_MS)
+}
+
+fn on_close_suggestions(mut s: AppState) {
+    s.suggestions_open = false
+    s.suggestion_index = .None
+}
+
+fn on_suggestions_view(mut s: AppState, move m: ytm.views.menus.SuggestionsMsg) {
+    let st = suggestions_state(s, 0.0)
+    let intent = ytm.views.menus.suggestions_update(mut st, move m)
+    s.suggestion_index = st.selected
+    s.suggestions_open = st.open
+    let .Some(wanted) = intent else { return }
+    match wanted {
+        .QueryChanged { query } => on_query_changed(mut s, query),
+        .AcceptSuggestion { text } => search_now(mut s, text),
+        .Submit { query } => search_now(mut s, query),
+    }
+}
+
+priv fn search_now(mut s: AppState, text: str) {
+    on_set_search_text(mut s, text)
+    on_search_submitted(mut s)
+}
+
+priv fn search_after(mut s: AppState, pause_ms: u64) {
+    s.pending_query = s.query.clone()
+    s.search_waiting = true
+    s.search_due_ms = s.now_ms + pause_ms
+}
+
+fn tick_search(mut s: AppState) {
+    if !s.search_waiting || s.now_ms < s.search_due_ms { return }
+    s.search_waiting = false
+    if s.live && !s.pending_query.trim().is_empty() { push_search(mut s, s.pending_query.clone()) }
+}
+
+priv fn push_search(mut s: AppState, query: str) {
+    s.jobs.push(Job.Search { seq: s.search_seq, query: query.clone(), session: request_session(s) })
+}
+
+/// Searches again for the text that is there, for a new session or after a failure.
+fn request_search(mut s: AppState) {
+    if !s.live { return }
+    s.search_seq += 1u64
+    s.search_loaded = false
+    if has_query(s) { push_search(mut s, s.query.clone()) }
+}
+
+fn clear_search_state(mut s: AppState) {
+    s.query = ""
+    s.results = .None
+    s.search_seq += 1u64
+    s.search_loaded = false
+    s.search_waiting = false
+    s.pending_query = ""
+}
+
+fn request_suggestions(mut s: AppState) {
+    if !s.live || !s.query_focused || !has_query(s) { return }
+    s.jobs.push(Job.Suggestions { seq: s.search_seq, query: s.query.trim().clone() })
+}
+
+/// The main search lists a few albums, artists and playlists; the filtered searches list the rest.
+priv fn fill_search(mut s: AppState) {
+    for f in [SearchFilter.Albums, SearchFilter.Artists, SearchFilter.Playlists] { request_filter(mut s, f) }
+    if s.filter is .Videos { request_filter(mut s, .Videos) }
+}
+
+priv fn request_filter(mut s: AppState, filter: SearchFilter) {
+    if !s.live || !has_query(s) || filter is .Top || filter is .Songs { return }
+    for f in s.search_filled { if f == filter { return } }
+    s.search_filled.push(filter)
+    s.jobs.push(Job.SearchFilter { seq: s.search_seq, query: s.query.trim().clone(), filter: filter, session: request_session(s) })
+}
+
+fn search_input_id() -> ui.Id {
+    ui.key("root").child("base").child("header").child("header-bar").child("header-row").child("header-center").child("search-box").child("search-input")
+}
+
+/// Takes over which field has the keyboard. True when that changed and the window must draw again.
+fn note_focus(mut s: AppState, focused: ui.Id) -> bool {
+    let search = focused == search_input_id()
+    if search == s.query_focused { return false }
+    s.query_focused = search
+    if search { request_suggestions(mut s) } else { s.suggestions_open = false }
+    s.ui_rev += 1u64
+    true
+}

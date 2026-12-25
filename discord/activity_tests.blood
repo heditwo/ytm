@@ -1,0 +1,429 @@
+namespace ytm.discord
+
+priv fn sample_track() -> ytm.model.Track {
+    ytm.model.Track {
+        id: "5NV6Rdv1a3I",
+        title: "Get Lucky (feat. Pharrell Williams)",
+        artists: "Daft Punk, Pharrell Williams, Nile Rodgers",
+        artist_links: [
+            ytm.model.ArtistLink { id: Option.Some("UC_kK4JcZxpktwTYnyikJTjA"), name: "Daft Punk" },
+            ytm.model.ArtistLink { id: Option.Some("UC_pharrell"), name: "Pharrell Williams" },
+        ],
+        album: Option.Some("Random Access Memories"),
+        album_id: Option.Some("MPREb_ram"),
+        duration: Option.Some(369u32),
+        cover: Option.Some("https://lh3.googleusercontent.com/cover=w160-h160-l90-rj"),
+    }
+}
+
+priv fn sample_presence(paused: bool) -> DiscordNowPlaying {
+    DiscordNowPlaying { track: sample_track(), position: 12.5, duration: 369.0, paused }
+}
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    match std.json.Value.get_view(v.clone(), key) {
+        Option.Some(found) => found.to_owned(),
+        Option.None => std.json.Value.Null,
+    }
+}
+
+test "discord frames encode and decode little-endian headers and partial buffers" {
+    let frame = encode_frame(OP_HANDSHAKE, std.bytes.of_str("hello"))
+    assert frame.len() == 13u64
+    assert std.bytes.load_u32_le(frame.view_of(), 0u64) == 0u32
+    assert std.bytes.load_u32_le(frame.view_of(), 4u64) == 5u32
+    assert decode_frame(frame.view_of()) == Option.Some((OP_HANDSHAKE, std.bytes.of_str("hello"), 13u64))
+    assert decode_frame(frame.view_of()[0u64..5u64]) is Option.None
+    assert decode_frame(frame.view_of()[0u64..11u64]) is Option.None
+    let two = encode_frame(OP_PING, std.bytes.of_str("a"))
+    let second = encode_frame(OP_FRAME, std.bytes.of_str("{}"))
+    let combined = std.bytes.Bytes.new()
+    combined.push_bytes(two.view_of())
+    combined.push_bytes(second.view_of())
+    let all = std.bytes.Bytes.into_vec(move combined)
+    let first = decode_frame(all.view_of()) ?? (0u32, Vec.new(), 0u64)
+    assert first.0 == OP_PING && first.2 == 9u64
+    let rest = all.view_of()[first.2..all.len()]
+    let next = decode_frame(rest) ?? (0u32, Vec.new(), 0u64)
+    assert next.0 == OP_FRAME && next.1 == std.bytes.of_str("{}")
+    assert !frame_too_large(frame.view_of())
+    let huge = std.bytes.Bytes.with_capacity(8u64)
+    huge.push_u32_le(OP_FRAME)
+    huge.push_u32_le((MAX_FRAME_LEN + 1u64).to_u32())
+    let huge_bytes = std.bytes.Bytes.into_vec(move huge)
+    assert frame_too_large(huge_bytes.view_of())
+    assert decode_frame(huge_bytes.view_of()) is Option.None
+}
+
+test "discord activity JSON matches the Rust fields and truncates text" {
+    let act = build_activity(sample_presence(false), 1_700_000_000_000u64)
+    let root = std.json.Value.parse(act)?
+    assert std.json.Value.as_u64(jget(root, "type")) == Option.Some(2u64)
+    assert std.json.Value.as_u64(jget(root, "status_display_type")) == Option.Some(2u64)
+    assert std.json.Value.as_str(jget(root, "details")) == Option.Some("Get Lucky (feat. Pharrell Williams)")
+    assert std.json.Value.as_str(jget(root, "details_url")) == Option.Some("https://music.youtube.com/watch?v=5NV6Rdv1a3I")
+    assert std.json.Value.as_str(jget(root, "state")) == Option.Some("Daft Punk, Pharrell Williams, Nile Rodgers")
+    assert std.json.Value.as_str(jget(root, "state_url")) == Option.Some("https://music.youtube.com/channel/UC_kK4JcZxpktwTYnyikJTjA")
+    let ts = jget(root, "timestamps")
+    assert std.json.Value.as_i64(jget(ts, "start")) == Option.Some(1_699_999_987_500i64)
+    assert std.json.Value.as_i64(jget(ts, "end")) == Option.Some(1_700_000_356_500i64)
+    let assets = jget(root, "assets")
+    assert std.json.Value.as_str(jget(assets, "large_image")) == Option.Some("https://lh3.googleusercontent.com/cover=w512-h512-l90-rj")
+    assert std.json.Value.as_str(jget(assets, "large_text")) == Option.Some("Random Access Memories")
+    assert std.json.Value.as_str(jget(assets, "large_url")) == Option.Some("https://music.youtube.com/playlist?list=MPREb_ram")
+    assert std.json.Value.as_str(jget(assets, "small_image")) == Option.Some("ytm")
+    assert std.json.Value.as_str(jget(assets, "small_text")) == Option.Some("YouTube Music")
+    let buttons = jget(root, "buttons")
+    let button = std.json.Value.at(buttons, 0u64) ?? std.json.Value.Null
+    assert std.json.Value.as_str(jget(button, "label")) == Option.Some("Listen on YouTube Music")
+    assert std.json.Value.as_str(jget(button, "url")) == Option.Some("https://music.youtube.com/watch?v=5NV6Rdv1a3I")
+}
+
+test "discord text fitting, URL truncation and nonce" {
+    assert fit_text("x", 2u64, 128u64) == "x "
+    assert fit_text("", 2u64, 128u64) == "  "
+    assert fit_text("  éé  ", 2u64, 128u64) == "éé"
+    let long = ""
+    for i in 0u64..200u64 { long.push("é") }
+    let fitted = fit_text(long, 2u64, MAX_TEXT)
+    assert std.text.char_count(fitted) == MAX_TEXT
+    let long_url = ""
+    for i in 0u64..600u64 { long_url.push("a") }
+    assert truncate_url(long_url).len() == MAX_URL
+    assert make_nonce(4660u32, 2u64, 255u64) == "1234-2-ff"
+    let set = set_activity_json(Option.Some("{}"), 7u32, "n-1")
+    assert set.contains("\"cmd\":\"SET_ACTIVITY\"")
+    assert set.contains("\"pid\":7")
+    assert set.contains("\"activity\":{}")
+    assert set.contains("\"nonce\":\"n-1\"")
+    let cleared = set_activity_json(Option.None, 7u32, "n-2")
+    assert cleared.contains("\"activity\":null")
+}
+
+test "discord candidate paths prefer XDG_RUNTIME_DIR/discord-ipc-0" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+        std.sys.Env.Test.unset("TMPDIR")
+        let paths = candidate_paths()
+        assert paths.len() > 10u64
+        assert paths[0u64] == "/run/user/1000/discord-ipc-0"
+        assert paths[9u64] == "/run/user/1000/discord-ipc-9"
+        assert paths.contains("/run/user/1000/app/com.discordapp.Discord/discord-ipc-0")
+    }
+}
+
+priv fn at(position: f64, paused: bool) -> DiscordNowPlaying {
+    DiscordNowPlaying { track: sample_track(), position, duration: 369.0, paused }
+}
+
+priv fn other_track(id: str, paused: bool) -> DiscordNowPlaying {
+    let track = sample_track()
+    track.id = id.clone()
+    DiscordNowPlaying { track: move track, position: 3.0, duration: 200.0, paused }
+}
+
+test "pause keeps the activity for ten seconds then clears" {
+    let t0 = 50_000u64
+    let playing = sample_presence(false)
+    let p = Presence { desired: .Some(playing.clone()), visible: .Some(playing.clone()) }
+    update_schedule(mut p, .Some(sample_presence(true)), t0)
+    assert p.pause_deadline is .Some(60_000u64)
+    assert wanted_presence(p, t0 + 9_000u64) == p.visible
+    assert wanted_presence(p, t0 + 10_000u64) is .None
+
+    let resumed = sample_presence(false)
+    update_schedule(mut p, .Some(resumed.clone()), t0 + 5_000u64)
+    assert p.pause_deadline is .None
+    assert wanted_presence(p, t0 + 5_000u64) == Option.Some(resumed)
+}
+
+test "a second paused update of the same track keeps the deadline" {
+    let playing = sample_presence(false)
+    let p = Presence { desired: .Some(playing.clone()), visible: .Some(playing.clone()) }
+    update_schedule(mut p, .Some(at(12.5, true)), 1_000u64)
+    update_schedule(mut p, .Some(at(80.0, true)), 8_000u64)
+    assert p.pause_deadline is .Some(11_000u64)
+    assert wanted_presence(p, 10_999u64) is .Some(_) && wanted_presence(p, 11_000u64) is .None
+}
+
+test "stopping or switching to a paused track clears immediately" {
+    let playing = sample_presence(false)
+    let p = Presence { desired: .Some(playing.clone()), visible: .Some(playing.clone()) }
+    update_schedule(mut p, .None, 0u64)
+    assert wanted_presence(p, 0u64) is .None
+
+    p.desired = .Some(playing.clone())
+    update_schedule(mut p, .Some(other_track("other", true)), 0u64)
+    assert p.pause_deadline is .None
+    assert wanted_presence(p, 0u64) is .None
+}
+
+test "the rate limit waits until the oldest send leaves the window" {
+    let r = RateLimiter { max: 5u64, window: 20_000u64 }
+    for i in 0u64..5u64 {
+        assert r.delay(i * 1_000u64) is .None
+        r.record(i * 1_000u64)
+    }
+    assert r.delay(5_000u64) is .Some(15_000u64)
+    assert r.delay(19_000u64) is .Some(1_000u64)
+    assert r.delay(20_000u64) is .None
+    assert r.delay(21_000u64) is .None
+    r.record(21_000u64)
+    assert r.delay(22_000u64) is .None
+}
+
+test "retries back off to fifteen seconds and an update brings the next one closer" {
+    let p = Presence {}
+    let waits: Vec<u64> = []
+    for _i in 0u64..6u64 {
+        schedule_retry(mut p, 0u64)
+        waits.push(p.retry_at)
+    }
+    assert waits == [1_000u64, 2_000u64, 4_000u64, 8_000u64, 15_000u64, 15_000u64]
+    assert !needs_connection(p, 0u64)
+    assert apply_event(mut p, PresenceEvent.Update { now_playing: .Some(sample_presence(false)) }, 100u64)
+    assert p.retry_at == 1_100u64 && needs_connection(p, 100u64)
+    assert !apply_event(mut p, PresenceEvent.Shutdown, 200u64)
+}
+
+struct FakeDiscord {
+    sent: Vec<u8> = []
+    replies: Vec<u8> = []
+    open: bool = true
+}
+
+layer IpcStream.Fake(move state: std.sync.Shared<std.sync.Mutex<FakeDiscord>>): IpcStream {
+    fn write(bytes: [u8]) -> bool {
+        std.sync.Shared.with_mutex<FakeDiscord, bool>(state, |mut st: FakeDiscord| {
+            st.sent.push_bytes(bytes)
+            st.open
+        })
+    }
+    fn receive(mut into: std.bytes.Bytes) -> bool {
+        let got = std.sync.Shared.with_mutex<FakeDiscord, (Vec<u8>, bool)>(state, |mut st: FakeDiscord| {
+            let replies = std.mem.replace(mut st.replies, [])
+            (move replies, st.open)
+        })
+        into.push_bytes(got.0)
+        got.1
+    }
+}
+
+/// The frames sent since the last call: "handshake", "pong", "clear" or the activity's track title.
+priv fn sent_frames(state: std.sync.Shared<std.sync.Mutex<FakeDiscord>>) -> Vec<str> {
+    let bytes = std.sync.Shared.with_mutex<FakeDiscord, Vec<u8>>(state, |mut st: FakeDiscord| std.mem.replace(mut st.sent, []))
+    let out: Vec<str> = []
+    let from = 0u64
+    while decode_frame(bytes.view_of()[from..bytes.len()]) is .Some(frame) {
+        let (op, payload, used) = frame
+        from += used
+        if op == OP_HANDSHAKE { out.push("handshake"); continue }
+        if op == OP_PONG { out.push("pong"); continue }
+        let root = std.json.Value.parse(std.text.from_utf8_lossy(payload)) catch { std.json.Bad { .. } => std.json.Value.Null }
+        let details = std.json.Value.as_str(jget(jget(jget(root, "args"), "activity"), "details"))
+        out.push(details ?? "clear")
+    }
+    out
+}
+
+priv fn discord_says(state: std.sync.Shared<std.sync.Mutex<FakeDiscord>>, op: u32, json: str) {
+    let frame = encode_frame(op, std.bytes.of_str(json))
+    std.sync.Shared.with_mutex<FakeDiscord, ()>(state, |mut st: FakeDiscord| { st.replies.push_bytes(frame) })
+}
+
+test "a connection waits for ready, then follows play, pause, resume and stop on a fake clock" {
+    let state = std.sync.Shared.new_mutex<FakeDiscord>(FakeDiscord {})
+    let title = "Get Lucky (feat. Pharrell Williams)"
+    provide { IpcStream.Fake(state.share()) } {
+        let p = Presence {}
+        update_schedule(mut p, .Some(at(0.0, false)), 0u64)
+        assert start_handshake(mut p, 0u64) && sent_frames(state) == ["handshake"]
+        assert presence_step(mut p, 100u64, 0u64, 7u32) && sent_frames(state).is_empty()
+        discord_says(state, OP_FRAME, "{\"evt\":\"READY\"}")
+        discord_says(state, OP_PING, "{}")
+        assert presence_step(mut p, 200u64, 0u64, 7u32)
+        assert sent_frames(state) == ["pong", title.clone()]
+        assert presence_step(mut p, 400u64, 0u64, 7u32) && sent_frames(state).is_empty()
+
+        update_schedule(mut p, .Some(at(30.0, true)), 30_000u64)
+        assert presence_step(mut p, 39_000u64, 0u64, 7u32) && sent_frames(state).is_empty()
+        assert presence_wait(p, 39_900u64) == 100u64
+        assert presence_step(mut p, 40_000u64, 0u64, 7u32) && sent_frames(state) == ["clear"]
+        assert presence_step(mut p, 50_000u64, 0u64, 7u32) && sent_frames(state).is_empty()
+
+        update_schedule(mut p, .Some(at(30.0, false)), 60_000u64)
+        assert presence_step(mut p, 60_000u64, 0u64, 7u32) && sent_frames(state) == [title.clone()]
+        update_schedule(mut p, .None, 61_000u64)
+        assert presence_step(mut p, 61_000u64, 0u64, 7u32) && sent_frames(state) == ["clear"]
+    }
+    std.sync.Shared.release_mutex(move state)
+}
+
+test "updates that arrive while rate limited coalesce to the latest" {
+    let state = std.sync.Shared.new_mutex<FakeDiscord>(FakeDiscord {})
+    provide { IpcStream.Fake(state.share()) } {
+        let p = Presence { ready: true }
+        for i in 0u64..5u64 {
+            update_schedule(mut p, .Some(other_track("t$i", false)), i * 100u64)
+            assert presence_step(mut p, i * 100u64, 0u64, 7u32)
+        }
+        assert sent_frames(state).len() == 5u64
+        for id in ["first", "middle", "last"] {
+            update_schedule(mut p, .Some(other_track(id, false)), 1_000u64)
+            assert presence_step(mut p, 1_000u64, 0u64, 7u32)
+        }
+        assert sent_frames(state).is_empty()
+        assert presence_step(mut p, 19_999u64, 0u64, 7u32) && sent_frames(state).is_empty()
+        assert presence_step(mut p, 20_000u64, 0u64, 7u32) && sent_frames(state).len() == 1u64
+        assert p.visible is .Some(shown) && shown.track.id == "last"
+    }
+    std.sync.Shared.release_mutex(move state)
+}
+
+test "a silent, closed or closing Discord loses the connection" {
+    let state = std.sync.Shared.new_mutex<FakeDiscord>(FakeDiscord {})
+    provide { IpcStream.Fake(state.share()) } {
+        let p = Presence {}
+        assert start_handshake(mut p, 0u64)
+        assert presence_step(mut p, 4_999u64, 0u64, 7u32)
+        assert !presence_step(mut p, 5_000u64, 0u64, 7u32)
+        let q = Presence { ready: true }
+        discord_says(state, OP_CLOSE, "{}")
+        assert !presence_step(mut q, 0u64, 0u64, 7u32)
+        std.sync.Shared.with_mutex<FakeDiscord, ()>(state, |mut st: FakeDiscord| { st.open = false })
+        let r = Presence { ready: true, visible: .Some(sample_presence(false)) }
+        assert !presence_step(mut r, 0u64, 0u64, 7u32)
+        connection_lost(mut r, 0u64)
+        assert !r.ready && r.visible is .None && r.retry_at == 1_000u64
+    }
+    std.sync.Shared.release_mutex(move state)
+}
+
+/// Waits until the fake server's log has `count` lines with `text`.
+priv fn wait_log(path: str, text: str, count: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 20_000_000_000u64
+    while std.sys.Clock.now() < deadline {
+        let log = std.sys.Fs.read_text(path) ?? ""
+        if log.split(text).len() > count { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+/// The app's side of the test below: shows a song, has Discord drop the connection, then quits.
+priv fn drive_presence(root: str, events: std.sync.Channel<PresenceEvent>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let log = "$root/log"
+    let _ = events.try_send(PresenceEvent.Update { now_playing: .Some(sample_presence(false)) })
+    let shown = wait_log(log, "activity Get Lucky", 1u64) && wait_log(log, "pong", 1u64)
+    let _ = try { std.sys.Fs.write("$root/drop", std.bytes.of_str("1"))?; true } catch { std.sys.IoError { .. } => false }
+    let again = wait_log(log, "activity Get Lucky", 2u64)
+    let _ = events.try_send(PresenceEvent.Shutdown)
+    shown && again
+}
+
+test "the presence task sets the activity, answers a ping, reconnects and clears on shutdown" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.tasks.PoolTasks,
+    } {
+        let t = std.r#test.TempDir.with_prefix("ytm-discord")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        let server = start_fake_discord(root)?
+        defer { std.sys.IoChild.abort(move server) }
+        let log = "$root/log"
+        assert wait_log(log, "listening", 1u64)
+        let patch = std.sys.EnvPatch.new().set("XDG_RUNTIME_DIR", root)?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let events: std.sync.Channel<PresenceEvent> = std.sync.Channel.unbounded<PresenceEvent>()
+            scope {
+                let user = fork { drive_presence(root, events) }
+                run_presence(events)
+                assert std.tasks.Task.join_ok<bool>(move user)
+            }
+            assert wait_log(log, "clear", 1u64)
+            std.sync.Channel.release(move events)
+        }
+    }
+}
+
+test "only this user's sockets are opened" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Unix.Live } {
+        let t = std.r#test.TempDir.with_prefix("ytm-discord-owner")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t).clone()
+        std.sys.Fs.write("$root/file", std.bytes.of_str("x"))?
+        std.sys.Fs.symlink("$root/socket", "$root/link")?
+        let listener = std.sys.Unix.listen("$root/socket", 4i32)?
+        for bad in ["$root/file", "$root/link", "$root/none"] {
+            if move open_socket(bad) is .Some(fd) {
+                std.sys.Net.close_quiet(move fd)
+                assert false
+            }
+        }
+        if move open_socket("$root/socket") is .Some(fd) { std.sys.Net.close_quiet(move fd) } else { assert false }
+        std.sys.Net.close_quiet(move listener)
+    }
+}
+
+/// Logs one line for each frame; closes the connection once when `drop` appears.
+priv fn start_fake_discord(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let script = """
+import json, os, socket, struct, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
+root = sys.argv[1]
+log = open(root + "/log", "a", buffering=1)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(root + "/discord-ipc-0")
+s.listen(4)
+log.write("listening" + chr(10))
+while True:
+    conn, _ = s.accept()
+    conn.settimeout(0.05)
+    def send(op, body):
+        conn.sendall(struct.pack("<II", op, len(body)) + body)
+    data = b""
+    while True:
+        if os.path.exists(root + "/drop"):
+            os.unlink(root + "/drop")
+            break
+        try:
+            chunk = conn.recv(4096)
+        except TimeoutError:
+            continue
+        if not chunk:
+            break
+        data += chunk
+        while len(data) >= 8:
+            op, n = struct.unpack("<II", data[:8])
+            if len(data) < 8 + n:
+                break
+            body, data = data[8:8 + n], data[8 + n:]
+            if op == 0:
+                assert json.loads(body)["client_id"] == "1584758671970406483"
+                send(3, b'{"nonce":"ping-1"}')
+                send(1, json.dumps({"cmd": "DISPATCH", "evt": "READY"}).encode())
+            elif op == 4:
+                log.write("pong " + body.decode() + chr(10))
+            elif op == 1:
+                act = json.loads(body)["args"]["activity"]
+                log.write(("activity " + act["details"] if act else "clear") + chr(10))
+    conn.close()
+"""
+    let script_path = "${root}/fake_discord.py"
+    std.sys.Fs.write(script_path, std.bytes.of_str(script))?
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, script_path)
+    std.sys.arg(mut cmd, root)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}

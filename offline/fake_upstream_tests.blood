@@ -1,0 +1,323 @@
+namespace ytm.offline
+
+@derive(Copy)
+pub struct FakeCfg {
+    pub size: u64 = 0u64
+    pub seed: u8 = 0u8
+    /// These replies wait for `fake_release`: the first one from byte 0, those from later bytes, and the check of the last byte.
+    pub hold_first_play: bool = false
+    pub hold_later: bool = false
+    pub hold_probe: bool = false
+    /// Ends every reply from byte 0 after this many bytes. Every one, because any hedged request can win.
+    pub cut_from_zero: u64 = 0u64
+    pub refuse_from: u64 = 0u64
+    pub refuse_last_byte: bool = false
+    pub allow_probe_last: bool = true
+    pub require_fresh: bool = false
+    pub cut_soft: bool = false
+}
+
+pub struct FakeState {
+    pub requests: u64 = 0u64
+    pub starts: Vec<u64> = []
+    pub stalled_play: bool = false
+    pub stopped: bool = false
+    pub released: bool = false
+    /// A reply waited until its limit, so the code under test does not get by without it.
+    pub hold_expired: bool = false
+}
+
+pub fn fake_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    std.sync.Shared.new_mutex<FakeState>(FakeState {})
+}
+
+fn fake_pattern_byte(i: u64, seed: u8) -> u8 {
+    ((i + seed.to_u64()) % 251u64).to_u8()
+}
+
+pub fn fake_pattern(n: u64, seed: u8) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        v.push(fake_pattern_byte(i, seed))
+    }
+    v
+}
+
+fn fake_send(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let ok = try {
+        std.sys.Net.send(f, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move f)
+    ok
+}
+
+fn fake_close(raw: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f)
+}
+
+fn fake_recv_head(raw: i32) -> Option<str> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let rounds = 0u64
+    while rounds < 8u64 {
+        let f = std.os.from_raw(raw)
+        let n = std.sys.Net.recv_upto(f, mut buf, 4096u64) catch { std.sys.IoError { .. } => 0u64 }
+        let _ = std.os.into_raw(move f)
+        if n == 0u64 { break }
+        let text = std.bytes.to_str(buf.view_of()) ?? ""
+        let end_at = text.find("\r\n\r\n") catch { std.NotFound { .. } => std.u64.MAX }
+        if end_at != std.u64.MAX { break }
+        rounds += 1u64
+    }
+    if buf.len() == 0u64 { return .None }
+    let text = std.bytes.to_str(buf.view_of()) ?? ""
+    .Some(text)
+}
+
+fn fake_request_range(head: str) -> Option<str> {
+    let lines = head.split("\r\n")
+    let range: Option<str> = .None
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon: Option<u64> = try { .Some(line.find(":")?) } catch { std.NotFound { .. } => .None }
+        match colon {
+            .Some(cu) => {
+                let name = substr(line, 0u64, cu).trim()
+                if name.eq_ignore_ascii_case("range") {
+                    range = .Some(substr(line, cu + 1u64, line.len()).trim())
+                }
+            },
+            .None => {},
+        }
+    }
+    range
+}
+
+const HOLD_LIMIT_MS: u64 = 20_000u64
+
+priv fn hold(state: std.sync.Shared<std.sync.Mutex<FakeState>>) needs { std.tasks.Tasks } {
+    for _ in 0u64..HOLD_LIMIT_MS / 5u64 {
+        if std.sync.Shared.with_mutex<FakeState, bool>(state, { st => st.released }) { return }
+        std.tasks.sleep(std.time.millis(5i64)) catch { _ => return }
+    }
+    std.sync.Shared.with_mutex<FakeState, ()>(state, { mut st => st.hold_expired = true })
+}
+
+/// Lets the held replies go. False when one was held to its limit, so something waited for it.
+pub fn fake_release(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> bool {
+    std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
+        st.released = true
+        !st.hold_expired
+    })
+}
+
+priv fn fake_handle(raw: i32, state: std.sync.Shared<std.sync.Mutex<FakeState>>, cfg: FakeCfg) needs { std.sys.Net, std.tasks.Tasks } {
+    let head = match fake_recv_head(raw) {
+        .Some(v) => v,
+        .None => {
+            fake_close(raw)
+            return
+        },
+    }
+    let total = cfg.size
+    let range_opt = fake_request_range(head)
+    let start = 0u64
+    let end = if total > 0u64 { total - 1u64 } else { 0u64 }
+    let ranged = range_opt is .Some(_)
+    match range_opt {
+        .Some(rv) => match parse_range_header(rv) {
+            .Some((a, maybe_b)) => {
+                start = a
+                match maybe_b {
+                    .Some(b) => { end = std.num.min(b, total - 1u64) },
+                    .None => 
+                        {
+                            let n = std.num.min(a, total)
+                            start = total - n
+                            end = total - 1u64
+                        },
+                }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    let is_probe = total > 0u64 && start == total - 1u64
+    let _ = std.sync.Shared.with_mutex<FakeState, u64>(state, { mut st =>
+        let i = st.requests
+        st.requests += 1u64
+        if !is_probe {
+            st.starts.push(start)
+        }
+        i
+    })
+    if total == 0u64 || start >= total {
+        let _ = fake_send(raw, std.bytes.of_str("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        fake_close(raw)
+        return
+    }
+    let fresh = head.contains("fresh=1")
+    let refused = if cfg.require_fresh {
+        !fresh && !is_probe && start >= cfg.refuse_from
+    } else {
+        cfg.refuse_from > 0u64 && start >= cfg.refuse_from && !(cfg.allow_probe_last && is_probe)
+    }
+    if refused {
+        let _ = fake_send(raw, std.bytes.of_str("HTTP/1.1 403 Forbidden
+Content-Length: 0
+Connection: close
+
+"))
+        fake_close(raw)
+        return
+    }
+    if cfg.refuse_last_byte && is_probe {
+        let _ = fake_send(raw, std.bytes.of_str("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        fake_close(raw)
+        return
+    }
+    let first_play = cfg.hold_first_play && start == 0u64 && std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
+        let first = !st.stalled_play
+        st.stalled_play = true
+        first
+    })
+    if first_play || (cfg.hold_probe && is_probe) || (cfg.hold_later && start > 0u64 && !is_probe) { hold(state) }
+    let length = end - start + 1u64
+    let should_cut = cfg.cut_from_zero > 0u64 && start == 0u64 && !is_probe
+    let soft_cut = should_cut && cfg.cut_soft
+    let status = if ranged { "206 Partial Content" } else { "200 OK" }
+    let head_text = if ranged {
+        if soft_cut {
+            "HTTP/1.1 $status\r\nContent-Type: audio/webm\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $start-$end/$total\r\nConnection: close\r\n\r\n"
+        } else {
+            "HTTP/1.1 $status\r\nContent-Type: audio/webm\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $start-$end/$total\r\nContent-Length: $length\r\nConnection: close\r\n\r\n"
+        }
+    } else {
+        if soft_cut {
+            "HTTP/1.1 $status\r\nContent-Type: audio/webm\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+        } else {
+            "HTTP/1.1 $status\r\nContent-Type: audio/webm\r\nAccept-Ranges: bytes\r\nContent-Length: $length\r\nConnection: close\r\n\r\n"
+        }
+    }
+    if !fake_send(raw, std.bytes.of_str(head_text)) {
+        fake_close(raw)
+        return
+    }
+    if should_cut {
+        let n = std.num.min(cfg.cut_from_zero, length)
+        let mut_pos = start
+        let sent = 0u64
+        while sent < n {
+            let take = std.num.min(65536u64, n - sent)
+            let chunk = Vec.with_capacity<u8>(take)
+            for j in 0..take {
+                chunk.push(fake_pattern_byte(mut_pos + j, cfg.seed))
+            }
+            if !fake_send(raw, chunk.view_of()) {
+                break
+            }
+            mut_pos += take
+            sent += take
+        }
+        fake_close(raw)
+        return
+    }
+    let pos = start
+    while pos <= end {
+        let take = std.num.min(65536u64, end - pos + 1u64)
+        let chunk = Vec.with_capacity<u8>(take)
+        for j in 0..take {
+            chunk.push(fake_pattern_byte(pos + j, cfg.seed))
+        }
+        if !fake_send(raw, chunk.view_of()) {
+            fake_close(raw)
+            return
+        }
+        pos += take
+    }
+    fake_close(raw)
+}
+
+pub fn fake_upstream_run(
+    listener: std.os.Fd,
+    stop: std.sync.Shared<std.sync.Mutex<u64>>,
+    state: std.sync.Shared<std.sync.Mutex<FakeState>>,
+    cfg: FakeCfg,
+) needs { std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let stopping = std.sync.Shared.with_mutex<u64, bool>(stop, { v => v != 0u64 })
+            if stopping { break }
+            let accepted = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
+            let craw = std.os.into_raw(move accepted)
+            let stopping2 = std.sync.Shared.with_mutex<u64, bool>(stop, { v => v != 0u64 })
+            if stopping2 {
+                fake_close(craw)
+                break
+            }
+            let t = fork {
+                let st = state.share()
+                fake_handle(craw, st, cfg)
+                std.sync.Shared.release_mutex(move st)
+            }
+            tasks.push_linear(move t)
+        }
+        std.Vec.drain_with(move tasks, { move t =>
+            let _ = std.tasks.Task.join_ok<()>(move t)
+        })
+    }
+    std.sync.Shared.with_mutex<FakeState, ()>(state, { mut st => st.stopped = true })
+}
+
+pub fn fake_stop(stop: std.sync.Shared<std.sync.Mutex<u64>>, port: u16) needs { std.sys.Net } {
+    std.sync.Shared.with_mutex<u64, ()>(stop, { mut v => v = 1u64 })
+    let wake = std.sys.Net.connect(
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port),
+        Option.None,
+    ) catch { std.sys.IoError { .. } => return }
+    std.sys.Net.close_quiet(move wake)
+}
+
+pub fn fake_requests(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> u64 {
+    std.sync.Shared.with_mutex<FakeState, u64>(state, { st => st.requests })
+}
+
+pub fn fake_starts(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Vec<u64> {
+    std.sync.Shared.with_mutex<FakeState, Vec<u64>>(state, { st => st.starts.clone() })
+}
+
+pub fn Proxy.source_url(p: Proxy, track_id: str) -> Option<str> {
+    match get_source(p, track_id) {
+        .Some(src) => .Some(src.url),
+        .None => .None,
+    }
+}
+
+/// Serves exactly `count` connections (one HTTP request each) and returns.
+pub fn Proxy.serve_n(
+    p: Proxy,
+    count: u64,
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let done = 0u64
+    while done < count {
+        if serve_one(p) {
+            done += 1u64
+        }
+    }
+}
+
+/// Test layer: resolves to the URL stored in a file (for fake upstreams on ephemeral ports).
+pub layer RefreshFromFile(move path: str): StreamRefresher needs { std.sys.Fs } {
+    fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
+        let url = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => return .None,
+            std.Malformed { .. } => return .None,
+        }
+        Option.Some(ytm.model.Stream { url, user_agent: Option.Some("agent"), gain_db: -2.5, expires_at: 0u64 })
+    }
+}

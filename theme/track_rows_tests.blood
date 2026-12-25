@@ -1,0 +1,7 @@
+namespace ytm.theme
+
+test "credits leave out what is not known" {
+    assert credits_text("Daft Punk", .Some("Discovery")) == "Daft Punk • Discovery"
+    assert credits_text("Daft Punk", .None) == "Daft Punk"
+    assert credits_text("", .Some("Discovery")) == "Discovery"
+}

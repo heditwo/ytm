@@ -1,0 +1,118 @@
+/// Picks an audio format from a player response and answers its challenges.
+namespace ytm.innertube
+
+priv const EXPIRY_MARGIN_SECS: u64 = 300
+/// Caps an absurd server expiresInSeconds before adding it to the clock.
+priv const MAX_LIFETIME_SECS: u64 = 7 * 24 * 60 * 60
+
+priv struct Format {
+    url: str,
+    sig_challenge: Option<str> = .None,
+    sig_param: str = "signature",
+}
+
+/// A format with a plain URL, or with one that is signed.
+priv fn read_format(at: std.json.Pull) -> Option<Format> fails { std.json.Bad } {
+    let plain = string_in(at, "url")? ?? ""
+    if plain.len() > 0 { return .Some(Format { url: plain }) }
+    let cipher = string_in(at, "signatureCipher")? ?? ""
+    let .Some(url) = form_field(cipher, "url") else { return .None }
+    let .Some(challenge) = form_field(cipher, "s") else { return .None }
+    .Some(Format { url: url, sig_challenge: .Some(challenge), sig_param: form_field(cipher, "sp") ?? "signature" })
+}
+
+priv fn format_challenged(format: Format) -> bool {
+    find_query_param(format.url, "n") is .Some(_) || format.sig_challenge is .Some(_)
+}
+
+priv fn answer_format(player: Player, fmt: Format, mut prof: Prof) -> str needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let n_ch = find_query_param(fmt.url, "n")
+    let sig_ch = fmt.sig_challenge
+    if n_ch is .None && sig_ch is .None {
+        return fmt.url.clone()
+    }
+    let (n_ans, sig_ans) = solve_challenges(player, n_ch, sig_ch)?
+    prof_mark(mut prof, "solve")
+    let sig_param: Option<str> = if sig_ch is .Some(_) { .Some(fmt.sig_param.clone()) } else { .None }
+    answer_url(fmt.url, n_ans, sig_param, sig_ans)
+}
+
+priv fn preferred_audio_rank(itag: u64, quality: ytm.model.AudioQuality) -> Option<u64> {
+    match quality {
+        .High => if itag == 774u64 { .Some(0u64) } else if itag == 141u64 { .Some(1u64) } else { .None },
+        .Normal => if itag == 251u64 { .Some(0u64) } else if itag == 140u64 { .Some(1u64) } else { .None },
+        .DataSaver => if itag == 249u64 { .Some(0u64) } else if itag == 250u64 { .Some(1u64) } else { .None },
+        .Auto => .None,
+    }
+}
+
+/// The format that `quality` prefers, or else the one with the most bits, or the fewest for `.DataSaver`.
+priv fn pick_audio_format(streaming: std.json.Pull, quality: ytm.model.AudioQuality) -> Option<Format> fails { std.json.Bad } {
+    let .Some(formats) = field(streaming, "adaptiveFormats")? else { return .None }
+    let preferred: Option<Format> = .None
+    let preferred_rank: u64 = 0
+    let best: Option<Format> = .None
+    let unknown = if quality is .DataSaver { std.u64.MAX } else { 0u64 }
+    let best_bitrate = unknown
+    let inside = false
+    while next_item(mut formats, mut inside)? {
+        let mime = string_in(formats, "mimeType")? ?? ""
+        if !mime.starts_with("audio/") { continue }
+        let .Some(format) = read_format(formats)? else { continue }
+        if preferred_audio_rank(u64_in(formats, "itag")? ?? 0, quality) is .Some(rank) && (preferred is .None || rank < preferred_rank) {
+            preferred = .Some(format.clone())
+            preferred_rank = rank
+        }
+        let bitrate = u64_in(formats, "bitrate")? ?? unknown
+        let better = if quality is .DataSaver { bitrate < best_bitrate } else { bitrate > best_bitrate }
+        if best is .None || better {
+            best = .Some(format)
+            best_bitrate = bitrate
+        }
+    }
+    if preferred is .Some(_) { preferred } else { best }
+}
+
+priv fn read_playable_format(
+    response: std.json.Pull,
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+) -> Format fails { std.json.Bad, Error } {
+    let status = field(response, "playabilityStatus")? ?? fail Error.NotPlayable { reason: "missing playability status" }
+    let code = string_in(status, "status")? ?? ""
+    if code != "OK" { fail Error.NotPlayable { reason: string_in(status, "reason")? ?? code } }
+    let streaming = field(response, "streamingData")? ?? fail Error.NoStream { id: video_id.clone(), reason: "no streaming data" }
+    pick_audio_format(streaming, quality)? ?? fail Error.NoStream { id: video_id.clone(), reason: "no audio formats" }
+}
+
+priv fn playable_format(response: str, video_id: str, quality: ytm.model.AudioQuality) -> Format fails { Error } {
+    read_playable_format(open_json(response)?, video_id, quality) catch {
+        std.json.Bad { .. } => fail bad_json(),
+        err => fail err,
+    }
+}
+
+/// How much louder than normal the track is, in dB, and how long its URL works.
+priv fn read_stream_facts(response: std.json.Pull, lifetime: u64) -> (f64, u64) fails { std.json.Bad } {
+    let loudness: f64 = 0.0
+    if path_in(response, ["playerConfig", "audioConfig", "loudnessDb"])? is .Some(p) && p.peek_kind()? == .Number {
+        let found = p.read_f64() catch { std.json.Bad { .. } => 0.0 }
+        if std.f64.is_finite(found) && found > 0.0 { loudness = found }
+    }
+    (loudness, parse_u64_opt(string_on_path(response, ["streamingData", "expiresInSeconds"])?.trim()) ?? lifetime)
+}
+
+priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if b > 18446744073709551615u64 - a { 18446744073709551615u64 } else { a + b }
+}
+
+priv fn stream_from_response(url: str, response: str, user_agent: str, valid_secs: u64) -> ytm.model.Stream needs { std.sys.Clock } fails { Error } {
+    let (loudness, lifetime) = read_stream_facts(open_json(response)?, valid_secs) catch { _ => fail bad_json() }
+    let margin = if lifetime > EXPIRY_MARGIN_SECS { lifetime - EXPIRY_MARGIN_SECS } else { 0u64 }
+    ytm.model.Stream {
+        url: url.clone(),
+        user_agent: .Some(user_agent.clone()),
+        gain_db: -loudness,
+        expires_at: saturating_add_u64(ytm.platform.unix_secs(), if margin > MAX_LIFETIME_SECS { MAX_LIFETIME_SECS } else { margin }),
+    }
+}

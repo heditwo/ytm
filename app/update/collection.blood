@@ -1,0 +1,130 @@
+namespace ytm
+
+fn on_open_collection(mut s: AppState, c: ytm.model.Collection) {
+    if c.kind is .Artist {
+        on_open_artist(mut s, c.id)
+        return
+    }
+    if s.page is .Collection && current_collection_id(s) == c.id && s.collection_loaded { return }
+    push_history(mut s)
+    s.page = .Collection
+    s.query = ""
+    s.search_waiting = false
+    s.pending_query = ""
+    clear_collection(mut s)
+    s.collection = .Some(c.clone())
+    reset_list(mut s, .Collection)
+    if s.live { request_collection(mut s, c.id) }
+}
+
+fn open_collection_by_id(mut s: AppState, id: str) {
+    let c = find_collection(s, id) ?? ytm.model.Collection { id: id.clone(), kind: collection_kind_from_id(id), title: "", subtitle: "" }
+    on_open_collection(mut s, c)
+}
+
+fn on_open_album(mut s: AppState, id: str) {
+    s.menu = .None
+    open_collection_by_id(mut s, id)
+}
+
+fn request_collection(mut s: AppState, id: str) {
+    s.collection_seq += 1u64
+    s.jobs.push(Job.Collection { seq: s.collection_seq, id: id.clone(), session: request_session(s) })
+}
+
+fn clear_collection(mut s: AppState) {
+    s.collection = .None
+    s.collection_artists = ""
+    s.collection_meta = ""
+    s.collection_tracks.clear()
+    s.collection_feed = TrackFeed {}
+    s.collection_controls = CollectionControls {}
+    s.collection_loaded = false
+    s.collection_failed = false
+}
+
+priv fn answers_open_collection(s: AppState, seq: u64, id: str) -> bool { seq == s.collection_seq && id == current_collection_id(s) }
+
+fn on_collection_loaded(mut s: AppState, seq: u64, id: str, move page: ytm.innertube.CollectionPage) {
+    if !answers_open_collection(s, seq, id) { return }
+    apply_collection_page(mut s, move page)
+    load_worked(mut s, .Collection)
+}
+
+fn on_collection_failed(mut s: AppState, seq: u64, id: str, message: str) {
+    if !answers_open_collection(s, seq, id) { return }
+    if s.edit.reloading {
+        s.edit.reloading = false
+        return
+    }
+    s.collection_failed = true
+    s.collection_loaded = false
+    load_failed(mut s, .Collection, message)
+}
+
+fn on_collection_continues(mut s: AppState, seq: u64, id: str, move token: str) {
+    if !answers_open_collection(s, seq, id) { return }
+    let endless = match s.collection { .Some(c) => c.kind is .Mix, .None => false }
+    s.collection_feed = TrackFeed { token: .Some(token), endless: endless }
+}
+
+priv fn apply_collection_page(mut s: AppState, move page: ytm.innertube.CollectionPage) {
+    let c = s.collection.clone() ?? ytm.model.Collection { id: "", kind: .Playlist, title: "", subtitle: "" }
+    if !page.title.is_empty() { c.title = page.title.clone() }
+    if !page.subtitle.is_empty() { c.subtitle = page.subtitle.clone() }
+    if page.cover is .Some(url) { c.cover = .Some(url.clone()) }
+    if c.kind is .Album {
+        s.collection_artists = album_artists(page)
+        s.collection_meta = album_meta(page)
+    } else {
+        s.collection_artists = page.subtitle.clone()
+        s.collection_meta = ""
+    }
+    s.collection = .Some(move c)
+    s.collection_controls = CollectionControls { set_ids: page.set_ids, save_id: page.save_id, saved: page.saved }
+    s.collection_owned = page.owned
+    s.collection_tracks = move page.tracks
+    s.collection_feed = TrackFeed {}
+    s.edit.reloading = false
+    s.collection_loaded = true
+    s.collection_failed = false
+}
+
+priv fn album_artists(page: ytm.innertube.CollectionPage) -> str {
+    let out = ""
+    for a in page.artists {
+        if !out.is_empty() { out.push(", ") }
+        out.push(a.name)
+    }
+    if out.is_empty() && !page.tracks.is_empty() { page.tracks[0].artists.clone() } else { out }
+}
+
+/// "2001 • 14 songs", from the subtitle "Album • 2001".
+priv fn album_meta(page: ytm.innertube.CollectionPage) -> str {
+    let out = ""
+    let parts = page.subtitle.split(" • ")
+    for i in 0u64..parts.len() {
+        if i == 0u64 { continue }
+        if !out.is_empty() { out.push(" • ") }
+        out.push(parts[i])
+    }
+    if !out.is_empty() { out.push(" • ") }
+    let n = page.tracks.len()
+    out.push(if n == 1u64 { "1 song" } else { "$n songs" })
+    out
+}
+
+fn on_play_collection_at(mut s: AppState, index: u64) {
+    if index >= s.collection_tracks.len() { return }
+    play_queue_from(mut s, s.collection_tracks.clone(), index)
+    s.queue_feed = s.collection_feed.clone()
+}
+
+fn on_shuffle_collection(mut s: AppState) {
+    if s.collection_tracks.is_empty() { return }
+    let tracks = s.collection_tracks.clone()
+    shuffle_tracks(mut tracks, s.now_ms)
+    play_queue_from(mut s, move tracks, 0u64)
+    s.queue_feed = s.collection_feed.clone()
+    s.queue_feed.shuffled = true
+}

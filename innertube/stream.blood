@@ -1,0 +1,257 @@
+/// Finds the audio URL of a track.
+namespace ytm.innertube
+
+@derive(Eq, Show, Copy)
+pub enum ResolvePath { Cache, Direct, Challenge, YtDlp }
+
+@derive(Eq)
+pub struct StreamResult {
+    pub stream: ytm.model.Stream
+    pub path: ResolvePath
+    pub direct_error: Option<str> = .None
+    /// Set-Cookie headers from a signed-in player response, for ytm.auth keep-alive.
+    pub set_cookies: Vec<str> = []
+    /// GFEEDBACK logged_in from a signed-in player response.
+    pub logged_in: Option<bool> = .None
+}
+
+priv const DEFAULT_LIFETIME_SECS: u64 = 6 * 60 * 60
+priv const VISITOR_ATTEMPTS: u64 = 6
+
+priv fn valid_video_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 64u64 { return false }
+    let i = 0u64
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = std.text.is_ascii_alnum(b) || b == 45u8 || b == 95u8
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+/// A stream from YouTube itself.
+priv struct Resolved {
+    stream: ytm.model.Stream
+    challenged: bool
+    meta: SignedInMeta = SignedInMeta {}
+}
+
+/// Makes the stream of a player reply and keeps the visitor id for the next track.
+priv fn use_player_reply(
+    reply: Reply,
+    player: Player,
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+    user_agent: str,
+    visitor_kind: str,
+    move state: VisitorState,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let answered = root_visitor(open_json(reply.text)?) catch { _ => fail bad_json() }
+    let format = playable_format(reply.text, video_id, quality)?
+    let url = answer_format(player, format, mut prof)?
+    if answered is .Some(visitor) { state.visitor = visitor }
+    state.saved_at = ytm.platform.unix_secs()
+    set_visitor(visitor_kind, state)
+    let stream = stream_from_response(url, reply.text, user_agent, DEFAULT_LIFETIME_SECS)?
+    prof_mark(mut prof, "resolved")
+    Resolved { stream: stream, challenged: format_challenged(format), meta: reply.meta.clone() }
+}
+
+priv fn resolve_visionos(
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    new_connection: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let player = load_player_impl(mut prof)?
+    let now = ytm.platform.unix_secs()
+    let state = get_visitor("visionos")
+    if !fresh && visitor_fresh(state, now) {
+        prof_mark(mut prof, "visitor_cache")
+    } else {
+        state.visitor = fresh_visitor()?
+        state.saved_at = now
+        set_visitor("visionos", state)
+        prof_mark(mut prof, "visitor_fetch")
+    }
+    let reply = player_visionos(video_id, player.sts, state.visitor, new_connection)?
+    prof_mark(mut prof, "player_request")
+    // A signed-out reply says nothing about the session.
+    reply.meta = SignedInMeta {}
+    use_player_reply(reply, player, video_id, quality, VISIONOS_UA, "visionos", move state, mut prof)?
+}
+
+priv fn resolve_web(
+    session: ytm.auth.Session,
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let player = load_player_impl(mut prof)?
+    let state = get_visitor("web")
+    if !fresh && visitor_fresh(state, ytm.platform.unix_secs()) {
+        prof_mark(mut prof, "web_visitor_cache")
+    } else {
+        state.visitor = fresh_visitor()?
+        prof_mark(mut prof, "visitor_fetch")
+    }
+    let reply = player_web(session, video_id, player.sts, state.visitor)?
+    prof_mark(mut prof, "player_request")
+    use_player_reply(reply, player, video_id, quality, BROWSER_UA, "web", move state, mut prof)?
+}
+
+priv fn visitor_blocked(err: Error) -> bool {
+    match err {
+        .NotPlayable { reason } => reason.contains("not a bot"),
+        _ => false,
+    }
+}
+
+/// YouTube's bot check depends on the connection: about one in four new ones gets it for most tracks,
+/// whatever the visitor ID, and the others never do. So a retry dials again, and a kept connection
+/// that got the check stays unused until the client drops it as idle.
+priv const BLOCKED_CONNECTION_SECS: u64 = 200
+
+/// Some visitor IDs also get URLs that answer 403, so an ID whose URL fails is replaced.
+priv fn resolve_signed_out(
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    must_validate: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let attempt: u64 = 1
+    let fresh_visitor_next = fresh
+    let new_connection = get_visitor("visionos").avoid_kept_until > ytm.platform.unix_secs()
+    loop {
+        let found: Option<Resolved> = try {
+            .Some(resolve_visionos(video_id, quality, fresh_visitor_next, new_connection, mut prof)?)
+        } catch {
+            err => {
+                if attempt >= VISITOR_ATTEMPTS || !visitor_blocked(err) { fail err }
+                if !new_connection {
+                    let state = get_visitor("visionos")
+                    state.avoid_kept_until = ytm.platform.unix_secs() + BLOCKED_CONNECTION_SECS
+                    set_visitor("visionos", state)
+                }
+                new_connection = true
+                fresh_visitor_next = false
+                Option.None
+            },
+        }
+        if found is .Some(r) {
+            if !must_validate || validate(r.stream) { return r }
+            set_visitor("visionos", VisitorState {})
+            fresh_visitor_next = true
+            if attempt >= VISITOR_ATTEMPTS {
+                fail Error.NoStream { id: video_id.clone(), reason: "signed-out stream failed validation" }
+            }
+        }
+        attempt += 1u64
+    }
+}
+
+priv struct Unresolved {
+    detail: str
+}
+
+/// Asks YouTube, as the session if there is one and else signed out.
+priv fn resolve_direct(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    must_validate: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Unresolved } {
+    let .Some(s) = session else {
+        return resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch { err => fail Unresolved { detail: std.text.show(err) } }
+    }
+    // Until the solver is prepared, a signed-out stream now beats a signed-in one in up to 40 s.
+    let ready = solver_ready()
+    if !ready {
+        let early: Option<Resolved> = try { .Some(resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?) } catch { _ => .None }
+        if early is .Some(hit) { return hit }
+    }
+    let web_error = try {
+        let hit = resolve_web(s, video_id, quality, fresh, mut prof)?
+        if !must_validate || validate(hit.stream) { return hit }
+        fail Error.NoStream { id: video_id.clone(), reason: "web stream failed validation" }
+    } catch {
+        err => std.text.show(err),
+    }
+    if !ready { fail Unresolved { detail: web_error } }
+    resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch {
+        err => fail Unresolved { detail: "web failed: $web_error; anon failed: ${std.text.show(err)}" },
+    }
+}
+
+priv fn stream_detailed_impl(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    must_validate: bool,
+    mut prof: Prof,
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    if !valid_video_id(video_id) { fail Error.NoStream { id: video_id.clone(), reason: "invalid video id" } }
+    if !fresh && cached_stream(video_id) is .Some(hit) {
+        prof_mark(mut prof, "url_cache")
+        return StreamResult { stream: hit, path: .Cache }
+    }
+    let direct_error = try {
+        let hit = resolve_direct(video_id, session, quality, fresh, must_validate, mut prof)?
+        return StreamResult {
+            stream: hit.stream,
+            path: if hit.challenged { .Challenge } else { .Direct },
+            set_cookies: hit.meta.set_cookies,
+            logged_in: hit.meta.logged_in,
+        }
+    } catch {
+        Unresolved { detail } => detail,
+    }
+    let fallback = ytdlp_stream(video_id, session) catch {
+        err => fail Error.NoStream { id: video_id.clone(), reason: "direct failed: $direct_error; yt-dlp failed: ${std.text.show(err)}" },
+    }
+    prof_mark(mut prof, "ytdlp")
+    StreamResult { stream: fallback, path: .YtDlp, direct_error: .Some(direct_error) }
+}
+
+pub fn stream_detailed_with_quality(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+    quality: ytm.model.AudioQuality,
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let prof = prof_start()
+    defer prof_trace("resolve id=$video_id", prof)
+    stream_detailed_impl(video_id, session, quality, false, false, mut prof)?
+}
+
+pub fn stream_detailed(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    stream_detailed_with_quality(video_id, session, .Auto)?
+}
+
+pub fn stream_fresh_with_quality(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+    quality: ytm.model.AudioQuality,
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let prof = prof_start()
+    defer prof_trace("resolve-fresh id=$video_id", prof)
+    stream_detailed_impl(video_id, session, quality, true, true, mut prof)?
+}
+
+/// Re-resolves a track, bypassing the URL cache, a fresh visitor and range validation.
+pub fn stream_fresh(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    stream_fresh_with_quality(video_id, session, .Auto)?
+}

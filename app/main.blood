@@ -3,39 +3,10 @@ namespace ytm
 /// Longer than the gap between two tracks' requests, shorter than the 240 s after which Google closes.
 const IDLE_CONNECTION_MS: u64 = 180_000u64
 
-fn parse_size(arg: str) -> (f32, f32) {
-    let parts = arg.split("x")
-    if parts.len() == 2u64 {
-        let w = std.num.parse_u64(parts[0].trim()) ?? 1120u64
-        let h = std.num.parse_u64(parts[1].trim()) ?? 740u64
-        return (w.to_f32(), h.to_f32())
-    }
-    (1120.0, 740.0)
-}
-
-fn static_snapshot(path: str, w: f32, h: f32, scene: str) -> u8 needs { ui.WindowHost } {
-    let sh = ui.Window.open(w, h, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
-    if !sh.is_open() { return 2u8 }
-    theme.set_fonts(mut sh)
-    let state = ytm.fixtures.state_for(scene)
-    let sc = ui.Scene.new<Msg>(w, h)
-    sc.invalidate()
-    let kind = ui.Scene.step_host_with(mut sc, state, mut sh, |s, mut v| draw(s, mut v))
-    let _ = ui.Window.present(mut sh, mut sc, kind, false)
-    let ok = ui.Window.screenshot(sh, path)
-    sh.close()
-    if ok { 0u8 } else { 3u8 }
-}
-
 /// VPNs, DNS filters and proxies can give YouTube's names a private address. The certificate still has to
 /// be YouTube's, so the client's default refusal of such addresses protects nothing here.
 fn web_config() -> http.ClientReactorConfig {
     http.ClientReactorConfig.default().with_idle_pool_timeout_ms(IDLE_CONNECTION_MS).with_allow_private_ips(true)
-}
-
-test "a VPN or DNS filter that uses private addresses does not cut the app off, and plain HTTP stays refused" {
-    let config = web_config()
-    assert config.allow_private_ips && !config.allow_http
 }
 
 pub fn main() -> u8 needs {
@@ -52,163 +23,34 @@ pub fn main() -> u8 needs {
     std.sys.Unix,
 } {
     let args = std.os.args()
-    let live_mode = false
-    let snap_path = ""
-    let scene: str = "demo"
-    let size: str = ""
-    let query: Option<str> = .None
-    let open_collection: Option<str> = .None
-    let smoke_id = ""
-    let bench_kind = ""
-    let bench_ids: Vec<str> = []
-    let bench_dwell = 5000u64
-    let bench_crossfade = 0u64
-    let bench_count = 0u64
-    let i: u64 = 0u64
-    while i < args.len() {
-        let arg = args[i]
-        if arg == "--live" {
-            live_mode = true
-            i += 1u64
-        } else if arg == "--smoke-play" && i + 1u64 < args.len() {
-            smoke_id = args[i + 1u64].clone()
-            i += 2u64
-        } else if (arg == "--snap" || arg == "--headless-render") && i + 1u64 < args.len() {
-            snap_path = args[i + 1u64].clone()
-            i += 2u64
-        } else if arg == "--scene" && i + 1u64 < args.len() {
-            scene = args[i + 1u64].clone()
-            i += 2u64
-        } else if arg == "--size" && i + 1u64 < args.len() {
-            size = args[i + 1u64].clone()
-            i += 2u64
-        } else if arg == "--query" && i + 1u64 < args.len() {
-            query = .Some(args[i + 1u64].clone())
-            i += 2u64
-        } else if arg == "--bench" && i + 1u64 < args.len() {
-            bench_kind = args[i + 1u64].clone()
-            i += 2u64
-        } else if arg == "--ids" && i + 1u64 < args.len() {
-            bench_ids = args[i + 1u64].split(",")
-            i += 2u64
-        } else if arg == "--dwell" && i + 1u64 < args.len() {
-            bench_dwell = std.num.parse_u64(args[i + 1u64]) ?? bench_dwell
-            i += 2u64
-        } else if arg == "--crossfade" && i + 1u64 < args.len() {
-            bench_crossfade = std.num.parse_u64(args[i + 1u64]) ?? 0u64
-            i += 2u64
-        } else if arg == "--count" && i + 1u64 < args.len() {
-            bench_count = std.num.parse_u64(args[i + 1u64]) ?? 0u64
-            i += 2u64
-        } else if arg == "--open-collection" && i + 1u64 < args.len() {
-            open_collection = .Some(args[i + 1u64].clone())
-            i += 2u64
-        } else {
-            i += 1u64
-        }
+    let launch = parse_launch(args)
+    provide { ytm.platform.Lifecycle.Live } { ytm.platform.Lifecycle.prepare() }
+    if launch.mode is .Snapshot { path, scene } {
+        return provide { ui.WindowHost } { run_snapshot(path, scene, launch.w, launch.h) }
     }
-    let (w, h) = parse_size(size)
-    provide { ytm.App.Live } {
-        set_private_umask()
-        App.prepare_process()
+    let env = std.sys.Env.snapshot()
+    if !(launch.mode is .Bench { .. }) && !ytm.system.is_command(args) && ytm.platform.start_log(ytm.model.VERSION) is .Some(log) {
+        env = env.clone().set(ytm.platform.LOG_VAR, log) catch { std.Malformed { .. } => env }
     }
-    if !snap_path.is_empty() && !live_mode {
-        return provide { ui.WindowHost } {
-            static_snapshot(snap_path, w, h, scene)
-        }
-    }
-    let env_snapshot = std.sys.Env.snapshot()
-    if bench_kind.is_empty() && !ytm.system.is_command(args) && ytm.auth.start_log(ytm.model.VERSION) is .Some(log) {
-        env_snapshot = env_snapshot.clone().set(ytm.auth.LOG_VAR, log) catch { std.Malformed { .. } => env_snapshot }
-    }
-    provide { std.sys.Env.Fixed(move env_snapshot) } {
-        provide { ytm.App.Live, ytm.system.Native.Live, ytm.system.SystemRoots } {
-        set_private_umask()
-        let cli_code = provide { std.tasks.PoolTasks } {
-            provide { http.DnsLookup } {
-                provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
-                    ytm.system.run(args)
-                }
+    provide { std.sys.Env.Fixed(move env) } {
+        provide {
+            ui.WindowHost,
+            std.tasks.PoolTasks,
+            http.DnsLookup,
+            http.Client.Reactor(web_config()),
+            Titlebar.Live,
+            ytm.js.Solver.Live,
+            ytm.offline.StreamRefresher.Live,
+            ytm.platform.Lifecycle.Live,
+            ytm.platform.Native.Live,
+            ytm.platform.SystemRoots,
+            ytm.player.Player.Live,
+        } {
+            if ytm.system.run(args) is .Some(code) { return code }
+            if launch.mode is .Window {
+                return provide { ytm.media.MediaControls.Live } { run_app(launch) }
             }
-        }
-        if cli_code is .Some(code) { return code }
-        if !bench_kind.is_empty() {
-            let plan = BenchPlan {
-                kind: bench_kind
-                ids: bench_ids
-                dwell_ms: bench_dwell
-                crossfade: bench_crossfade.to_f32()
-                count: bench_count
-                query: query
-                collection: open_collection
-            }
-            return provide { ui.WindowHost } {
-                provide { std.tasks.PoolTasks } {
-                    provide { http.DnsLookup } {
-                        provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
-                            provide { ytm.offline.StreamRefresher.Live } {
-                                provide { ytm.player.Player.Live } {
-                                    provide { ytm.mpris.MediaControls.Fake } {
-                                        run_bench(plan, w, h)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if !smoke_id.is_empty() {
-            return provide { ui.WindowHost } {
-                provide { std.tasks.PoolTasks } {
-                    provide { http.DnsLookup } {
-                        provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
-                            provide { ytm.offline.StreamRefresher.Live } {
-                            provide { ytm.player.Player.Live } {
-                                provide { ytm.mpris.MediaControls.Fake } {
-                                    run_smoke_play(smoke_id)
-                                }
-                            }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if !snap_path.is_empty() {
-            if live_mode {
-                return provide { ui.WindowHost } {
-                    provide { std.tasks.PoolTasks } {
-                        provide { http.DnsLookup } {
-                            provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
-                                provide { ytm.offline.StreamRefresher.Live } {
-                                    provide { ytm.player.Player.Live } {
-                                        provide { ytm.mpris.MediaControls.Fake } {
-                                            run_live_snap(snap_path, w, h, query, open_collection)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        provide { ui.WindowHost } {
-            provide { std.tasks.PoolTasks } {
-                provide { http.DnsLookup } {
-                    provide { http.Client.Reactor(web_config()), ytm.js.Solver.Live } {
-                        provide { ytm.offline.StreamRefresher.Live } {
-                            provide { ytm.player.Player.Live } {
-                                provide { ytm.mpris.MediaControls.Live } {
-                                    run_gui(w, h)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            provide { ytm.media.MediaControls.Fake } { run_app(launch) }
         }
     }
 }

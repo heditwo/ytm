@@ -59,28 +59,10 @@ pub fn Section.label(section: Section) -> str {
     }
 }
 
-pub fn Section.key(section: Section) -> str {
-    match section {
-        .Playlists => "playlists"
-        .Albums => "albums"
-        .Songs => "songs"
-        .Artists => "artists"
-        .Podcasts => "podcasts"
-        .Uploads => "uploads"
-    }
-}
-
 pub fn Sort.label(sort: Sort) -> str {
     match sort {
         .Recent => "Recent"
         .Name => "A–Z"
-    }
-}
-
-pub fn Sort.key(sort: Sort) -> str {
-    match sort {
-        .Recent => "recent"
-        .Name => "az"
     }
 }
 
@@ -191,115 +173,4 @@ pub fn empty_hint(s: State, section: Section) -> str {
         .Podcasts => "No podcasts yet"
         .Uploads => "No uploads yet"
     }
-}
-
-test "update switches section locally" {
-    let s = fixture_library_page()
-    let out = update(mut s, Msg.SelectSection { section: .Artists })
-    assert s.section == .Artists
-    assert out is .None
-}
-
-test "update changes sort and reports it once" {
-    let s = fixture_library_page()
-    match update(mut s, Msg.SelectSort { sort: .Name }) {
-        .Some(.ChangeSort { sort }) => assert sort == .Name,
-        _ => assert false,
-    }
-    assert s.sort == .Name
-    assert update(mut s, Msg.SelectSort { sort: .Name }) is .None
-    assert update(mut s, Msg.SelectSort { sort: .Recent }) is .Some(.ChangeSort { sort: .Recent })
-    assert s.sort == .Recent
-}
-
-test "update forwards open and play intents" {
-    let s = fixture_library_page()
-    match update(mut s, Msg.OpenCollection { id: "PL_night", kind: .Playlist }) {
-        .Some(.OpenCollection { id, kind }) => {
-            assert id == "PL_night"
-            assert kind == .Playlist
-        }
-        _ => assert false,
-    }
-    match update(mut s, Msg.OpenArtist { id: "UC_daft", name: "Daft Punk" }) {
-        .Some(.OpenArtist { id, name }) => {
-            assert id == "UC_daft"
-            assert name == "Daft Punk"
-        }
-        _ => assert false,
-    }
-    match update(mut s, Msg.PlayTrack { id: s.library.songs[0].id.clone() }) {
-        .Some(.PlayTrack { id }) => assert id == "a",
-        _ => assert false,
-    }
-}
-
-test "update validates play indexes per list" {
-    let s = fixture_library_page()
-    assert s.library.songs.len() == 8
-    match update(mut s, Msg.PlayAt { list: .Songs, index: 7 }) {
-        .Some(.PlayAt { list, index }) => {
-            assert list == .Songs
-            assert index == 7
-        }
-        _ => assert false,
-    }
-    assert update(mut s, Msg.PlayAt { list: .Songs, index: 8 }) is .None
-    assert update(mut s, Msg.PlayAt { list: .Uploads, index: 0 }) is .None
-
-    let liked = fixture_library()
-    assert liked.liked
-    match update(mut liked, Msg.PlayAt { list: .Liked, index: 1 }) {
-        .Some(.PlayAt { list, index }) => {
-            assert list == .Liked
-            assert index == 1
-        }
-        _ => assert false,
-    }
-}
-
-test "update load more emits intent" {
-    let s = fixture_library_page()
-    assert update(mut s, Msg.LoadMore) is .Some(.LoadMore)
-}
-
-test "sorting keeps recent order and sorts names alphabetically" {
-    let s = fixture_library_page()
-    let recent = ordered_collections(s.library.playlists, .Recent)
-    assert recent[0].id == "PL_late_night"
-    let named = ordered_collections(s.library.playlists, .Name)
-    assert named[0].id == "PL_focus"
-
-    let titles: Vec<ytm.model.Track> = [
-        ytm.model.Track { id: "2", title: "zebra", artists: "A" },
-        ytm.model.Track { id: "1", title: "Apple", artists: "A" },
-    ]
-    let sorted_tracks = ordered_tracks(titles, .Name)
-    assert sorted_tracks[0].id == "1"
-
-    let artists: Vec<ytm.model.ArtistSummary> = [
-        ytm.model.ArtistSummary { id: "u2", name: "zed" },
-        ytm.model.ArtistSummary { id: "u1", name: "Adele" },
-    ]
-    let sorted_artists = ordered_artists(artists, .Name)
-    assert sorted_artists[0].id == "u1"
-}
-
-test "empty hints follow section and loading" {
-    let s = State {}
-    assert empty_hint(s, .Playlists) == "No playlists yet"
-    assert empty_hint(s, .Uploads) == "No uploads yet"
-    let loading_state = State { loading: true }
-    assert empty_hint(loading_state, .Songs) == "Loading…"
-}
-
-
-test "a long list draws only the rows on screen" {
-    let top = visible_rows(0.0, 5000u64, 56.0, 560.0)
-    assert top.at.first == 0u64
-    assert top.at.end < 16u64
-    let bottom = visible_rows(1.0e9, 5000u64, 56.0, 560.0)
-    assert bottom.at.end == 5000u64
-    assert bottom.at.end - bottom.at.first < 16u64
-    assert visible_rows(50.0, 3u64, 56.0, 560.0).max == 0.0
 }

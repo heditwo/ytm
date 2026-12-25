@@ -1,0 +1,92 @@
+/// Finds songs and collections anywhere in the state by their id.
+namespace ytm
+
+/// Past the end means at the end.
+fn insert_at<T>(mut list: Vec<T>, at: u64, move item: T) {
+    list.insert(if at < list.len() { at } else { list.len() }, move item) catch { std.NotFound { .. } => () }
+}
+
+fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
+    for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn find_in_tracks(tracks: Vec<ytm.model.Track>, id: str) -> Option<ytm.model.Track> {
+    for t in tracks { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
+
+fn find_in_collections(items: Vec<ytm.model.Collection>, id: str) -> Option<ytm.model.Collection> {
+    for c in items { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+priv fn find_track_on_shelves(shelves: Vec<ytm.model.Shelf>, id: str) -> Option<ytm.model.Track> {
+    for shelf in shelves {
+        for item in shelf.items { if item is .Song(t) && t.id == id { return .Some(t.clone()) } }
+    }
+    .None
+}
+
+priv fn find_collection_on_shelves(shelves: Vec<ytm.model.Shelf>, id: str) -> Option<ytm.model.Collection> {
+    for shelf in shelves {
+        for item in shelf.items { if item is .Coll(c) && c.id == id { return .Some(c.clone()) } }
+    }
+    .None
+}
+
+fn find_track(s: AppState, id: str) -> Option<ytm.model.Track> {
+    if find_in_tracks(s.playback.queue, id) is .Some(t) { return .Some(t) }
+    if find_in_tracks(s.collection_tracks, id) is .Some(t) { return .Some(t) }
+    if find_in_tracks(s.liked_list, id) is .Some(t) { return .Some(t) }
+    if find_in_tracks(s.browse_tracks, id) is .Some(t) { return .Some(t) }
+    if s.results is .Some(found) {
+        if find_in_tracks(found.songs, id) is .Some(t) { return .Some(t) }
+        if find_in_tracks(found.videos, id) is .Some(t) { return .Some(t) }
+    }
+    if find_track_on_shelves(s.shelves, id) is .Some(t) { return .Some(t) }
+    for d in s.downloads.tracks { if d.track.id == id { return .Some(d.track.clone()) } }
+    if s.artist_page is .Some(page) {
+        if find_in_tracks(page.tracks, id) is .Some(t) { return .Some(t) }
+        if find_in_tracks(page.videos, id) is .Some(t) { return .Some(t) }
+    }
+    if s.library_data is .Some(data) {
+        if find_in_tracks(data.songs, id) is .Some(t) { return .Some(t) }
+        if find_in_tracks(data.upload_tracks, id) is .Some(t) { return .Some(t) }
+    }
+    if find_track_on_shelves(s.explore_shelves, id) is .Some(t) { return .Some(t) }
+    if find_track_on_shelves(s.genre_shelves, id) is .Some(t) { return .Some(t) }
+    if s.results is .Some(found) && found.top_result is .Some(.Song { track }) && track.id == id { return .Some(track.clone()) }
+    .None
+}
+
+fn find_collection(s: AppState, id: str) -> Option<ytm.model.Collection> {
+    if s.collection is .Some(c) && c.id == id { return .Some(c.clone()) }
+    if find_in_collections(s.saved, id) is .Some(c) { return .Some(c) }
+    if s.results is .Some(found) {
+        if find_in_collections(found.albums, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(found.playlists, id) is .Some(c) { return .Some(c) }
+        if found.top_result is .Some(.Album { collection }) && collection.id == id { return .Some(collection.clone()) }
+        if found.top_result is .Some(.Playlist { collection }) && collection.id == id { return .Some(collection.clone()) }
+    }
+    if find_collection_on_shelves(s.shelves, id) is .Some(c) { return .Some(c) }
+    if find_collection_on_shelves(s.explore_shelves, id) is .Some(c) { return .Some(c) }
+    if find_collection_on_shelves(s.genre_shelves, id) is .Some(c) { return .Some(c) }
+    if s.artist_page is .Some(page) {
+        if find_in_collections(page.albums, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(page.singles, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(page.featured, id) is .Some(c) { return .Some(c) }
+    }
+    if s.library_data is .Some(data) {
+        if find_in_collections(data.playlists, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(data.albums, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(data.podcasts, id) is .Some(c) { return .Some(c) }
+        if find_in_collections(data.upload_albums, id) is .Some(c) { return .Some(c) }
+    }
+    for d in s.downloads.collections { if d.collection.id == id { return .Some(d.collection.clone()) } }
+    .None
+}
+
+fn current_collection_id(s: AppState) -> str {
+    match s.collection { .Some(c) => c.id.clone(), .None => "" }
+}

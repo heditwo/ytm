@@ -1,0 +1,54 @@
+namespace ytm.theme
+
+pub const TRACK_ROW_H: f32 = 56.0
+pub const TRACK_ROW_COVER: f32 = 40.0
+
+pub fn track_row_box<Msg>(mut v: ui.View<Msg>) -> ui.Box {
+    ui.Box {
+        w: .Fill
+        h: .Fixed { pt: TRACK_ROW_H }
+        pad: ui.Insets.xy(8.0, 0.0)
+        gap: 12.0
+        align: .Center
+        style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(palette().hover), radius: 8.0 })
+    }
+}
+
+/// Title and credits of a track, cut to `w` points. The playing track has an accent title.
+pub fn track_row_text<Msg>(mut v: ui.View<Msg>, title: str, credits: str, playing: bool, w: f32) {
+    let pal = palette()
+    v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+        fitted_label(mut v, title, font(13.0, 400u16), if playing { pal.accent } else { pal.text }, w)
+        fitted_label(mut v, credits, font(12.0, 500u16), pal.text_secondary, w)
+    })
+}
+
+/// "Artists • Album", or only the part that is known.
+pub fn credits_text(artists: str, album: Option<str>) -> str {
+    let out = artists.clone()
+    if album is .Some(name) {
+        if !out.is_empty() { out.push(" • ") }
+        out.push(name)
+    }
+    out
+}
+
+/// The "…" of a row. It shows only while the pointer is on the row.
+pub fn row_menu_button<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
+    let button_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(palette().hover), radius: 14.0 })
+    click_col(
+        mut v,
+        "track-menu-button",
+        ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: button_st },
+        move msg,
+        |mut v| {
+            let st = v.style(ui.Style {
+                font: font(13.0, 500u16)
+                color: .Some(ui.Color.clear())
+                hover_color: .Some(palette().text_secondary)
+                inherit_hover: true
+            })
+            v.label_styled("…", st)
+        },
+    )
+}

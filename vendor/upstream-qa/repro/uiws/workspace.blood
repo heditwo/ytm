@@ -1,1 +1,0 @@
-Workspace { members: ["pkg/ui", "pkg/ui/app", "pkg/ui.authority", "pkg/ui.doc", "pkg/ui.handoff", "pkg/ui.render_plan", "pkg/ui.tokens", "pkg/repro", "pkg/repro_k", "pkg/repro_h", "pkg/repro_m", "pkg/helper", "pkg/repro_o"] }

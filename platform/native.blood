@@ -1,0 +1,145 @@
+/// Win32 calls that std.sys does not cover: Start menu shortcuts, the uninstall registry entry,
+/// Discord's named pipe and WinHTTP downloads.
+namespace ytm.platform
+
+/// `windows/native.c` locks its pipe and sets up COM per call, so any thread can call it.
+pub shareable extern service WinSys {
+    @target(os = "windows")
+    fn create_shortcut(path: [u8], target: [u8], dir: [u8], description: [u8], app_id: [u8]) -> i32 = "ytm_win_create_shortcut"
+    @target(os = "windows")
+    fn reg_set(key: [u8], name: [u8], value: [u8]) -> i32 = "ytm_win_reg_set"
+    @target(os = "windows")
+    fn reg_delete(key: [u8]) -> i32 = "ytm_win_reg_delete"
+    @target(os = "windows")
+    fn pipe_connect(path: [u8]) -> i32 = "ytm_win_pipe_connect"
+    @target(os = "windows")
+    fn pipe_disconnect() = "ytm_win_pipe_disconnect"
+    @target(os = "windows")
+    fn pipe_write(bytes: [u8], timeout_ms: u32) -> i32 = "ytm_win_pipe_write"
+    @target(os = "windows")
+    fn pipe_receive(mut out: [u8]) -> i32 = "ytm_win_pipe_receive"
+    @target(os = "windows")
+    fn fetch(url: [u8], agent: [u8], accept: [u8], max_bytes: u64, mut body: u64, mut len: u64) -> i32 = "ytm_win_fetch"
+    @target(os = "windows")
+    fn fetch_copy(body: u64, mut out: [u8]) = "ytm_win_fetch_copy"
+    @target(os = "windows")
+    fn fetch_free(body: u64) = "ytm_win_fetch_free"
+}
+
+priv const NOT_WINDOWS: i32 = -1i32
+priv const PIPE_TIMEOUT_MS: u32 = 5_000u32
+/// The size of the shim's read buffer.
+priv const PIPE_CHUNK: u64 = 4_096u64
+
+/// Windows integration behind one service; every operation fails on other systems.
+pub shareable service Native {
+    /// Writes a .lnk file. 0 on success, else an HRESULT.
+    fn create_shortcut(shortcut: Shortcut) -> i32
+    /// Sets a string value under HKEY_CURRENT_USER. 0 on success, else a Win32 error.
+    fn reg_set(key: str, name: str, value: str) -> i32
+    /// Removes a key under HKEY_CURRENT_USER. 0 when it is gone, else a Win32 error.
+    fn reg_delete(key: str) -> i32
+    /// Opens the process-wide pipe connection, replacing the previous one.
+    fn pipe_connect(path: str) -> bool
+    fn pipe_disconnect()
+    /// Writes all of `bytes`, or fails after a timeout.
+    fn pipe_write(bytes: [u8]) -> bool
+    /// Appends what has arrived, without waiting for more; false once the pipe is closed.
+    fn pipe_receive(mut into: std.bytes.Bytes) -> bool
+    /// GETs `url` with redirects, the system proxy and Windows' own TLS.
+    fn fetch(url: str, user_agent: str, accept: str, max_bytes: u64) -> Fetched
+}
+
+pub struct Fetched {
+    /// HTTP status, or a negative Win32 error when there was no reply.
+    pub status: i32
+    pub body: Vec<u8>
+}
+
+pub struct Shortcut {
+    pub path: str
+    pub target: str
+    pub dir: str
+    pub description: str
+    pub app_id: str
+}
+
+pub layer Native.Live: Native needs { WinSys } {
+    fn create_shortcut(shortcut: Shortcut) -> i32 {
+        if std.os.target() is .Windows {
+            return WinSys.create_shortcut(
+                std.bytes.of_str(shortcut.path),
+                std.bytes.of_str(shortcut.target),
+                std.bytes.of_str(shortcut.dir),
+                std.bytes.of_str(shortcut.description),
+                std.bytes.of_str(shortcut.app_id),
+            )
+        }
+        NOT_WINDOWS
+    }
+    fn reg_set(key: str, name: str, value: str) -> i32 {
+        if std.os.target() is .Windows {
+            return WinSys.reg_set(std.bytes.of_str(key), std.bytes.of_str(name), std.bytes.of_str(value))
+        }
+        NOT_WINDOWS
+    }
+    fn reg_delete(key: str) -> i32 {
+        if std.os.target() is .Windows { return WinSys.reg_delete(std.bytes.of_str(key)) }
+        NOT_WINDOWS
+    }
+    fn pipe_connect(path: str) -> bool {
+        if std.os.target() is .Windows { return WinSys.pipe_connect(std.bytes.of_str(path)) != 0i32 }
+        false
+    }
+    fn pipe_disconnect() {
+        if std.os.target() is .Windows { WinSys.pipe_disconnect() }
+    }
+    fn pipe_write(bytes: [u8]) -> bool {
+        if std.os.target() is .Windows {
+            let at = 0u64
+            while at < bytes.len() {
+                let n = WinSys.pipe_write(bytes[at..bytes.len()], PIPE_TIMEOUT_MS)
+                if n <= 0i32 { return false }
+                at += n.to_u64()
+            }
+            return true
+        }
+        false
+    }
+    fn pipe_receive(mut into: std.bytes.Bytes) -> bool {
+        if std.os.target() is .Windows {
+            let chunk = std.bytes.Bytes.zeroed(PIPE_CHUNK)
+            loop {
+                let out = chunk.slice_mut(0u64, PIPE_CHUNK)
+                let n = WinSys.pipe_receive(mut out)
+                if n < 0i32 { return false }
+                if n == 0i32 { return true }
+                into.push_bytes(chunk.view_range(0u64, n.to_u64()))
+            }
+        }
+        false
+    }
+    fn fetch(url: str, user_agent: str, accept: str, max_bytes: u64) -> Fetched {
+        if std.os.target() is .Windows {
+            let body = 0u64
+            let len = 0u64
+            let status = WinSys.fetch(
+                std.bytes.of_str(url),
+                std.bytes.of_str(user_agent),
+                std.bytes.of_str(accept),
+                max_bytes,
+                mut body,
+                mut len,
+            )
+            if body == 0u64 { return Fetched { status, body: [] } }
+            let copy = std.bytes.Bytes.zeroed(len)
+            if len > 0u64 {
+                let out = copy.slice_mut(0u64, len)
+                WinSys.fetch_copy(body, mut out)
+            }
+            WinSys.fetch_free(body)
+            return Fetched { status, body: std.bytes.Bytes.into_vec(move copy) }
+        }
+        Fetched { status: NOT_WINDOWS, body: [] }
+    }
+}

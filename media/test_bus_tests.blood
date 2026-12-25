@@ -1,0 +1,302 @@
+/// A private D-Bus and the tools that watch and call the media controls on it.
+namespace ytm.media
+
+/// How long a test waits for another process before it fails. Only a test that fails takes this long.
+priv const PATIENCE_NS: u64 = 20_000_000_000u64
+
+priv struct TestBus {
+    address: str
+    pid: u64
+}
+
+priv struct CallResult {
+    ok: bool
+    status: str
+    stdout: str
+    stderr: str
+}
+
+priv fn start_test_bus() -> Option<TestBus> needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-daemon")
+    std.sys.arg(mut cmd, "--session")
+    std.sys.arg(mut cmd, "--fork")
+    std.sys.arg(mut cmd, "--print-address=1")
+    std.sys.arg(mut cmd, "--print-pid=1")
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 { return .None }
+    let pid = std.num.parse_u64(lines[1].trim()) ?? 0
+    if pid == 0 { return .None }
+    .Some(TestBus { address: lines[0].clone(), pid })
+}
+
+priv fn stop_test_bus(bus: TestBus) needs { std.sys.Process, std.sys.Clock } {
+    if bus.pid > 0 {
+        kill_quiet(bus.pid)
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn kill_quiet(pid: u64) needs { std.sys.Process } {
+    let _ = try {
+        std.sys.Process.kill(pid, 15)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+priv fn test_dir(name: str) -> str needs { std.sys.Process } {
+    "/tmp/opencode/mpris-${std.sys.Process.pid()}-$name"
+}
+
+priv fn make_test_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn cleanup_dir(dir: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("rm")
+    std.sys.arg(mut cmd, "-rf")
+    std.sys.arg(mut cmd, dir)
+    let _ = try {
+        let _out = std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn drain_commands(mut cmds: Vec<Command>) needs { MediaControls } {
+    loop {
+        let c = MediaControls.poll()
+        if c is .Some(cmd) {
+            cmds.push(cmd)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn drive_busctl(
+    dir: str,
+    address: str,
+    args: [str],
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let rc = "$dir/rc"
+    let out = "$dir/out"
+    let err = "$dir/err"
+    let line = "rm -f $rc $rc.tmp; (busctl --address=$address"
+    for a in args {
+        line.push(" ")
+        line.push(a)
+    }
+    line.push(" >$out 2>$err; printf '%d' \"$?\" > $rc.tmp; mv -f $rc.tmp $rc) </dev/null >/dev/null 2>&1 &")
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    let launched = try {
+        std.sys.Process.run_status(sh)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !launched {
+        return CallResult { ok: false, status: "-1", stdout: "", stderr: "spawn failed" }
+    }
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        drain_commands(mut cmds)
+        if std.sys.Fs.exists(rc) ?? false { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    drain_commands(mut cmds)
+    let status = std.sys.Fs.read_text(rc) ?? "missing"
+    let stdout = std.sys.Fs.read_text(out) ?? ""
+    let stderr = std.sys.Fs.read_text(err) ?? ""
+    CallResult { ok: status == "0", status, stdout, stderr }
+}
+
+priv fn json_data_u64(s: str) -> u64 {
+    let at = s.find("\"data\":") catch { NotFound { .. } => return 0 }
+    let i = at + 7
+    let value: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if b < 48 || b > 57 { break }
+        value = value * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    value
+}
+
+priv fn get_prop(
+    dir: str,
+    address: str,
+    iface: str,
+    prop: str,
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    drive_busctl(dir, address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", iface.clone(), prop.clone()], mut cmds)
+}
+
+priv fn set_prop(
+    dir: str,
+    address: str,
+    iface: str,
+    prop: str,
+    sig: str,
+    value: str,
+    mut cmds: Vec<Command>,
+) -> CallResult needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    drive_busctl(dir, address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set", "ssv", iface.clone(), prop.clone(), sig.clone(), "--", value.clone()], mut cmds)
+}
+
+priv struct Monitor {
+    dir: str
+    address: str
+    pid: u64
+    out: str
+}
+
+/// Sends a signal of the tests' own, `ytm.Test.<name>`.
+priv fn send_marker(address: str, name: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-send")
+    for a in ["--bus=$address", "--type=signal", "/ytm/test", "ytm.Test.$name"] { std.sys.arg(mut cmd, a) }
+    let _ = try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Starts dbus-monitor and returns once it reports signals.
+priv fn start_monitor(dir: str, address: str) -> Monitor needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let out = "$dir/mon.out"
+    let errf = "$dir/mon.err"
+    let pidf = "$dir/mon.pid"
+    let line = "stdbuf -oL dbus-monitor --address ${address} >$out 2>$errf & echo $! > $pidf"
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    let _ = try {
+        let _o = std.sys.Process.run_status(sh)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while !(std.sys.Fs.read_text(out) ?? "").contains("member=Ready") && std.sys.Clock.now() < deadline {
+        send_marker(address, "Ready")
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let pid = std.num.parse_u64((std.sys.Fs.read_text(pidf) ?? "0").trim()) ?? 0
+    Monitor { dir: dir.clone(), address: address.clone(), pid, out }
+}
+
+priv fn monitor_text(m: Monitor) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(m.out) ?? ""
+}
+
+/// What the monitor saw up to now, including every signal that the app sent before the call. The app's
+/// reply to a request passes the bus after its signals, and the marker after the reply.
+priv fn signals_until(m: Monitor, name: str, mut cmds: Vec<Command>) -> str needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let _ = get_prop(m.dir, m.address, "org.mpris.MediaPlayer2", "Identity", mut cmds)
+    send_marker(m.address, name)
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let text = monitor_text(m)
+        if text.contains("member=$name\n") { return text }
+        if std.sys.Clock.now() >= deadline { return "no marker $name" }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    ""
+}
+
+priv fn stop_monitor(m: Monitor) needs { std.sys.Process } {
+    if m.pid > 0 { kill_quiet(m.pid) }
+}
+
+priv fn count_occurrences(s: str, needle: str) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        if at > s.len() { break }
+        let found = s.find_from(needle, at) catch { NotFound { .. } => break }
+        count += 1
+        at = found + needle.len()
+    }
+    count
+}
+
+priv fn seeked_values(s: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let at: u64 = 0
+    loop {
+        if at > s.len() { break }
+        let m = s.find_from("member=Seeked", at) catch { NotFound { .. } => break }
+        let ipos = s.find_from("int64 ", m + 13) catch { NotFound { .. } => break }
+        let start = ipos + 6
+        let i = start
+        if i < s.len() && s.byte(i) == 45u8 { i += 1 }
+        loop {
+            if i >= s.len() { break }
+            let b = s.byte(i)
+            if b < 48u8 || b > 57u8 { break }
+            i += 1
+        }
+        let v = std.num.parse_i64(s[start..i]) ?? -1
+        out.push(v)
+        at = m + 13
+    }
+    out
+}
+
+priv fn start_bus_at(address: str) -> Option<TestBus> needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-daemon")
+    std.sys.arg(mut cmd, "--session")
+    std.sys.arg(mut cmd, "--fork")
+    std.sys.arg(mut cmd, "--address=$address")
+    std.sys.arg(mut cmd, "--print-address=1")
+    std.sys.arg(mut cmd, "--print-pid=1")
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 { return .None }
+    let pid = std.num.parse_u64(lines[1].trim()) ?? 0
+    if pid == 0 { return .None }
+    .Some(TestBus { address: address.clone(), pid })
+}
+
+priv fn json_data_number(s: str) -> f64 {
+    let at = s.find("\"data\":") catch { NotFound { .. } => return -1.0 }
+    let i = at + 7
+    let start = i
+    loop {
+        if i >= s.len() { break }
+        let b = s.byte(i)
+        if (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 101u8 || b == 69u8 || b == 43u8 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i <= start { return -1.0 }
+    std.num.parse_f64(s[start..i]) ?? -1.0
+}
+
+fn sample_track() -> ytm.model.Track {
+    ytm.model.Track {
+        id: "dQw4w9WgXcQ",
+        title: "Harder, Better, Faster, Stronger",
+        artists: "Daft Punk, Romanthony",
+        album: .Some("Discovery"),
+        duration: .Some(224),
+        cover: .Some("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"),
+    }
+}

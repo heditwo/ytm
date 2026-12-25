@@ -1,5 +1,5 @@
 Workspace {
-    members: ["app", "model", "js", "innertube", "auth", "player", "mpris", "offline", "system", "theme", "views/*", "bench/*", "vendor/*"]
+    members: ["app", "model", "platform", "auth", "js", "innertube", "offline", "player", "media", "discord", "system", "theme", "views/*", "bench/*", "vendor/*"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

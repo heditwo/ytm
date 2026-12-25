@@ -1,0 +1,62 @@
+/// What `update/` asks the worker lanes and the player to do.
+namespace ytm
+
+pub enum Job {
+    Home { seq: u64, session: Option<ytm.auth.Session> }
+    Search { seq: u64, query: str, session: Option<ytm.auth.Session> }
+    ResolveStream { gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool }
+    Artwork { key: str }
+    Library { seq: u64, session: ytm.auth.Session }
+    Collection { seq: u64, id: str, session: Option<ytm.auth.Session> }
+    TrackPage { token: str, session: Option<ytm.auth.Session> }
+    SearchFilter { seq: u64, query: str, filter: SearchFilter, session: Option<ytm.auth.Session> }
+    Artist { seq: u64, id: str, session: Option<ytm.auth.Session> }
+    Explore { seq: u64, session: Option<ytm.auth.Session> }
+    Genre { seq: u64, id: str, session: Option<ytm.auth.Session> }
+    LibraryData { seq: u64, session: ytm.auth.Session }
+    Lyrics { seq: u64, track_id: str, session: Option<ytm.auth.Session> }
+    Recent { seq: u64 }
+    Liked { seq: u64, session: ytm.auth.Session }
+    RecordPlay { track: ytm.model.Track }
+    Autoplay { seq: u64, video_id: str, session: Option<ytm.auth.Session> }
+    Suggestions { seq: u64, query: str }
+    DownloadTrack { track: ytm.model.Track }
+    DownloadCollection { collection: ytm.model.Collection, tracks: Vec<ytm.model.Track> }
+    RemoveDownload { id: str }
+    RemoveCollectionDownload { id: str }
+    RefreshDownloads
+    Keep { id: str }
+    RefreshCache { limit: u64 }
+    ClearCache
+    CheckUpdates
+    InstallUpdate
+    OpenUrl { url: str }
+    OpenDataFolder
+    OpenLog
+    WarmPlayer
+    ReloadAuth
+    SignInBrowser
+    SignOutCleanup
+    ClearUrlCache
+    Discord { now_playing: Option<ytm.discord.DiscordNowPlaying> }
+    SetLiked { track: Option<ytm.model.Track>, id: str, liked: bool }
+    Edit { edit: LibraryEdit, epoch: u64, session: ytm.auth.Session }
+    LikedFirst { seq: u64, session: ytm.auth.Session }
+    LikedCache
+    FindAccount { seq: u64, session: ytm.auth.Session }
+    ReportStarted { seq: u64, id: str, tracking: Option<ytm.innertube.Tracking>, session: ytm.auth.Session }
+    ReportStopped { play: StoppedPlay, session: ytm.auth.Session }
+    LikedLocal { seq: u64 }
+    LibraryLocal { seq: u64 }
+}
+
+pub enum PlayerOp {
+    Load { stream: ytm.model.Stream, id: str, gen: u64 }
+    CrossfadeLoad { stream: ytm.model.Stream, id: str, gen: u64, seconds: f32 }
+    SetPaused { paused: bool }
+    Seek { seconds: f32 }
+    SetVolume { volume: f64 }
+    SetQuality { quality: ytm.model.AudioQuality }
+    SetNormalize { on: bool }
+    Stop
+}

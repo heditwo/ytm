@@ -14,10 +14,6 @@ pub struct CliError {
     pub message: str
 }
 
-priv fn now_secs() -> i64 needs { std.sys.Clock } {
-    std.time.wall_ns() / 1_000_000_000i64
-}
-
 priv fn emit(text: str) -> bool needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.with_capacity(text.len() + 1u64)
     bytes.push_str(text)
@@ -66,7 +62,7 @@ priv fn cmd_login(args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Env, std
         fail CliError { message: "usage: ytm login [cookies.txt]" }
     }
     let path = args[0u64]
-    let _ = ytm.auth.import_cookies_file_at(path, now_secs()) catch {
+    let _ = ytm.auth.import_cookies_file_at(path, ytm.platform.unix_secs().to_i64()) catch {
         ytm.auth.Error.Missing => fail CliError { message: "no YouTube cookies in ${path}" },
         ytm.auth.Error.Malformed => fail CliError { message: "not a usable cookies.txt: ${path}" },
         std.sys.IoError { kind, path: p } => fail io_failure("write", p, kind),
@@ -84,7 +80,7 @@ priv fn cmd_logout() -> str needs { std.sys.Env, std.sys.Fs } fails { CliError }
     "Signed out."
 }
 
-priv fn cmd_update(args: Vec<str>) -> str needs { Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+priv fn cmd_update(args: Vec<str>) -> str needs { ytm.platform.Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
     if args.len() > 0u64 {
         fail CliError { message: "usage: ytm update (unexpected argument \"${args[0u64]}\"))" }
     }
@@ -98,7 +94,7 @@ priv fn cmd_update(args: Vec<str>) -> str needs { Native, http.Client, std.sys.C
     if current_install_mode() is InstallMode.NotifyOnly {
         return "Update ${release.version} available: ${release.notes_url}"
     }
-    let exe = ytm.auth.exe_path() ?? fail CliError { message: "Couldn't find the ytm executable" }
+    let exe = ytm.platform.exe_path() ?? fail CliError { message: "Couldn't find the ytm executable" }
     note("Updating ytm ${current_version()} to ${release.version}…")
     download_and_install(release, exe) catch {
         UpdateError { message } => fail CliError { message },
@@ -106,7 +102,7 @@ priv fn cmd_update(args: Vec<str>) -> str needs { Native, http.Client, std.sys.C
     "Update ${release.version} installed. Restart ytm."
 }
 
-priv fn cmd_install(args: Vec<str>) -> str needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+priv fn cmd_install(args: Vec<str>) -> str needs { ytm.platform.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
     if args.len() > 0u64 {
         fail CliError { message: "usage: ytm install (unexpected argument \"${args[0u64]}\"))" }
     }
@@ -126,7 +122,7 @@ priv fn cmd_install(args: Vec<str>) -> str needs { Native, std.sys.Clock, std.sy
     "Installed to ${bin}.\nAdd ~/.local/bin to PATH."
 }
 
-priv fn cmd_uninstall(args: Vec<str>) -> str needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+priv fn cmd_uninstall(args: Vec<str>) -> str needs { ytm.platform.Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
     let purge = false
     for arg in args {
         if arg == "--purge" {
@@ -146,7 +142,6 @@ priv fn cmd_uninstall(args: Vec<str>) -> str needs { Native, std.sys.Env, std.sy
     if purge { "Uninstalled ytm. Data removed." } else { "Uninstalled ytm. Data kept." }
 }
 
-/// Runs a subcommand and returns its exit code; None starts the app.
 /// Whether `args` name a subcommand, which starts no app.
 pub fn is_command(args: Vec<str>) -> bool {
     let first = args.get_cloned(0u64) ?? return false
@@ -154,10 +149,11 @@ pub fn is_command(args: Vec<str>) -> bool {
     false
 }
 
+/// Runs a subcommand and returns its exit code; None starts the app.
 pub fn run(args: Vec<str>) -> Option<u8>
-    needs { Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } {
+    needs { ytm.platform.Native, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, http.HostLookup } {
     if std.os.target() is .Windows {
-        if ytm.auth.exe_dir() is Option.Some(dir) { let _ = cleanup_old_files(dir) }
+        if ytm.platform.exe_dir() is Option.Some(dir) { let _ = cleanup_old_files(dir) }
     }
     if args.len() == 0u64 { return Option.None }
     let first = args[0u64].clone()

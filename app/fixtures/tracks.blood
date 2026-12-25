@@ -1,0 +1,130 @@
+/// Example tracks, and short ways to write tracks and collections.
+namespace ytm.fixtures
+
+fn track(id: str, title: str, artists: str, secs: u32) -> ytm.model.Track {
+    ytm.model.Track {
+        id: id.clone()
+        title: title.clone()
+        artists: artists.clone()
+        duration: .Some(secs)
+    }
+}
+
+fn linked_track(
+    id: str,
+    title: str,
+    artists: [(str, str)],
+    album: str,
+    album_id: str,
+    secs: u32,
+) -> ytm.model.Track {
+    let names: str = ""
+    let links: Vec<ytm.model.ArtistLink> = []
+    for i in 0..artists.len() {
+        if i > 0u64 { names.push(", ") }
+        names.push(artists[i].1)
+        links.push(ytm.model.ArtistLink { id: .Some(artists[i].0.clone()), name: artists[i].1.clone() })
+    }
+    let album_opt: Option<str> = if album.is_empty() { .None } else { .Some(album.clone()) }
+    let album_id_opt: Option<str> = if album_id.is_empty() { .None } else { .Some(album_id.clone()) }
+    ytm.model.Track {
+        id: id.clone()
+        title: title.clone()
+        artists: names
+        artist_links: links
+        album: album_opt
+        album_id: album_id_opt
+        duration: .Some(secs)
+    }
+}
+
+fn collection(id: str, kind: ytm.model.CollectionKind, title: str, subtitle: str) -> ytm.model.Collection {
+    ytm.model.Collection { id: id.clone(), kind, title: title.clone(), subtitle: subtitle.clone() }
+}
+
+fn take_tracks(tracks: Vec<ytm.model.Track>, n: u64) -> Vec<ytm.model.Track> {
+    let out = tracks.clone()
+    out.truncate(n)
+    out
+}
+
+fn coll_items(cols: Vec<ytm.model.Collection>) -> Vec<ytm.model.ShelfItem> {
+    let out: Vec<ytm.model.ShelfItem> = []
+    for c in cols {
+        out.push(ytm.model.ShelfItem.Coll(c.clone()))
+    }
+    out
+}
+
+fn track_items(tracks: Vec<ytm.model.Track>) -> Vec<ytm.model.ShelfItem> {
+    let out: Vec<ytm.model.ShelfItem> = []
+    for t in tracks {
+        out.push(ytm.model.ShelfItem.Song(t.clone()))
+    }
+    out
+}
+
+fn daft_linked_tracks() -> Vec<ytm.model.Track> {
+    [
+        linked_track("a", "One More Time", [("UC_daft", "Daft Punk")], "Discovery", "MPREb_discovery", 320u32),
+        linked_track(
+            "b",
+            "Harder, Better, Faster, Stronger",
+            [("UC_daft", "Daft Punk")],
+            "Discovery",
+            "MPREb_discovery",
+            224u32,
+        ),
+        linked_track(
+            "c",
+            "Instant Crush (feat. Julian Casablancas)",
+            [("UC_daft", "Daft Punk"), ("UC_julian", "Julian Casablancas")],
+            "Random Access Memories",
+            "MPREb_ram",
+            337u32,
+        ),
+        linked_track("d", "Around the World", [("UC_daft", "Daft Punk")], "Homework", "MPREb_homework", 429u32),
+        linked_track("e", "Digital Love", [("UC_daft", "Daft Punk")], "Discovery", "MPREb_discovery", 301u32),
+        linked_track("f", "Veridis Quo", [("UC_daft", "Daft Punk")], "Discovery", "MPREb_discovery", 345u32),
+        linked_track(
+            "g",
+            "Something About Us",
+            [("UC_daft", "Daft Punk")],
+            "Discovery",
+            "MPREb_discovery",
+            232u32,
+        ),
+        linked_track(
+            "h",
+            "Get Lucky (feat. Pharrell Williams)",
+            [("UC_daft", "Daft Punk"), ("UC_pharrell", "Pharrell Williams"), ("UC_nile", "Nile Rodgers")],
+            "Random Access Memories",
+            "MPREb_ram",
+            369u32,
+        ),
+    ]
+}
+
+fn quick_picks() -> Vec<ytm.model.Track> {
+    [
+        track("a", "One More Time", "Daft Punk", 320u32),
+        track("b", "Harder, Better, Faster, Stronger", "Daft Punk", 224u32),
+        track("c", "Instant Crush (feat. Julian Casablancas)", "Daft Punk, Julian Casablancas", 337u32),
+        track("d", "Around the World", "Daft Punk", 429u32),
+        track("e", "Digital Love", "Daft Punk", 301u32),
+        track("f", "Veridis Quo", "Daft Punk", 345u32),
+        track("g", "Something About Us", "Daft Punk", 232u32),
+        track("h", "Get Lucky (feat. Pharrell Williams)", "Daft Punk, Pharrell Williams, Nile Rodgers", 369u32),
+    ]
+}
+
+fn daft_tracks() -> Vec<ytm.model.Track> { take_tracks(quick_picks(), 5u64) }
+
+fn playlist_tracks() -> Vec<ytm.model.Track> {
+    let tracks = quick_picks()
+    tracks.push(track("i", "D.A.N.C.E.", "Justice", 242u32))
+    tracks.push(track("j", "Genesis", "Justice", 234u32))
+    tracks.push(track("k", "Midnight City", "M83", 243u32))
+    tracks.push(track("l", "Time to Pretend", "MGMT", 261u32))
+    tracks
+}

@@ -1,0 +1,66 @@
+namespace ytm.theme
+
+pub const CARD_W: f32 = 176.0
+pub const CARD_H: f32 = 220.0
+pub const CARD_COVER: f32 = 160.0
+pub const CARD_GAP: f32 = 16.0
+
+pub fn card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(palette().hover), radius: 10.0 })
+}
+
+/// The card of a strip: a cover of CARD_COVER points with two lines of text below.
+pub fn card_box<Msg>(mut v: ui.View<Msg>, align: ui.Align) -> ui.Box {
+    ui.Box {
+        w: .Fixed { pt: CARD_W }
+        h: .Fixed { pt: CARD_H }
+        pad: ui.Insets.all(8.0)
+        gap: 8.0
+        align
+        style: card_style(mut v)
+    }
+}
+
+pub fn card_text<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
+    let pal = palette()
+    v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        fitted_label(mut v, title, font(13.5, 550u16), pal.text, w)
+        fitted_label(mut v, subtitle, font(12.0, 500u16), pal.text_secondary, w)
+    })
+}
+
+/// The text of a card with a round cover.
+pub fn card_text_centered<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
+    let pal = palette()
+    v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+        let title_font = font_aligned(13.5, 550u16, .Center)
+        let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
+        v.text_box("title", fit_text(mut v, title, title_font, w), .Fill, .Hug, title_st)
+        let sub_font = font_aligned(12.0, 500u16, .Center)
+        let sub_st = v.style(ui.Style { font: sub_font, color: .Some(pal.text_secondary) })
+        v.text_box("subtitle", fit_text(mut v, subtitle, sub_font, w), .Fill, .Hug, sub_st)
+    })
+}
+
+/// A row of cards that scrolls sideways and fades out at the right edge.
+pub fn card_strip<Msg>(mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
+    v.stack("strip", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
+        v.scroll_x("scroll", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
+            v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: CARD_H }, gap: CARD_GAP }, |mut v| cards(mut v))
+        })
+        edge_fade(mut v)
+    })
+}
+
+/// Fades the right edge of the strip under it into the page.
+priv fn edge_fade<Msg>(mut v: ui.View<Msg>) {
+    v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+        let bg = palette().bg
+        let fade = v.style(ui.Style {
+            gradient: .Some(ui.Gradient { from: bg.with_alpha(0.0), to: bg, vertical: false })
+        })
+        v.rect("fade", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, style: fade })
+        v.decorative()
+    })
+    v.decorative()
+}

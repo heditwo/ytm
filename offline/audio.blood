@@ -1,144 +1,19 @@
+/// The cache of played audio, limited in size.
 namespace ytm.offline
 
 pub const DEFAULT_AUDIO_LIMIT: u64 = 2147483648u64
+const AUDIO_EXTS: [str; 2] = ["webm", "m4a"]
 pub const LOCAL_LIFETIME_SECS: u64 = 31536000u64
 pub const MAX_AUDIO_TRACK_BYTES: u64 = 536870912u64
 
 /// `~/.cache/ytm/audio`.
 pub fn audio_root() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.cache_dir(), "audio")
+    std.path.join(ytm.platform.cache_dir(), "audio")
 }
 
 /// `~/.local/share/ytm/downloads`.
 pub fn downloads_root() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.data_dir(), "downloads")
-}
-
-pub fn now_secs() -> u64 needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    if ns > 0i64 {
-        (ns / 1000000000i64).to_u64()
-    } else {
-        0u64
-    }
-}
-
-pub fn unix_ms() -> u64 needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    if ns > 0i64 { (ns / 1_000_000i64).to_u64() } else { 0u64 }
-}
-
-pub fn now_ms() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() / 1000000u64
-}
-
-/// YouTube video IDs are exactly 11 characters from [A-Za-z0-9_-]; reject anything else before using it in a file name.
-pub fn is_valid_video_id(id: str) -> bool {
-    if id.len() != 11u64 { return false }
-    let i = 0u64
-    while i < 11u64 {
-        let b = id.byte(i)
-        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8
-        if !ok { return false }
-        i += 1u64
-    }
-    true
-}
-
-pub fn safe_name(track_id: str) -> str {
-    let out = std.text.with_capacity(track_id.len())
-    for i in 0..track_id.len() {
-        let b = track_id.byte(i)
-        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 {
-            out.push_byte(b)
-        } else {
-            out.push_byte(95u8)
-        }
-    }
-    if out.len() == 0u64 {
-        out.push("_")
-    }
-    out
-}
-
-/// Audio extension from a stream URL's `mime=` query parameter.
-pub fn ext_from_url(url: str) -> str {
-    let mime = ""
-    let at = url.find("mime=") catch {
-        std.NotFound { .. } => 0u64,
-    }
-    if at > 0u64 || (url.len() >= 5u64 && url.starts_with("mime=")) {
-        let start = at + 5u64
-        let end = loop (i: u64 = start) {
-            if i >= url.len() { break i }
-            let b = url.byte(i)
-            if b == 38u8 || b == 35u8 { break i }
-            continue(i + 1u64)
-        }
-        mime = url[start..end]
-    }
-    ext_from_mime(mime)
-}
-
-pub fn ext_from_mime(mime: str) -> str {
-    if mime.contains("webm") {
-        "webm"
-    } else if mime.contains("mp4") || mime.contains("m4a") {
-        "m4a"
-    } else {
-        "webm"
-    }
-}
-
-pub fn mime_for_ext(ext: str) -> str {
-    if ext == "m4a" { "audio/mp4" } else { "audio/webm" }
-}
-
-pub fn mime_for_path(path: str) -> str {
-    if path.ends_with(".m4a") { "audio/mp4" } else { "audio/webm" }
-}
-
-pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    match std.path.parent_view(path) {
-        Option.Some(view) => {
-            let parent = view.to_owned()
-            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
-        },
-        Option.None => {},
-    }
-    let f = std.sys.AtomicFile.create(path, 0o600)?
-    std.sys.AtomicFile.write_all(f, text) catch {
-        std.sys.IoError { kind, path: p } => {
-            std.sys.AtomicFile.abort(move f)
-            fail std.sys.IoError { kind, path: p }
-        },
-    }
-    std.sys.AtomicFile.commit(move f)?
-}
-
-pub fn remove_if_exists(path: str) needs { std.sys.Fs } {
-    let exists = std.sys.Fs.exists(path) catch {
-        std.sys.IoError { .. } => false,
-    }
-    if exists {
-        let _ = std.sys.Fs.remove(path) catch {
-            std.sys.IoError { .. } => (),
-        }
-    }
-}
-
-pub fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch {
-        std.sys.IoError { .. } => return .None,
-    }
-    .Some(st.len)
-}
-
-pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch {
-        std.sys.IoError { .. } => return false,
-    }
-    st.kind is .File
+    std.path.join(ytm.platform.data_dir(), "downloads")
 }
 
 @derive(std.Json, Copy)
@@ -147,27 +22,15 @@ pub struct GainSidecar {
     pub played_at: u64 = 0u64
 }
 
-pub fn sidecar_path_for(path: str) -> u64 {
-    loop (i: u64 = path.len()) {
-        if i == 0u64 { break 0u64 }
-        let j = i - 1u64
-        if path.byte(j) == 46u8 { break j }
-        continue(j)
-    }
+/// `path` without its extension.
+pub fn stem(path: str) -> str {
+    let dot = path.rfind(".") catch { std.NotFound { .. } => 0u64 }
+    if dot == 0u64 { path.clone() } else { path[0u64..dot].clone() }
 }
 
-pub fn base_name(path: str) -> str {
-    let dot = sidecar_path_for(path)
-    let n = if dot == 0u64 { path.len() } else { dot }
-    substr(path, 0u64, n)
-}
-
+/// Where the gain and the last play of the audio file at `path` are.
 pub fn sidecar_path(path: str) -> str {
-    let base = base_name(path)
-    let out = std.text.with_capacity(base.len() + 5u64)
-    out.push(base)
-    out.push(".json")
-    out
+    "${stem(path)}.json"
 }
 
 pub fn read_sidecar(path: str) -> GainSidecar needs { std.sys.Fs } {
@@ -175,20 +38,16 @@ pub fn read_sidecar(path: str) -> GainSidecar needs { std.sys.Fs } {
         std.sys.IoError { .. } => return GainSidecar {},
         std.Malformed { .. } => return GainSidecar {},
     }
-    let parsed = std.json.decode<GainSidecar>(text) catch {
-        std.json.Bad { .. } => return GainSidecar {},
-    }
-    parsed
+    std.json.decode<GainSidecar>(text) catch { std.json.Bad { .. } => GainSidecar {} }
 }
 
 /// Cached audio file for `track_id` (.webm first, then .m4a).
 pub fn cached_path(root: str, track_id: str) -> Option<str> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id.clone()) { return .None }
-    let name = safe_name(track_id)
-    let webm = std.path.join(root, "$name.webm")
-    if is_file(webm) { return .Some(webm) }
-    let m4a = std.path.join(root, "$name.m4a")
-    if is_file(m4a) { return .Some(m4a) }
+    if !is_valid_video_id(track_id) { return .None }
+    for ext in AUDIO_EXTS {
+        let path = std.path.join(root, "$track_id.$ext")
+        if ytm.platform.is_file(path) { return .Some(path) }
+    }
     .None
 }
 
@@ -199,34 +58,23 @@ pub fn is_cached(root: str, track_id: str) -> bool needs { std.sys.Fs } {
 /// Local file stream for a cached track; updates its last-played time.
 pub fn cached_stream(root: str, track_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Clock } {
     let path = cached_path(root, track_id) ?? return .None
-    let side = sidecar_path(path)
-    let sc = read_sidecar(side)
-    let now = now_secs()
-    let updated = GainSidecar { gain_db: sc.gain_db, played_at: now }
-    let text = std.json.encode(updated)
-    let _ = write_private(side, text) catch {
-        std.sys.IoError { .. } => (),
-    }
+    let sidecar = sidecar_path(path)
+    let gain_db = read_sidecar(sidecar).gain_db
+    let now = ytm.platform.unix_secs()
+    let _ = ytm.platform.try_write_private(sidecar, std.json.encode(GainSidecar { gain_db, played_at: now }))
     .Some(ytm.model.Stream {
         url: path,
-        user_agent: Option.None,
-        gain_db: sc.gain_db,
+        user_agent: .None,
+        gain_db,
         expires_at: now + LOCAL_LIFETIME_SECS,
     })
 }
 
 /// Total bytes of files under the cache root.
 pub fn usage(root: str) -> u64 needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(root) catch {
-        std.sys.IoError { .. } => return 0u64,
-    }
-    let total: u64 = 0u64
-    for e in entries {
-        let path = std.path.join(root, e.name.clone())
-        if file_len(path) is .Some(len) {
-            total += len
-        }
-    }
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return 0u64 }
+    let total = 0u64
+    for e in entries { total += ytm.platform.file_len(std.path.join(root, e.name)) ?? 0u64 }
     total
 }
 
@@ -235,13 +83,9 @@ fn is_audio_or_part(name: str) -> bool {
 }
 
 fn remove_with_sidecar(root: str, name: str) needs { std.sys.Fs } {
-    let path = std.path.join(root, name)
-    remove_if_exists(path)
-    let side = std.path.join(root, "$name.json")
-    remove_if_exists(side)
-    let base = base_name(name)
-    let side2 = std.path.join(root, "$base.json")
-    remove_if_exists(side2)
+    for file in [name.clone(), "$name.json", sidecar_path(name)] {
+        ytm.platform.remove_quietly(std.path.join(root, file))
+    }
 }
 
 /// Rust versions of ytm touch a file when they play it and write no play time.
@@ -250,71 +94,37 @@ priv fn modified_secs(path: str) -> u64 needs { std.sys.Fs } {
     if st.modified.ns > 0i64 { (st.modified.ns / 1_000_000_000i64).to_u64() } else { 0u64 }
 }
 
+priv struct CachedFile {
+    name: str
+    len: u64
+    played_at: u64
+}
+
 /// Removes least recently played audio files until the directory is within `limit` bytes.
 pub fn evict_lru(root: str, limit: u64) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(root) catch {
-        std.sys.IoError { .. } => return,
-    }
-    let names = Vec.new<str>()
-    let sizes = Vec.new<u64>()
-    let played = Vec.new<u64>()
-    let total: u64 = 0u64
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return }
+    let files: Vec<CachedFile> = []
+    let total = 0u64
     for e in entries {
         if !is_audio_or_part(e.name) { continue }
-        let path = std.path.join(root, e.name.clone())
-        let .Some(len) = file_len(path) else { continue }
-        let side = sidecar_path(path)
-        let sc = read_sidecar(side)
-        names.push(e.name.clone())
-        sizes.push(len)
-        played.push(if sc.played_at > 0u64 || e.name.ends_with(".part") { sc.played_at } else { modified_secs(path) })
+        let path = std.path.join(root, e.name)
+        let .Some(len) = ytm.platform.file_len(path) else { continue }
+        let played_at = read_sidecar(sidecar_path(path)).played_at
+        if played_at == 0u64 && !e.name.ends_with(".part") { played_at = modified_secs(path) }
+        files.push(CachedFile { name: e.name.clone(), len, played_at })
         total += len
     }
-    if total <= limit { return }
-    // Insertion sort by played_at ascending; names for tie-break are stable enough.
-    let n = names.len()
-    let i: u64 = 1u64
-    while i < n {
-        let kn = names[i].clone()
-        let ks = sizes[i]
-        let kp = played[i]
-        let j = i
-        while j > 0u64 && played[j - 1u64] > kp {
-            names[j] = names[j - 1u64].clone()
-            sizes[j] = sizes[j - 1u64]
-            played[j] = played[j - 1u64]
-            j -= 1u64
-        }
-        names[j] = kn
-        sizes[j] = ks
-        played[j] = kp
-        i += 1u64
-    }
-    for k in 0..n {
-        if total <= limit { break }
-        let name = names[k].clone()
-        let len = sizes[k]
-        remove_with_sidecar(root, name)
-        total -= len
+    files.sort_by_key(|file| file.played_at)
+    for file in files {
+        if total <= limit { return }
+        remove_with_sidecar(root, file.name)
+        total -= file.len
     }
 }
 
-/// Removes all leftover `.part` files (and sidecars with no finished audio).
-pub fn cleanup_parts(root: str) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(root) catch {
-        std.sys.IoError { .. } => return,
-    }
-    for e in entries {
-        if e.name.ends_with(".part") {
-            remove_with_sidecar(root, e.name.clone())
-        }
-    }
-}
-
+/// Writes a track to a `.part` file in the cache, from its first byte to its last.
 pub struct AudioWriter {
     root: str
-    track_id: str
-    ext: str
     gain_db: f64
     total: u64
     written: u64 = 0u64
@@ -327,11 +137,9 @@ pub struct AudioWriter {
 }
 
 /// No-op writer used when the proxy streams a range that must not touch the cache.
-pub fn inactive_writer(root: str, limit: u64) -> AudioWriter {
+pub fn AudioWriter.inactive(root: str, limit: u64) -> AudioWriter {
     AudioWriter {
         root: root.clone(),
-        track_id: "",
-        ext: "webm",
         gain_db: 0.0,
         total: 0u64,
         limit,
@@ -344,59 +152,28 @@ pub fn inactive_writer(root: str, limit: u64) -> AudioWriter {
 }
 
 /// Claims a `.part` file for a full track; `None` when cached or already being written.
-pub fn begin_write(root: str, track_id: str, ext: str, gain_db: f64, total: u64, limit: u64) -> Option<AudioWriter> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id.clone()) { return .None }
+pub fn AudioWriter.begin(root: str, track_id: str, ext: str, gain_db: f64, total: u64, limit: u64) -> Option<AudioWriter> needs { std.sys.Fs } {
+    if !is_valid_video_id(track_id) { return .None }
     if total == 0u64 || total > MAX_AUDIO_TRACK_BYTES { return .None }
-    let normalized = if ext == "m4a" { "m4a" } else { "webm" }
-    let name = safe_name(track_id)
-    let part_path = std.path.join(root, "$name.$normalized.part")
-    let final_path = std.path.join(root, "$name.$normalized")
-    let sidecar = std.path.join(root, "$name.json")
-    let already = is_cached(root, track_id) || is_file(part_path)
-    if already { return .None }
-    std.sys.Fs.make_dir_all(root) catch {
-        std.sys.IoError { .. } => return .None,
-    }
-    let f = std.sys.Fs.open(part_path, std.sys.OpenHow.Truncate) catch {
-        std.sys.IoError { .. } => return .None,
-    }
-    std.sys.Fs.close_quiet(f)
-    .Some(AudioWriter {
-        root: root.clone(),
-        track_id: track_id.clone(),
-        ext: normalized,
-        gain_db,
-        total,
-        limit,
-        part_path,
-        final_path,
-        sidecar,
-    })
+    let final_path = std.path.join(root, "$track_id.${if ext == "m4a" { "m4a" } else { "webm" }}")
+    let part_path = "$final_path.part"
+    if is_cached(root, track_id) || ytm.platform.is_file(part_path) { return .None }
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => return .None }
+    if !truncate_file(part_path) { return .None }
+    .Some(AudioWriter { root: root.clone(), gain_db, total, limit, part_path, sidecar: sidecar_path(final_path), final_path })
 }
 
-fn finish_writer(mut w: AudioWriter) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if w.done { return true }
-    let now = now_secs()
-    let sc = GainSidecar { gain_db: w.gain_db, played_at: now }
-    let text = std.json.encode(sc)
-    let wrote = try {
-        write_private(w.sidecar, text)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !wrote {
-        remove_if_exists(w.sidecar)
-        return false
-    }
-    let renamed = try {
+priv fn AudioWriter.finish(mut w: AudioWriter) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let sidecar = GainSidecar { gain_db: w.gain_db, played_at: ytm.platform.unix_secs() }
+    let kept = try {
+        ytm.platform.write_private(w.sidecar, std.json.encode(sidecar))?
         std.sys.Fs.rename(w.part_path, w.final_path)?
         true
     } catch {
         std.sys.IoError { .. } => false,
     }
-    if !renamed {
-        remove_if_exists(w.sidecar)
+    if !kept {
+        ytm.platform.remove_quietly(w.sidecar)
         return false
     }
     w.done = true
@@ -405,82 +182,22 @@ fn finish_writer(mut w: AudioWriter) -> bool needs { std.sys.Fs, std.sys.Clock }
 }
 
 /// Appends sequential bytes at `offset`; finalizes and renames when the total is reached.
-pub fn writer_write(mut w: AudioWriter, offset: u64, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+pub fn AudioWriter.write(mut w: AudioWriter, offset: u64, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if !w.active { return true }
     if w.done { return false }
     if data.len() == 0u64 { return true }
-    if offset != w.written { return false }
     let end = w.written + data.len()
-    if end > w.total { return false }
-    let ok = try {
-        let f = std.sys.Fs.open(w.part_path, std.sys.OpenHow.Append)?
-        defer std.sys.Fs.close_quiet(move f)
-        std.sys.Fs.write_all(f, data)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !ok { return false }
+    if offset != w.written || end > w.total { return false }
+    if !append_file(w.part_path, data) { return false }
     w.written = end
-    if w.written >= w.total { return finish_writer(mut w) }
-    true
+    if end == w.total { AudioWriter.finish(mut w) } else { true }
 }
 
-pub fn writer_abort(move w: AudioWriter) needs { std.sys.Fs } {
+/// Removes an unfinished file and leaves the writer inactive.
+pub fn AudioWriter.abort(mut w: AudioWriter) needs { std.sys.Fs } {
     if !w.active || w.done { return }
-    remove_if_exists(w.part_path)
-    remove_if_exists(w.sidecar)
-}
-
-/// Abandons an unfinished writer in place, leaving it inactive.
-pub fn writer_fail(mut w: AudioWriter) needs { std.sys.Fs } {
-    if !w.active || w.done { return }
-    remove_if_exists(w.part_path)
-    remove_if_exists(w.sidecar)
+    ytm.platform.remove_quietly(w.part_path)
+    ytm.platform.remove_quietly(w.sidecar)
     w.active = false
     w.done = true
 }
-
-pub fn writer_written(w: AudioWriter) -> u64 { w.written }
-
-pub fn substr(s: str, from: u64, to: u64) -> str {
-    let n = if to > from { to - from } else { 0u64 }
-    let out = std.bytes.Bytes.with_capacity(n)
-    let i = from
-    while i < to && i < s.len() {
-        out.push_byte(s.byte(i))
-        i += 1u64
-    }
-    std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "" }
-}
-
-pub fn parse_u64_ascii(s: str) -> Option<u64> {
-    if s.len() == 0u64 { return .None }
-    let v = 0u64
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b < 48u8 || b > 57u8 { return .None }
-        let d = (b - 48u8).to_u64()
-        if v > (std.u64.MAX - d) / 10u64 { return .None }
-        v = v * 10u64 + d
-    }
-    .Some(v)
-}
-
-/// Parses `clen=` from a googlevideo URL (the declared content length).
-pub fn clen_from_url(url: str) -> Option<u64> {
-    let at = url.find("clen=") catch {
-        std.NotFound { .. } => return .None,
-    }
-    let start = at + 5u64
-    let end = loop (i: u64 = start) {
-        if i >= url.len() { break i }
-        let b = url.byte(i)
-        if b == 38u8 || b == 35u8 { break i }
-        continue(i + 1u64)
-    }
-    parse_u64_ascii(substr(url, start, end))
-}
-
-pub fn umin(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
-pub fn usat_add(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }

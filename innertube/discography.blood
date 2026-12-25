@@ -1,0 +1,82 @@
+/// All releases of an artist. The artist page shows only a few when it links to the full list.
+namespace ytm.innertube
+
+/// Newest first.
+priv const DISCOGRAPHY_PARAMS: str = "ggMIegYQARoCAQI%3D"
+priv const DISCOGRAPHY_PAGES: u64 = 50
+
+priv fn has_discography(text: str) -> bool {
+    text.contains("\"MUSIC_PAGE_TYPE_ARTIST_DISCOGRAPHY\"")
+}
+
+/// Adds the grid's releases with their raw subtitle, which still says single, EP or album.
+priv fn collect_releases(grid: std.json.Pull, artist_name: str, mut out: Vec<ytm.model.Collection>) -> Option<str> fails { std.json.Bad } {
+    let items = grid
+    if seek_items(mut items)? {
+        let inside = false
+        while next_item(mut items, mut inside)? {
+            let .Some(at) = field(items, "musicTwoRowItemRenderer")? else { continue }
+            let card = read_card(mut at)?
+            if artist_collection(card, artist_name) is .Some(release) && release.kind == .Album {
+                release.subtitle = card.subtitle.text
+                push_unique_collection(mut out, move release)
+            }
+        }
+    }
+    next_page_token(grid)?
+}
+
+priv fn read_discography(root: std.json.Pull, artist_name: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { std.json.Bad } {
+    let out: Vec<ytm.model.Collection> = []
+    let token: Option<str> = .None
+    let sections = root
+    if seek_sections(mut sections)? {
+        let inside = false
+        while next_item(mut sections, mut inside)? {
+            let .Some(grid) = field(sections, "gridRenderer")? else { continue }
+            let next = collect_releases(grid, artist_name, mut out)?
+            if token is .None { token = next }
+        }
+    } else if path_in(root, ["continuationContents", "gridContinuation"])? is .Some(grid) {
+        token = collect_releases(grid, artist_name, mut out)?
+    } else if appended_list(root)? is .Some(list) {
+        token = collect_releases(list, artist_name, mut out)?
+    }
+    (out, token)
+}
+
+priv fn parse_discography(text: str, artist_name: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
+    read_discography(open_json(text)?, artist_name) catch { _ => fail bad_json() }
+}
+
+priv fn artist_discography(
+    id: str,
+    artist_name: str,
+    session: Option<ytm.auth.Session>,
+    mut meta: SignedInMeta,
+) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
+    let out: Vec<ytm.model.Collection> = []
+    let reply = browse_params("MPAD${id}", DISCOGRAPHY_PARAMS, session)?
+    let pages: u64 = 1
+    loop {
+        absorb_meta(mut meta, reply.meta)
+        let (releases, token) = parse_discography(reply.text, artist_name)?
+        for release in releases { push_unique_collection(mut out, release.clone()) }
+        let .Some(next) = token else { break }
+        if pages >= DISCOGRAPHY_PAGES || releases.len() == 0 { break }
+        reply = browse_more(next, session)?
+        pages += 1
+    }
+    out
+}
+
+priv fn split_releases(mut page: ytm.model.ArtistPage, releases: Vec<ytm.model.Collection>) {
+    page.albums.clear()
+    page.singles.clear()
+    for c in releases {
+        let raw = c.subtitle.clone()
+        let shown = c.clone()
+        shown.subtitle = artist_album_subtitle(raw, page.name)
+        if subtitle_is_single(raw) { page.singles.push(shown) } else { page.albums.push(shown) }
+    }
+}

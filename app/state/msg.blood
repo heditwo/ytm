@@ -1,0 +1,172 @@
+namespace ytm
+
+pub enum Msg {
+    Nav { page: Page }
+    Back
+    QueryChanged { text: str }
+    SearchSubmitted
+    ClearSearch
+    SetFilter { filter: SearchFilter }
+    SeekHover { x: f32, width: f32 }
+    SeekHoverLeave
+    ListScroll { list: ScrollList, dy: f32, view_h: f32 }
+    LocalLibraryLoaded { seq: u64, data: ytm.model.LibraryData }
+    SelectRightTab { tab: RightTab }
+    PlayTrack { track: ytm.model.Track }
+    PlayTrackId { id: str }
+    OpenCollectionId { id: str }
+    DownloadCollectionId { id: str }
+    PlayAt { index: u64 }
+    TogglePause
+    SetPaused { paused: bool }
+    StopPlayback
+    NextTrack
+    PrevTrack
+    ToggleShuffle
+    CycleRepeat
+    ToggleMute
+    ToggleLike
+    Seek { seconds: f32 }
+    SeekBy { delta: f32 }
+    SetVolume { volume: f32 }
+    ClearQueue
+    SignIn
+    SignOut
+    SearchLoaded { seq: u64, results: ytm.model.SearchResults }
+    SearchFailed { seq: u64, message: str }
+    HomeLoaded { seq: u64, shelves: Vec<ytm.model.Shelf> }
+    HomeFailed { seq: u64, message: str }
+    StreamReady { gen: u64, id: str, stream: ytm.model.Stream, path: str }
+    StreamFailed { gen: u64, id: str, message: str, path: str }
+    HoverTrack { id: str }
+    HoverTrackEnd { id: str }
+    OpenCollection { collection: ytm.model.Collection }
+    CollectionLoaded { seq: u64, id: str, page: ytm.innertube.CollectionPage }
+    CollectionContinues { seq: u64, id: str, token: str }
+    TrackPageLoaded { token: str, page: ytm.innertube.CollectionPage, next: Option<str> }
+    PlayReportOpened { seq: u64, id: str, cpn: str, tracking: ytm.innertube.Tracking }
+    EditDone { epoch: u64, created: str, error: Option<str> }
+    LikedCached { tracks: Vec<ytm.model.Track> }
+    LikedFirstLoaded { seq: u64, tracks: Vec<ytm.model.Track> }
+    DialogText { text: str }
+    ToggleSaved
+    MoveInPlaylist { id: str, index: u64, down: bool }
+    TrackPageFailed { token: str }
+    HomeMore { seq: u64, shelves: Vec<ytm.model.Shelf> }
+    SearchFilled { seq: u64, filter: SearchFilter, results: ytm.model.SearchResults }
+    CollectionFailed { seq: u64, id: str, message: str }
+    LibraryLoaded { seq: u64, playlists: Vec<ytm.model.Collection> }
+    LibraryFailed { seq: u64, message: str }
+    PlayCollectionAt { index: u64 }
+    ShuffleCollection
+    ArtworkLoaded { url: str, w: u32, h: u32, rgba: Vec<u8> }
+    ArtworkFailed { url: str }
+    AuthLoaded { session: Option<ytm.auth.Session> }
+    PlayerTick { pos: f32, duration: f32, paused: bool }
+    PlayerWake
+    PlayerSample
+    /// The window handles its caption buttons itself; this only makes them hover.
+    CaptionButton
+    TrackEnded
+    MprisWake
+    Tick
+    OpenArtist { id: str }
+    PlayArtistTop { index: u64 }
+    ShuffleArtistTop
+    ArtistLoaded { seq: u64, page: ytm.model.ArtistPage }
+    ArtistFailed { seq: u64, message: str }
+    OpenAlbum { id: str }
+    OpenGenre { id: str, title: str }
+    ExploreLoaded { seq: u64, shelves: Vec<ytm.model.Shelf>, genres: Vec<ytm.model.Genre> }
+    ExploreFailed { seq: u64, message: str }
+    LibraryDataLoaded { seq: u64, data: ytm.model.LibraryData }
+    LibraryDataFailed { seq: u64, message: str }
+    RecentLoaded { seq: u64, tracks: Vec<ytm.model.Track> }
+    RecentFailed { seq: u64, message: str }
+    LikedLoaded { seq: u64, tracks: Vec<ytm.model.Track> }
+    LikedFailed { seq: u64, message: str }
+    SetLibrarySection { section: LibrarySection }
+    SetLibrarySort { sort: LibrarySort }
+    PlayBrowseAt { index: u64 }
+    PlayLibrarySongs { index: u64 }
+    PlayLibraryUploads { index: u64 }
+    SetAudioQuality { quality: ytm.model.AudioQuality }
+    SetCrossfade { seconds: f32 }
+    ToggleNormalizeVolume
+    SetReportHistory { on: bool }
+    SetAutoUpdate { on: bool }
+    SetDiscordPresence { on: bool }
+    SetSleepMode { mode: SleepMode }
+    SetCacheLimitIndex { index: u64 }
+    ClearCache
+    OpenDataFolder
+    CheckUpdates
+    InstallUpdate
+    RestartUpdate
+    UpdateAvailable { version: str, notes_url: str }
+    UpdateDownloading { pct: u8 }
+    UpdateReady { version: str, notes_url: str }
+    UpdateFailed { message: str }
+    AutoUpdateChanged { on: bool }
+    LyricsLoaded { track_id: str, lyrics: Option<ytm.model.Lyrics> }
+    LyricsFailed { track_id: str, message: str }
+    SuggestionsLoaded { seq: u64, query: str, suggestions: Vec<str> }
+    SetSearchText { text: str }
+    DismissToast
+    FocusSearch
+    QuitApp
+    SuggestionMove { delta: i64 }
+    SuggestionAccept
+    CloseSuggestions
+    OpenTrackMenu { track: ytm.model.Track, origin: TrackOrigin, index: u64, collection_id: str, x: f32, y: f32 }
+    OpenTrackMenuId { track_id: str, origin: TrackOrigin, index: u64, collection_id: str, x: f32, y: f32 }
+    CloseTrackMenu
+    ToggleMenuSubmenu
+    PlayNext { track: ytm.model.Track }
+    AddToQueue { track: ytm.model.Track }
+    StartRadio { track: ytm.model.Track }
+    LikeTrack { id: str }
+    UnlikeTrack { id: str }
+    DislikeTrack { id: str }
+    DownloadTrack { track: ytm.model.Track }
+    RemoveDownload { id: str }
+    RetryDownload { track: ytm.model.Track }
+    RemoveFromQueue { index: u64 }
+    RemoveFromPlaylist { id: str, index: u64 }
+    CopyLink { id: str }
+    PlayDownloads
+    PlayDownloaded { id: str }
+    PlayDownloadedCollection { id: str }
+    DownloadCollection { collection: ytm.model.Collection }
+    RemoveCollectionDownload { id: str }
+    OpenNewPlaylistDialog { track: Option<ytm.model.Track> }
+    OpenRenamePlaylistDialog { id: str, title: str }
+    OpenDeletePlaylistDialog { id: str, title: str }
+    CloseDialog
+    ConfirmDialog
+    ShowToast { message: str }
+    ExploreView { m: ytm.views.explore.Msg }
+    DownloadsView { m: ytm.views.downloads.Msg }
+    ArtistView { m: ytm.views.artist.Msg }
+    LibraryView { m: ytm.views.library.Msg }
+    SettingsView { m: ytm.views.settings.Msg }
+    LyricsView { m: ytm.views.lyrics.Msg }
+    PlaybackError
+    CrossfadeSwitched
+    TrackMenuView { m: ytm.views.menus.TrackMenuMsg }
+    SuggestionsView { m: ytm.views.menus.SuggestionsMsg }
+    UpdateBannerView { m: ytm.views.menus.UpdateBannerMsg }
+    GenreLoaded { seq: u64, shelves: Vec<ytm.model.Shelf> }
+    GenreFailed { seq: u64, message: str }
+    AutoplayLoaded { seq: u64, video_id: str, tracks: Vec<ytm.model.Track> }
+    AutoplayFailed { seq: u64, message: str }
+    DownloadsUpdated { snapshot: ytm.model.DownloadsSnapshot }
+    CacheUpdated { bytes: u64, notice: str }
+    SessionUpdated { session: ytm.auth.Session }
+    SessionExpired
+    AccountFound { seq: u64, account: Option<ytm.auth.Account> }
+    Retry { part: Part }
+    SignInFailed { message: str }
+    UpdateNone
+    UpdateNotifyOnly { version: str, notes_url: str }
+}

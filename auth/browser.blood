@@ -6,16 +6,7 @@ namespace ytm.auth
 pub const SIGN_IN_URL: str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
 pub const LOGIN_COOKIE: str = "LOGIN_INFO"
 pub const GIVE_UP_MS: u64 = 900_000u64
-pub const DEVTOOLS_TIMEOUT_MS: u64 = 20_000u64
-pub const BROWSER_NAMES: [str; 7] = [
-    "chromium",
-    "google-chrome-stable",
-    "google-chrome",
-    "brave",
-    "brave-browser",
-    "microsoft-edge-stable",
-    "vivaldi-stable",
-]
+
 pub const COMMON_FLAGS: [str; 6] = [
     "--no-first-run",
     "--no-default-browser-check",
@@ -23,21 +14,6 @@ pub const COMMON_FLAGS: [str; 6] = [
     "--disable-sync",
     "--disable-background-networking",
     "--disable-features=msEdgeStartupBoost,msEdgeBackgroundRestartManager",
-]
-
-pub const WINDOWS_BROWSER_NAMES: [str; 4] = ["chrome", "msedge", "brave", "vivaldi"]
-/// Windows browsers install outside `PATH`; Edge ships with Windows, so it comes last.
-pub const WINDOWS_INSTALL_DIRS: [(str, str); 10] = [
-    ("ProgramFiles", "Google/Chrome/Application/chrome.exe"),
-    ("ProgramFiles(x86)", "Google/Chrome/Application/chrome.exe"),
-    ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
-    ("ProgramFiles", "BraveSoftware/Brave-Browser/Application/brave.exe"),
-    ("ProgramFiles(x86)", "BraveSoftware/Brave-Browser/Application/brave.exe"),
-    ("LOCALAPPDATA", "BraveSoftware/Brave-Browser/Application/brave.exe"),
-    ("LOCALAPPDATA", "Vivaldi/Application/vivaldi.exe"),
-    ("ProgramFiles", "Vivaldi/Application/vivaldi.exe"),
-    ("ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"),
-    ("ProgramFiles", "Microsoft/Edge/Application/msedge.exe"),
 ]
 
 @derive(Eq)
@@ -53,46 +29,8 @@ pub struct BrowserLaunch {
     pub timeout_ms: u64 = GIVE_UP_MS
 }
 
-/// Default install locations of Windows browsers, best first.
-pub fn windows_browser_paths() -> Vec<str> needs { std.sys.Env } {
-    let paths: Vec<str> = []
-    for (root, relative) in WINDOWS_INSTALL_DIRS {
-        if env_dir(root) is .Some(dir) { paths.push(std.path.join(dir, relative)) }
-    }
-    paths
-}
-
-priv fn find_windows_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    for name in WINDOWS_BROWSER_NAMES {
-        if find_windows_program(.None, name) is .Some(path) { return .Some(path) }
-    }
-    for path in windows_browser_paths() {
-        if is_plain_file(path) { return .Some(path.clone()) }
-    }
-    .None
-}
-
-/// Finds a Chromium-family browser on PATH (and in the Windows install folders), in the same order
-/// as the Rust client.
-pub fn find_browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.host_is_windows() { return find_windows_browser() }
-    let path_env = std.sys.Env.var_non_empty("PATH") ?? ""
-    if path_env.is_empty() { return Option.None }
-    let dirs = path_env.split(":")
-    for name in BROWSER_NAMES {
-        for d in dirs {
-            let dir = if d.is_empty() { "." } else { d.clone() }
-            let candidate = std.path.join(dir, name)
-            if std.sys.Fs.exists(candidate) catch { std.sys.IoError { .. } => false } {
-                return Option.Some(candidate)
-            }
-        }
-    }
-    Option.None
-}
-
 priv fn profile_args(profile: str) -> Vec<str> {
-    let flags: Vec<str> = ["--user-data-dir=${native_path(profile)}"]
+    let flags: Vec<str> = ["--user-data-dir=${ytm.platform.native_path(profile)}"]
     for f in COMMON_FLAGS { flags.push(f.clone()) }
     flags
 }
@@ -116,73 +54,6 @@ pub fn cookie_reader_args(profile: str) -> Vec<str> {
     flags
 }
 
-/// Parses Chromium's DevToolsActivePort file: first line port, second line WebSocket path.
-pub fn parse_devtools_active_port(text: str) -> Option<(u16, str)> {
-    let lines = text.lines()
-    if lines.len() < 2u64 { return Option.None }
-    let port_text = lines[0].trim().clone()
-    let path_text = lines[1].trim().clone()
-    if port_text.is_empty() || path_text.is_empty() { return Option.None }
-    let port = std.num.parse_u64(port_text) catch {
-        std.Malformed { .. } => return Option.None,
-        std.Overflow { .. } => return Option.None,
-    }
-    if port == 0u64 || port > 65535u64 { return Option.None }
-    let path = if path_text.starts_with("/") { path_text } else { "/${path_text}" }
-    Option.Some((port.to_u16(), path))
-}
-
-pub fn devtools_ws_url(port: u16, path: str) -> str {
-    let p = if path.starts_with("/") { path.clone() } else { "/${path}" }
-    "ws://127.0.0.1:${port}${p}"
-}
-
-priv fn cdp_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match std.json.Value.get_view(v, key) {
-        Option.Some(found) => Option.Some(found.to_owned()),
-        Option.None => Option.None,
-    }
-}
-
-priv fn value_str(v: std.json.Value) -> str {
-    std.json.Value.as_str(v) ?? ""
-}
-
-priv fn cookie_from_json(v: std.json.Value) -> Option<Cookie> {
-    let name = match cdp_field(v, "name") { Option.Some(x) => value_str(x), Option.None => "" }
-    let value = match cdp_field(v, "value") { Option.Some(x) => value_str(x), Option.None => "" }
-    if name.is_empty() || value.is_empty() { return Option.None }
-    let domain = match cdp_field(v, "domain") { Option.Some(x) => value_str(x), Option.None => return Option.None }
-    if !is_youtube_domain(domain) { return Option.None }
-    let path = match cdp_field(v, "path") { Option.Some(x) => value_str(x), Option.None => "/" }
-    let secure = match cdp_field(v, "secure") { Option.Some(x) => std.json.Value.as_bool(x) ?? false, Option.None => false }
-    let expires_f = match cdp_field(v, "expires") { Option.Some(x) => std.json.Value.as_f64(x) ?? -1.0, Option.None => -1.0 }
-    let expires = if expires_f > 0.0 && expires_f < 9.0e15 { expires_f.to_i64() } else { 0i64 }
-    Option.Some(Cookie { domain, path, secure, expires, name, value })
-}
-
-/// Extracts youtube.com cookies from a Storage.getCookies result or a bare cookie array.
-pub fn parse_devtools_cookies(json_text: str) -> Vec<Cookie> {
-    let root = std.json.Value.parse(json_text) catch { std.json.Bad { .. } => return Vec.new() }
-    let list = match cdp_field(root, "cookies") {
-        Option.Some(x) => x,
-        Option.None => root,
-    }
-    let cookies: Vec<Cookie> = []
-    match list {
-        std.json.Value.List { items } => {
-            for i in 0..items.len() {
-                let item = std.buf.get(items, i)
-                if cookie_from_json(item) is Option.Some(c) {
-                    cookies.push(c)
-                }
-            }
-        },
-        _ => (),
-    }
-    cookies
-}
-
 pub fn has_login_cookie(cookies: Vec<Cookie>) -> bool {
     for c in cookies {
         if c.name == LOGIN_COOKIE && !c.value.is_empty() && is_youtube_domain(c.domain) {
@@ -190,117 +61,6 @@ pub fn has_login_cookie(cookies: Vec<Cookie>) -> bool {
         }
     }
     false
-}
-
-priv fn read_proc_cmdline(pid: u64) -> str needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read("/proc/${pid}/cmdline") catch { std.sys.IoError { .. } => return "" }
-    std.text.from_utf8(bytes) ?? ""
-}
-
-priv fn proc_parent(pid: u64) -> Option<u64> needs { std.sys.Fs } {
-    let stat = std.sys.Fs.read_text("/proc/${pid}/stat") catch {
-        std.sys.IoError { .. } => return Option.None,
-        std.Malformed { .. } => return Option.None,
-    }
-    let close = 0u64
-    for i in 0..stat.len() {
-        if stat.byte(i) == 41u8 { close = i + 1u64 }
-    }
-    if close == 0u64 || close >= stat.len() { return Option.None }
-    let fields = std.text.split_whitespace(stat[close..stat.len()].clone())
-    if fields.len() < 2u64 { return Option.None }
-    let ppid = std.num.parse_u64((fields.get_cloned(1u64) ?? "").clone()) catch {
-        std.Malformed { .. } => return Option.None,
-        std.Overflow { .. } => return Option.None,
-    }
-    Option.Some(ppid)
-}
-
-/// PowerShell that prints the PIDs of browsers whose command line names `profile`.
-pub fn windows_profile_query(profile: str) -> str {
-    let quoted = native_path_in(true, profile).replace("'", "''")
-    let out = r#"Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='brave.exe' OR Name='vivaldi.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('"#
-    out.push(quoted)
-    out.push(r#"', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }"#)
-    out
-}
-
-pub fn parse_pids(text: str) -> Vec<u64> {
-    let pids: Vec<u64> = []
-    for line in text.lines() {
-        let pid = std.num.parse_u64(line.trim()) catch {
-            std.Malformed { .. } => continue,
-            std.Overflow { .. } => continue,
-        }
-        pids.push(pid)
-    }
-    pids
-}
-
-priv fn windows_profile_processes(profile: str) -> Vec<u64> needs { std.sys.Process } {
-    let cmd = std.sys.command("powershell.exe")
-    for a in ["-NoProfile", "-NonInteractive", "-Command"] { std.sys.arg(mut cmd, a) }
-    std.sys.arg(mut cmd, windows_profile_query(profile))
-    std.sys.timeout(mut cmd, 10_000_000_000u64)
-    let out = std.sys.run_bytes(cmd, 65_536u64) catch { std.sys.IoError { .. } => return [] }
-    parse_pids(std.text.from_utf8_lossy(out.stdout.view_of()))
-}
-
-/// PIDs of browser processes using this profile, including their child process tree.
-pub fn profile_processes(profile: str) -> Vec<u64> needs { std.sys.Process, std.sys.Fs } {
-    if std.os.target() is .Windows { return windows_profile_processes(profile) }
-    let needle = "--user-data-dir=${profile}"
-    let self_pid = std.sys.Process.pid().to_u64()
-    let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return Vec.new() }
-    let roots: Vec<u64> = []
-    let parents: Map<u64, u64> = Map.new()
-    let all_pids: Vec<u64> = []
-    for entry in entries {
-        let pid = std.num.parse_u64(entry.name) catch {
-            std.Malformed { .. } => continue,
-            std.Overflow { .. } => continue,
-        }
-        if pid == self_pid { continue }
-        all_pids.push(pid)
-        if proc_parent(pid) is Option.Some(ppid) { parents.insert(pid, ppid) }
-        if pid != self_pid && read_proc_cmdline(pid).contains(needle) {
-            roots.push(pid)
-        }
-    }
-    if roots.is_empty() { return roots }
-    let tree: Map<u64, u64> = Map.new()
-    for r in roots.clone() { tree.insert(r, r) }
-    loop {
-        let added = false
-        for pid in all_pids.clone() {
-            if tree.contains(pid) { continue }
-            if parents.lookup(pid) is Option.Some(ppid) {
-                if tree.contains(ppid) {
-                    tree.insert(pid, pid)
-                    added = true
-                }
-            }
-        }
-        if !added { break }
-    }
-    let out: Vec<u64> = []
-    for p in all_pids {
-        if tree.contains(p) && p != self_pid { out.push(p) }
-    }
-    out
-}
-
-pub fn kill_profile_processes(profile: str, timeout_ms: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
-    loop {
-        let pids = profile_processes(profile)
-        if pids.is_empty() { return }
-        for pid in pids {
-            let _ = try { std.sys.Process.kill(pid, 9i32)?; true } catch { std.os.Errno { .. } => false }
-        }
-        if std.sys.Clock.now() >= deadline { return }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
 }
 
 /// Windows locks files until the last browser process is gone, so removal is retried.
@@ -311,114 +71,6 @@ priv fn remove_profile(profile: str) needs { std.sys.Clock, std.sys.Fs } fails {
         std.sys.Clock.sleep(std.time.millis(50))
     }
     std.sys.Fs.remove_tree(profile)?
-}
-
-priv fn cdp_call(
-    mut conn: http.WsConn,
-    id: u64,
-    method: str,
-    params_json: str,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { SignInError } {
-    let req = "{\"id\":"
-    std.text.push_u64(mut req, id)
-    req.push(",\"method\":\"")
-    req.push(method)
-    req.push("\",\"params\":")
-    req.push(params_json)
-    req.push("}")
-    let deadline = std.sys.Clock.now() + 10_000_000_000u64
-    conn.send_text(req, deadline) catch {
-        _ => fail SignInError { message: "DevTools ${method} send failed" },
-    }
-    loop {
-        if std.sys.Clock.now() >= deadline {
-            fail SignInError { message: "DevTools ${method} timed out" }
-        }
-        let event = conn.next_event(deadline) catch {
-            _ => fail SignInError { message: "DevTools ${method} read failed" },
-        }
-        match event {
-            Option.Some(http.WsEvent.Message(http.WsMessage.Text(text))) => {
-                let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
-                let rid = match cdp_field(value, "id") {
-                    Option.Some(x) => std.json.Value.as_u64(x) ?? 0u64,
-                    Option.None => 0u64,
-                }
-                if rid != id { continue }
-                if cdp_field(value, "error") is Option.Some(_) {
-                    fail SignInError { message: "DevTools ${method} failed" }
-                }
-                match cdp_field(value, "result") {
-                    Option.Some(result) => return result,
-                    Option.None => return std.json.Value.parse("{}") ?? std.json.Value.Null,
-                }
-            },
-            Option.Some(http.WsEvent.Closed(_)) => fail SignInError { message: "DevTools closed the connection" },
-            Option.None => fail SignInError { message: "DevTools closed the connection" },
-            _ => (),
-        }
-    }
-}
-
-/// Reads the cookies of a browser started with `cookie_reader_args`, then asks it to quit.
-priv fn run_devtools(profile: str, mut child: std.sys.IoChild) -> Vec<Cookie>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs }
-    fails { SignInError } {
-    let started = std.sys.Clock.now()
-    let port_file = std.path.join(profile, "DevToolsActivePort")
-    let active: Option<(u16, str)> = Option.None
-    let connect_deadline = started + DEVTOOLS_TIMEOUT_MS * 1_000_000u64
-    while true {
-        if std.sys.Fs.exists(port_file) catch { std.sys.IoError { .. } => false } {
-            let text = std.sys.Fs.read_text(port_file) ?? ""
-            if parse_devtools_active_port(text) is Option.Some(parsed) {
-                active = Option.Some(parsed)
-                break
-            }
-        }
-        if !browser_running(mut child) {
-            fail SignInError { message: "the browser closed before DevTools was ready" }
-        }
-        if std.sys.Clock.now() >= connect_deadline {
-            fail SignInError { message: "the browser did not respond" }
-        }
-        std.sys.Clock.sleep(std.time.millis(100))
-    }
-    let (port, path) = match active { Option.Some(v) => v, Option.None => fail SignInError { message: "DevTools port missing" } }
-    let url = devtools_ws_url(port, path)
-    let cfg = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 5_000u64 }
-    let conn = http.WsConn.connect(url, [], Option.None, cfg) catch {
-        _ => fail SignInError { message: "DevTools WebSocket connection failed" },
-    }
-    let cookies: Result<Vec<Cookie>, SignInError> = try {
-        let result = cdp_call(mut conn, 1u64, "Storage.getCookies", "{}")?
-        Result<Vec<Cookie>, SignInError>.Ok(parse_devtools_cookies(std.json.Value.encode(result)))
-    } catch {
-        err => Result<Vec<Cookie>, SignInError>.Err(err),
-    }
-    let _ = try { cdp_call(mut conn, 2u64, "Browser.close", "{}")?; true } catch { SignInError { .. } => false }
-    let _ = http.WsConn.close(move conn, http.WsClose.normal(), 1_000u64)
-    match cookies {
-        Result.Ok(found) => found,
-        Result.Err(err) => fail err,
-    }
-}
-
-priv fn read_cookies(browser: str, profile: str) -> Vec<Cookie>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Fs }
-    fails { SignInError, std.sys.IoError } {
-    remove_if_exists(std.path.join(profile, "DevToolsActivePort"))?
-    let child = spawn_browser(browser, cookie_reader_args(profile))?
-    let outcome: Result<Vec<Cookie>, SignInError> = try {
-        Result.Ok(run_devtools(profile, mut child)?)
-    } catch {
-        err => Result.Err(err),
-    }
-    std.sys.IoChild.abort(move child)
-    match outcome {
-        Result.Ok(cookies) => cookies,
-        Result.Err(err) => fail err,
-    }
 }
 
 priv fn window_then_cookies(launch: BrowserLaunch) -> Vec<Cookie>
@@ -439,7 +91,7 @@ pub fn collect_youtube_cookies(move launch: BrowserLaunch) -> Vec<Cookie>
     fails { SignInError, std.sys.IoError } {
     kill_profile_processes(launch.profile, 2_000u64)
     remove_profile(launch.profile)?
-    ensure_private_dir(launch.profile)?
+    ytm.platform.ensure_private_dir(launch.profile)?
     let outcome: Result<Vec<Cookie>, SignInError> = try {
         Result<Vec<Cookie>, SignInError>.Ok(window_then_cookies(launch)?)
     } catch {

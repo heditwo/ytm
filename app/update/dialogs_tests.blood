@@ -1,0 +1,77 @@
+namespace ytm
+
+priv enum Typed { Text { text: str }, Enter, Escape }
+
+/// Clicks a button of the playlist page and sends `keys` without another click.
+priv fn type_in_dialog(mut st: AppState, x: f32, keys: Vec<Typed>) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+    if !sh.is_open() { return false }
+    let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    let inputs: Vec<ui.Input> = [ui.Input.Move { x: 520.0, y: 300.0 }]
+    for key in keys {
+        inputs.push(match key {
+            .Text { text } => ui.Input.Commit { text: text.clone() }
+            .Enter => ui.Input.Key { key: ui.KeyIn.Enter }
+            .Escape => ui.Input.Key { key: ui.KeyIn.Escape }
+        })
+    }
+    ui.Scene.input_with(mut sc, mut st, ui.Input.Down { x: x, y: 212.0 }, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let out = move sink
+        on(mut s, move msg, mut out)
+        out
+    })
+    ui.Scene.input_with(mut sc, mut st, ui.Input.Up { x: x, y: 212.0 }, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let out = move sink
+        on(mut s, move msg, mut out)
+        out
+    })
+    // The field gets the focus when the dialog is on screen.
+    sc.invalidate()
+    let shown = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+    let _ = ui.Window.present(mut sh, mut sc, shown, false)
+    for input in move inputs {
+        ui.Scene.input_with(mut sc, mut st, input, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+            let out = move sink
+            on(mut s, move msg, mut out)
+            out
+        })
+    }
+    sh.close()
+    true
+}
+
+test "the rename dialog takes the keyboard: type, then Enter" {
+    provide { ui.WindowHost } {
+        let st = editing()
+        if !type_in_dialog(mut st, 492.0, [.Text { text: " two" }]) { return }
+        assert st.dialog_open == "rename"
+        assert st.dialog_text.contains("two")
+        let done = editing()
+        assert type_in_dialog(mut done, 492.0, [.Text { text: " two" }, .Enter])
+        assert done.dialog_open.is_empty()
+        assert done.edit.queue.len() == 1u64
+        assert done.edit.queue[0] is .Rename { title, .. } && title.contains("two")
+    }
+}
+
+test "Escape closes the playlist dialogs and changes nothing" {
+    provide { ui.WindowHost } {
+        let st = editing()
+        if !type_in_dialog(mut st, 492.0, [.Text { text: "x" }, .Escape]) { return }
+        assert st.dialog_open.is_empty()
+        assert st.page is .Collection
+        assert st.edit.queue.is_empty()
+        let del = editing()
+        assert type_in_dialog(mut del, 577.0, [])
+        assert del.dialog_open == "delete"
+        let kept = editing()
+        assert type_in_dialog(mut kept, 577.0, [.Enter])
+        assert kept.edit.queue.is_empty()
+        let esc = editing()
+        assert type_in_dialog(mut esc, 577.0, [.Escape])
+        assert esc.dialog_open.is_empty() && esc.edit.queue.is_empty()
+    }
+}

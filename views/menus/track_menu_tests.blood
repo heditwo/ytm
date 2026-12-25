@@ -1,0 +1,323 @@
+namespace ytm.views.menus
+
+fn labels_of(s: TrackMenuState) -> Vec<str> {
+    let rows = menu_rows(s)
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        match rows[i] {
+            MenuRow.Item { action: _, label } => out.push(label.clone()),
+            MenuRow.Separator => out.push("---"),
+        }
+    }
+    out
+}
+
+fn sub_labels_of(s: TrackMenuState) -> Vec<str> {
+    let rows = submenu_rows(s)
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        match rows[i] {
+            SubRow.Playlist { index: _, title } => out.push(title.clone()),
+            SubRow.Separator => out.push("---"),
+            SubRow.NewPlaylist => out.push("New playlist"),
+        }
+    }
+    out
+}
+
+test "track menu rows match the rust menu order and origin" {
+    let s = track_menu_fixture()
+    let labels = labels_of(s)
+    assert labels.len() == 17u64
+    assert labels[0] == "Play next"
+    assert labels[1] == "Add to queue"
+    assert labels[2] == "Start radio"
+    assert labels[3] == "---"
+    assert labels[4] == "Unlike"
+    assert labels[5] == "Dislike"
+    assert labels[6] == "---"
+    assert labels[7] == "Add to playlist"
+    assert labels[8] == "---"
+    assert labels[9] == "Download"
+    assert labels[10] == "---"
+    assert labels[11] == "Remove from queue"
+    assert labels[12] == "---"
+    assert labels[13] == "Go to artist"
+    assert labels[14] == "Go to album"
+    assert labels[15] == "---"
+    assert labels[16] == "Copy link"
+}
+
+test "track menu download and playlist origin labels" {
+    let text = track_menu_fixture()
+    text.liked = false
+    text.download = .Downloaded
+    let labels = labels_of(text)
+    assert labels.contains("Like")
+    assert labels.contains("Remove download")
+    assert labels.contains("---")
+    text.download = .Active
+    assert labels_of(text).contains("Cancel download")
+    text.download = .Failed
+    assert labels_of(text).contains("Retry download")
+    text.download = .None
+    assert labels_of(text).contains("Download")
+
+    let owned = track_menu_fixture()
+    owned.origin = MenuOrigin.Collection {
+        id: "PL_x"
+        kind: .Playlist
+        owned: true
+        index: 2u64
+    }
+    let owned_labels = labels_of(owned)
+    assert owned_labels.contains("Remove from playlist")
+    assert !owned_labels.contains("Remove from queue")
+    let unowned = track_menu_fixture()
+    unowned.origin = MenuOrigin.Collection {
+        id: "PL_x"
+        kind: .Playlist
+        owned: false
+        index: 2u64
+    }
+    let unowned_labels = labels_of(unowned)
+    assert !unowned_labels.contains("Remove from playlist")
+    let album = track_menu_fixture()
+    album.origin = MenuOrigin.Collection {
+        id: "MP_x"
+        kind: .Album
+        owned: true
+        index: 0u64
+    }
+    assert !labels_of(album).contains("Remove from playlist")
+}
+
+test "track menu ignores missing artist and album links" {
+    let s = track_menu_fixture()
+    s.track = .Some(ytm.model.Track {
+        id: "only"
+        title: "Only"
+        artists: "Someone"
+        artist_links: []
+        album: .None
+        album_id: .None
+        duration: .Some(100u32)
+    })
+    s.origin = MenuOrigin.List
+    let labels = labels_of(s)
+    assert !labels.contains("Go to artist")
+    assert !labels.contains("Go to album")
+    assert !labels.contains("Remove from queue")
+}
+
+test "track menu keyboard skips separators and wraps" {
+    let s = track_menu_fixture()
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.highlighted is .Some(16u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.highlighted is .Some(0u64)
+    let empty = track_menu_fixture()
+    empty.highlighted = .Some(0u64)
+    let _ = track_menu_update(mut empty, TrackMenuMsg.Up)
+    assert empty.highlighted is .Some(16u64)
+}
+
+test "track menu confirm activates highlighted action and closes" {
+    let s = track_menu_fixture()
+    s.highlighted = .Some(4u64)
+    match track_menu_update(mut s, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Unlike { id }) => assert id == "b",
+        _ => assert false,
+    }
+    assert !s.open
+    let liked = track_menu_fixture()
+    liked.liked = false
+    liked.highlighted = .Some(4u64)
+    match track_menu_update(mut liked, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Like { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    let queue = track_menu_fixture()
+    queue.highlighted = .Some(11u64)
+    match track_menu_update(mut queue, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.RemoveFromQueue { index }) => assert index == 1u64,
+        _ => assert false,
+    }
+    let download = track_menu_fixture()
+    download.highlighted = .Some(9u64)
+    match track_menu_update(mut download, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.Download { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    let copy = track_menu_fixture()
+    copy.highlighted = .Some(16u64)
+    match track_menu_update(mut copy, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.CopyLink { id }) => assert id == "b",
+        _ => assert false,
+    }
+    assert !copy.open
+}
+
+test "track menu submenu navigation, selection and escape" {
+    let s = track_menu_fixture()
+    s.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Confirm)
+    assert s.open
+    assert s.submenu_open
+    assert s.highlighted is .Some(7u64)
+    assert s.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(2u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Down)
+    assert s.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.submenu_highlighted is .Some(4u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Up)
+    assert s.submenu_highlighted is .Some(2u64)
+    match track_menu_update(mut s, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.AddToPlaylist { playlist_id, title, track }) => {
+            assert playlist_id == "PL_roadtrip"
+            assert title == "Road Trip Classics"
+            assert track.id == "b"
+        }
+        _ => assert false,
+    }
+    assert !s.open
+    assert !s.submenu_open
+
+    let sel = track_menu_fixture()
+    sel.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Right)
+    assert sel.submenu_open
+    assert sel.submenu_highlighted is .Some(0u64)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    let _ = track_menu_update(mut sel, TrackMenuMsg.Down)
+    assert sel.submenu_highlighted is .Some(4u64)
+    match track_menu_update(mut sel, TrackMenuMsg.Confirm) {
+        .Some(TrackMenuIntent.NewPlaylist { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !sel.open
+
+    let esc = track_menu_fixture()
+    esc.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Right)
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Close)
+    assert esc.open
+    assert !esc.submenu_open
+    let _ = track_menu_update(mut esc, TrackMenuMsg.Close)
+    assert !esc.open
+
+    let dismiss = track_menu_fixture()
+    dismiss.highlighted = .Some(7u64)
+    let _ = track_menu_update(mut dismiss, TrackMenuMsg.Right)
+    let _ = track_menu_update(mut dismiss, TrackMenuMsg.Dismiss)
+    assert !dismiss.open
+    assert !dismiss.submenu_open
+}
+
+test "track menu mouse hover and direct activation" {
+    let s = track_menu_fixture()
+    let _ = track_menu_update(mut s, TrackMenuMsg.Hover { row: 1u64 })
+    assert s.highlighted is .Some(1u64)
+    let _ = track_menu_update(mut s, TrackMenuMsg.Hover { row: 3u64 })
+    assert s.highlighted is .Some(1u64)
+    match track_menu_update(mut s, TrackMenuMsg.Activate { action: .PlayNext }) {
+        .Some(TrackMenuIntent.PlayNext { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !s.open
+    let sub = track_menu_fixture()
+    match track_menu_update(mut sub, TrackMenuMsg.Activate { action: .AddToPlaylist }) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    assert sub.open
+    assert sub.submenu_open
+    match track_menu_update(mut sub, TrackMenuMsg.ChoosePlaylist { index: 1u64 }) {
+        .Some(TrackMenuIntent.AddToPlaylist { playlist_id, title, track }) => {
+            assert playlist_id == "PL_focus"
+            assert title == "Deep Focus"
+            assert track.id == "b"
+        }
+        _ => assert false,
+    }
+    assert !sub.open
+    let subs = track_menu_fixture()
+    let _ = track_menu_update(mut subs, TrackMenuMsg.Activate { action: .AddToPlaylist })
+    let _ = track_menu_update(mut subs, TrackMenuMsg.HoverSubmenu { row: 4u64 })
+    assert subs.submenu_highlighted is .Some(4u64)
+    match track_menu_update(mut subs, TrackMenuMsg.NewPlaylist) {
+        .Some(TrackMenuIntent.NewPlaylist { track }) => assert track.id == "b",
+        _ => assert false,
+    }
+    assert !subs.open
+}
+
+test "track menu submenu labels" {
+    let s = track_menu_fixture()
+    let labels = sub_labels_of(s)
+    assert labels.len() == 5u64
+    assert labels[0] == "Late Night Drive"
+    assert labels[1] == "Deep Focus"
+    assert labels[2] == "Road Trip Classics"
+    assert labels[3] == "---"
+    assert labels[4] == "New playlist"
+    let none = track_menu_fixture()
+    none.playlists = []
+    let empty = sub_labels_of(none)
+    assert empty.len() == 1u64
+    assert empty[0] == "New playlist"
+    let signed_out = track_menu_fixture()
+    signed_out.signed_in = false
+    assert sub_labels_of(signed_out).len() == 1u64
+    let lm = track_menu_fixture()
+    lm.playlists = [PlaylistRef { id: "LM", title: "Liked Music" }]
+    assert sub_labels_of(lm).len() == 1u64
+}
+
+pub fn track_menu_fixture() -> TrackMenuState {
+    let track = ytm.model.Track {
+        id: "b"
+        title: "Harder, Better, Faster, Stronger"
+        artists: "Daft Punk"
+        artist_links: [ytm.model.ArtistLink { id: .Some("UC_daft"), name: "Daft Punk" }]
+        album: .Some("Discovery")
+        album_id: .Some("MPREb_discovery")
+        duration: .Some(224u32)
+    }
+    TrackMenuState {
+        open: true
+        track: .Some(track)
+        origin: .Queue { index: 1u64 }
+        liked: true
+        download: .None
+        signed_in: true
+        playlists: [
+            PlaylistRef { id: "PL_late_night", title: "Late Night Drive" },
+            PlaylistRef { id: "PL_focus", title: "Deep Focus" },
+            PlaylistRef { id: "PL_roadtrip", title: "Road Trip Classics" },
+        ]
+        x: 600.0
+        y: 250.0
+    }
+}

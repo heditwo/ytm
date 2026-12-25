@@ -1,0 +1,91 @@
+namespace ytm
+
+/// Gives the scene one input, and the state every message that comes from it.
+fn send_input(mut s: AppState, mut sc: ui.Scene<Msg>, input: ui.Input) {
+    ui.Scene.input_with(mut sc, mut s, input, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let cmds = move sink
+        on(mut s, move msg, mut cmds)
+        cmds
+    })
+}
+
+priv fn click(mut s: AppState, mut sc: ui.Scene<Msg>, x: f32, y: f32) { drag(mut s, mut sc, x, x, y) }
+
+priv fn drag(mut s: AppState, mut sc: ui.Scene<Msg>, from: f32, to: f32, y: f32) {
+    send_input(mut s, mut sc, .Move { x: from, y: y })
+    send_input(mut s, mut sc, .Down { x: from, y: y })
+    if from != to { send_input(mut s, mut sc, .Move { x: to, y: y }) }
+    send_input(mut s, mut sc, .Up { x: to, y: y })
+}
+
+test "pointer and text input drive state" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        assert sh.is_open()
+        theme.set_fonts(mut sh)
+        let st = fixtures.demo_scene()
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+
+        click(mut st, mut sc, 500.0, 26.0)
+        send_input(mut st, mut sc, .Commit { text: "!" })
+        assert st.query.len() == 10u64
+
+        click(mut st, mut sc, 400.0, 390.0)
+        assert st.playback.current is .Some(0u64)
+        assert st.playback.duration == 320.0
+        assert st.playback.elapsed == 0.0
+
+        drag(mut st, mut sc, 481.0, 560.0, 723.0)
+        assert st.playback.elapsed > 150.0
+        assert st.playback.elapsed < 170.0
+
+        drag(mut st, mut sc, 1040.0, 1024.0, 698.0)
+        assert st.playback.volume > 45.0
+        assert st.playback.volume < 55.0
+
+        click(mut st, mut sc, 124.0, 612.0)
+        assert st.page is .Settings
+        assert st.query.is_empty()
+
+        click(mut st, mut sc, 560.0, 684.0)
+        assert st.playback.paused
+
+        sh.close()
+    }
+}
+
+test "seek hover and right-click track menu route from pointer" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        assert sh.is_open()
+        theme.set_fonts(mut sh)
+        let st = fixtures.search_scene()
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        send_input(mut st, mut sc, .Move { x: 480.0, y: 723.0 })
+        assert st.seek_hover_active
+        assert st.seek_hover_width > 200.0
+        // right-click on the first search result row
+        let ax = 400i32 * 16i32
+        let ay = 390i32 * 16i32
+        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_000_000u64 }
+        let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_100_000u64 }
+        let _ = ui.engine.route_event_dispatch_with(sh, down, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+            let c = move sink
+            on(mut s, move msg, mut c)
+            c
+        })
+        let _ = ui.engine.route_event_dispatch_with(sh, up, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+            let c = move sink
+            on(mut s, move msg, mut c)
+            c
+        })
+        assert st.menu is .Some(_)
+        sh.close()
+    }
+}

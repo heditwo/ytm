@@ -1,0 +1,141 @@
+/// The background tasks: queues of jobs with their workers, the audio proxy and the Discord presence.
+namespace ytm
+
+/// A click must never wait behind an older resolve, the next track's prefetch and two hovered rows.
+const STREAM_WORKERS: u64 = 6u64
+/// Browser sign-in takes minutes, and home, a search and a page can load together.
+const BROWSE_WORKERS: u64 = 4u64
+const JOB_WAIT_NS: u64 = 50_000_000u64
+
+pub struct Lanes {
+    stream: std.sync.Channel<Job>
+    browse: std.sync.Channel<Job>
+    art: std.sync.Channel<Job>
+    /// Downloads and small writes, one at a time.
+    disk: std.sync.Channel<Job>
+    presence: std.sync.Channel<ytm.discord.PresenceEvent>
+    results: std.sync.Channel<Msg>
+    proxy: ytm.offline.Proxy
+    quit: std.sync.Atomic<bool>
+    /// The newest requests; older ones that still wait are skipped.
+    latest_stream: std.sync.Atomic<u64>
+    latest_search: std.sync.Atomic<u64>
+}
+
+pub fn Lanes.open(move proxy: ytm.offline.Proxy) -> Lanes {
+    Lanes {
+        stream: std.sync.Channel.unbounded<Job>()
+        browse: std.sync.Channel.unbounded<Job>()
+        art: std.sync.Channel.unbounded<Job>()
+        disk: std.sync.Channel.unbounded<Job>()
+        presence: std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
+        results: std.sync.Channel.unbounded<Msg>()
+        proxy: proxy
+        quit: std.sync.Atomic.new(false)
+        latest_stream: std.sync.Atomic.new(0u64)
+        latest_search: std.sync.Atomic.new(0u64)
+    }
+}
+
+/// Works until `stop`.
+pub fn Lanes.run(lanes: Lanes) needs { LaneNeeds } {
+    scope {
+        let stream = fork { run_workers(STREAM_WORKERS, lanes.stream, lanes) }
+        let browse = fork { run_workers(BROWSE_WORKERS, lanes.browse, lanes) }
+        let art = fork { run_workers(ART_WORKERS, lanes.art, lanes) }
+        let disk = fork { work_through(lanes.disk, lanes) }
+        let presence = fork { ytm.discord.run_presence(lanes.presence) }
+        let proxy = fork { ytm.offline.Proxy.serve(lanes.proxy) }
+        let _ = std.tasks.Task.join_ok<()>(move stream)
+        let _ = std.tasks.Task.join_ok<()>(move browse)
+        let _ = std.tasks.Task.join_ok<()>(move art)
+        let _ = std.tasks.Task.join_ok<()>(move disk)
+        let _ = std.tasks.Task.join_ok<()>(move presence)
+        let _ = std.tasks.Task.join_ok<()>(move proxy)
+    }
+}
+
+/// `count` workers that share one queue.
+priv fn run_workers(count: u64, jobs: std.sync.Channel<Job>, lanes: Lanes) needs { LaneNeeds } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _i in 0u64..count {
+            let t = fork { work_through(jobs, lanes) }
+            tasks.push_linear(move t)
+        }
+        std.Vec.drain_with(move tasks, { move t =>
+            let _ = std.tasks.Task.join_ok<()>(move t)
+        })
+    }
+}
+
+priv fn work_through(jobs: std.sync.Channel<Job>, lanes: Lanes) needs { LaneNeeds } {
+    while !std.sync.Atomic.load(lanes.quit, std.sync.Ordering.Acquire) {
+        match jobs.recv_timeout(JOB_WAIT_NS) {
+            .Ok(job) => {
+                let name = job_label(job)
+                let began = std.sys.Clock.now()
+                run_job(job.clone(), lanes)
+                ytm.platform.trace("job $name took ${(std.sys.Clock.now() - began) / 1_000_000u64}")
+            }
+            .Err(.Timeout) => (),
+            .Err(.Closed) => break,
+        }
+    }
+}
+
+/// Ends the workers after their current job. Jobs that still wait are dropped.
+pub fn Lanes.stop(lanes: Lanes) needs { std.sys.Net } {
+    std.sync.Atomic.store(lanes.quit, true, std.sync.Ordering.Release)
+    std.sync.Channel.close(lanes.stream)
+    std.sync.Channel.close(lanes.browse)
+    std.sync.Channel.close(lanes.art)
+    std.sync.Channel.close(lanes.disk)
+    let _ = lanes.presence.try_send(ytm.discord.PresenceEvent.Shutdown)
+    ytm.offline.Proxy.stop(lanes.proxy)
+}
+
+pub fn Lanes.close(move lanes: Lanes) needs { std.sys.Net } {
+    let Lanes { stream, browse, art, disk, presence, results, proxy, .. } = move lanes
+    std.sync.Channel.release(move stream)
+    std.sync.Channel.release(move browse)
+    std.sync.Channel.release(move art)
+    std.sync.Channel.release(move disk)
+    std.sync.Channel.release(move presence)
+    std.sync.Channel.release(move results)
+    ytm.offline.Proxy.close(move proxy)
+}
+
+pub fn Lanes.search_is_old(lanes: Lanes, seq: u64) -> bool {
+    seq < std.sync.Atomic.load(lanes.latest_search, std.sync.Ordering.Acquire)
+}
+
+pub fn Lanes.stream_is_old(lanes: Lanes, gen: u64) -> bool {
+    !is_prefetch_gen(gen) && gen < std.sync.Atomic.load(lanes.latest_stream, std.sync.Ordering.Acquire)
+}
+
+/// Hands the queued jobs to their lanes.
+pub fn flush_jobs(mut s: AppState, lanes: Lanes) {
+    if s.jobs.is_empty() { return }
+    let queued = ready_jobs(mut s)
+    for job in move queued {
+        match job {
+            .Search { seq, .. } => std.sync.Atomic.store(lanes.latest_search, seq, std.sync.Ordering.Release),
+            .ResolveStream { gen, .. } => if !is_prefetch_gen(gen) { std.sync.Atomic.store(lanes.latest_stream, gen, std.sync.Ordering.Release) },
+            _ => (),
+        }
+        match job {
+            .Discord { now_playing } => { let _ = lanes.presence.try_send(ytm.discord.PresenceEvent.Update { now_playing: now_playing.clone() }) },
+            .ResolveStream { .. } | .WarmPlayer => { let _ = lanes.stream.try_send(move job) },
+            .Artwork { .. } => { let _ = lanes.art.try_send(move job) },
+            .RecordPlay { .. } | .SetLiked { .. } | .Keep { .. } | .DownloadTrack { .. } | .DownloadCollection { .. } | .RemoveDownload { .. }
+                | .RemoveCollectionDownload { .. } | .RefreshDownloads | .RefreshCache { .. } | .ClearCache => { let _ = lanes.disk.try_send(move job) },
+            _ => { let _ = lanes.browse.try_send(move job) },
+        }
+    }
+}
+
+/// Applies the answers that arrived.
+pub fn pump_results(mut s: AppState, lanes: Lanes, mut cmds: ui.Cmds<Msg>) {
+    while lanes.results.try_recv() is .Ok(msg) { on(mut s, msg.clone(), mut cmds) }
+}

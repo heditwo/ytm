@@ -1,0 +1,152 @@
+namespace ytm
+
+/// The buttons' own width: four of 36, one of 44 and the gaps.
+priv const CONTROLS_W: f32 = 236.0
+priv const VOLUME_W: f32 = 160.0
+priv const VOLUME_KNOB: f32 = 12.0
+
+fn player_bar(s: AppState, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card) })
+    let (center_x, center_w) = player_center(v.vp().w)
+    let bar_w = if center_w > SEEK_SIDES { center_w - SEEK_SIDES } else { 0.0 }
+    v.stack("player", ui.Box { w: .Fill, h: .Fixed { pt: 84.0 }, style: st }, |mut v| {
+        v.row(
+            "player-sides",
+            ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(16.0, 0.0), align: .Center },
+            |mut v| {
+                // The track gives way where the buttons reach over its side.
+                let now_w = if center_x - 24.0 < 300.0 { center_x - 24.0 } else { 300.0 }
+                v.memo("memo-now", s.ui_rev ^ (now_w.to_u64() << 48u64), |mut v| player_now(s, mut v, now_w))
+                v.spacer("player-gap", .Fixed { pt: center_w + 348.0 - now_w }, .Fixed { pt: 1.0 })
+                v.memo("memo-volume", s.ui_rev, |mut v| player_volume(s, mut v))
+            },
+        )
+        v.row(
+            "player-middle",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets { left: center_x, top: 0.0, right: 0.0, bottom: 0.0 }
+                align: .Center
+            },
+            |mut v| {
+                let w = if center_w > CONTROLS_W { center_w } else { CONTROLS_W }
+                v.col("player-center", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    v.memo("memo-controls", s.ui_rev, |mut v| player_controls(s, mut v))
+                    seek_bar(s, mut v, bar_w)
+                })
+            },
+        )
+    })
+}
+
+/// Left edge and width of the space between the two 300 point sides. When the buttons need more
+/// than that, they stay centred on it and reach over both sides.
+fn player_center(window_w: f32) -> (f32, f32) {
+    let w = if window_w > 680.0 { window_w - 680.0 } else { 0.0 }
+    if w >= CONTROLS_W { return (340.0, w) }
+    (340.0 - (CONTROLS_W - w) * 0.5, w)
+}
+
+priv fn icon_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: ytm.icons.Icon,
+    size: f32,
+    ink: ui.Color,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ytm.theme.palette().hover)
+        radius: size * 0.5
+        corners: .Circle
+    })
+    ytm.theme.click_col(
+        mut v,
+        key,
+        ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st, align: .Center, justify: .Center },
+        move msg,
+        |mut v| ytm.icons.draw(mut v, "glyph", icon, 18.0, ink),
+    )
+}
+
+priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
+    let pal = ytm.theme.palette()
+    v.row("player-now", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        let title_font = ytm.theme.font(13.0, 400u16)
+        let info = ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }
+        if s.playback.index() is .Some(i) {
+            let t = s.playback.queue[i]
+            cover(mut v, s.images, "now-cover", t.cover, t.id, 52.0, false)
+            v.col("now-info", info, |mut v| {
+                ytm.theme.fitted_label(mut v, t.title, title_font, pal.text, w - 108.0)
+                ytm.theme.fitted_label(mut v, t.artists, ytm.theme.font(12.0, 500u16), pal.text_secondary, w - 108.0)
+            })
+            icon_button(mut v, "like", .Heart, 32.0, if current_liked(s) { pal.accent } else { pal.text_secondary }, Msg.ToggleLike)
+        } else {
+            cover(mut v, s.images, "now-cover", .None, "", 52.0, false)
+            v.col("now-info", info, |mut v| {
+                ytm.theme.label(mut v, "Not playing", title_font, pal.text)
+                v.spacer("now-artists", .Fill, .Fixed { pt: 15.0 })
+            })
+        }
+    })
+}
+
+priv fn player_controls(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        icon_button(mut v, "shuffle", .Shuffle, 36.0, if s.playback.shuffle { pal.accent } else { pal.text }, Msg.ToggleShuffle)
+        icon_button(mut v, "previous", .Prev, 36.0, pal.text, Msg.PrevTrack)
+        play_button(mut v, !s.playback.paused && s.playback.index() is .Some(_))
+        icon_button(mut v, "next", .Next, 36.0, pal.text, Msg.NextTrack)
+        icon_button(
+            mut v,
+            "repeat",
+            if s.playback.repeat is .One { .RepeatOne } else { .Repeat },
+            36.0,
+            if s.playback.repeat is .Off { pal.text } else { pal.accent },
+            Msg.CycleRepeat,
+        )
+    })
+}
+
+priv fn play_button(mut v: ui.View<Msg>, playing: bool) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { bg: .Some(pal.text), radius: 22.0, corners: .Circle })
+    ytm.theme.click_col(
+        mut v,
+        "play",
+        ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, style: st, align: .Center, justify: .Center },
+        Msg.TogglePause,
+        |mut v| ytm.icons.draw(mut v, "glyph", if playing { .Pause } else { .Play }, 22.0, pal.bg),
+    )
+}
+
+priv fn player_volume(s: AppState, mut v: ui.View<Msg>) {
+    v.row(
+        "volume",
+        ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 8.0, align: .Center, justify: .End },
+        |mut v| {
+            icon_button(mut v, "mute", if s.playback.muted { .VolumeMuted } else { .VolumeHigh }, 32.0, ytm.theme.palette().text, Msg.ToggleMute)
+            volume_slider(s, mut v)
+        },
+    )
+}
+
+priv fn volume_slider(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let volume = s.playback.volume
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("volume-slider", ui.Box { w: .Fixed { pt: VOLUME_W }, h: .Fixed { pt: 22.0 }, style: root_st }, |mut v| {
+        let louder = if volume + 5.0 > 100.0 { 100.0 } else { volume + 5.0 }
+        v.button_box("action", "Volume", .Fill, .Fill, ytm.theme.slider_action_style(mut v), Msg.SetVolume { volume: louder })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            .Some(Msg.SetVolume { volume: ui.DragEvent.ratio_x(ev) * 100.0 })
+        })
+        let knob_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Circle })
+        ytm.theme.slider_visual(mut v, s.playback.volume_fraction(), VOLUME_W, VOLUME_KNOB, pal.control_track, knob_st)
+    })
+}

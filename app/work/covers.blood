@@ -1,0 +1,121 @@
+/// Jobs that fetch cover images, crop them and keep them in the art cache.
+namespace ytm
+
+priv const ART_CACHE_BYTES: u64 = 209_715_200
+
+/// Pixels for each key prefix: rows, cards and page headers, round artist images.
+fn art_pixels(key: str) -> u32 {
+    if key.starts_with("s:") { 160u32 } else { 320u32 }
+}
+
+/// The cover URL at `px`. Only Google's image host takes a size; video thumbnails stay as they are.
+fn art_source(url: str, px: u32) -> str {
+    if !url.contains("googleusercontent.com") { return url.clone() }
+    let at = url.rfind("=w") catch { std.NotFound { .. } => return url.clone() }
+    "${url[0u64..at]}=w$px-h$px-l90-rj"
+}
+
+pub fn art_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.cache_dir(), "art")
+}
+
+fn art_cache_path(source: str) -> str needs { std.sys.Env } {
+    let hash = ytm.theme.fnv1a(source)
+    std.path.join(art_cache_dir(), "$hash-${source.len()}")
+}
+
+/// Video thumbnails are 16:9 or 4:3; covers show their middle.
+fn crop_square(img: image.Image) -> image.Image {
+    if img.w == img.h { return image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() } }
+    let side = if img.w < img.h { img.w } else { img.h }
+    let left = ((img.w - side) / 2u32).to_u64()
+    let top = ((img.h - side) / 2u32).to_u64()
+    let row = img.w.to_u64() * 4u64
+    let n = side.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(n * n * 4u64)
+    for y in 0u64..n {
+        let from = (top + y) * row + left * 4u64
+        pixels.push_bytes(img.pixels.view_of()[from..from + n * 4u64])
+    }
+    image.Image { w: side, h: side, pixels: move pixels }
+}
+
+priv fn decode_art(bytes: Vec<u8>, key: str) -> Option<ArtUpload> needs { DiskNeeds } {
+    let px = art_pixels(key)
+    try {
+        let img = crop_square(image.decode(bytes, image.Caps.default())?)
+        let out = if img.w == px { move img } else { image.resample(img, px, px, .Lanczos)? }
+        .Some(ArtUpload { url: key.clone(), w: out.w, h: out.h, rgba: out.pixels })
+    } catch {
+        err => {
+            ignored("decode $key", std.text.show(err))
+            .None
+        },
+    }
+}
+
+priv fn download_art(source: str) -> Option<Vec<u8>> needs { WebNeeds } {
+    let req = http.ClientRequest.get(source).with_header("user-agent", ytm.innertube.BROWSER_UA) catch {
+        err => {
+            ignored("download $source", std.text.show(err))
+            return .None
+        },
+    }
+    let timed = req.with_timeout(http.ClientTimeout { connect_ms: 5000u64, headers_ms: 8000u64, total_ms: 20000u64, idle_ms: 8000u64 })
+    let res = http.Client.execute(timed) catch {
+        err => {
+            ignored("download $source", std.text.show(err))
+            return .None
+        },
+    }
+    if !res.is_ok() { return .None }
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(res.bytes())
+    .Some(bytes)
+}
+
+priv fn saved_art(path: str, key: str) -> Option<ArtUpload> needs { DiskNeeds } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    decode_art(bytes, key)
+}
+
+/// The cover from the art cache, a download's cover, or the web.
+priv fn fetch_art(key: str) -> Option<ArtUpload> needs { WebNeeds } {
+    let url = key[2u64..key.len()].clone()
+    let source = art_source(url, art_pixels(key))
+    let path = art_cache_path(source)
+    if saved_art(path, key) is .Some(art) { return .Some(art) }
+    if saved_art(ytm.offline.downloaded_cover_path(ytm.offline.downloads_root(), url), key) is .Some(art) { return .Some(art) }
+    let bytes = download_art(source)?
+    let art = decode_art(bytes, key)?
+    let _ = try { ytm.platform.write_private_bytes(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    .Some(art)
+}
+
+/// Drops the oldest covers once the cache is over its limit.
+priv fn trim_art_cache() needs { std.sys.Env, std.sys.Fs } {
+    let dir = art_cache_dir()
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    let files: Vec<(i64, u64, str)> = []
+    let total = 0u64
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        total += st.len
+        files.push((st.modified.ns, st.len, path))
+    }
+    if total <= ART_CACHE_BYTES { return }
+    files.sort_by(|a, b| if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal })
+    for f in files {
+        if total <= ART_CACHE_BYTES * 4u64 / 5u64 { break }
+        let _ = try { std.sys.Fs.remove(f.2)?; true } catch { std.sys.IoError { .. } => false }
+        total = if total > f.1 { total - f.1 } else { 0u64 }
+    }
+}
+
+priv fn run_artwork(key: str, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    match fetch_art(key) {
+        .Some(upload) => tell(results, Msg.ArtworkLoaded { url: upload.url, w: upload.w, h: upload.h, rgba: upload.rgba }),
+        .None => tell(results, Msg.ArtworkFailed { url: key.clone() }),
+    }
+}

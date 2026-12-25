@@ -1,0 +1,108 @@
+/// The last resort for a stream: yt-dlp, if the user has it.
+namespace ytm.innertube
+
+priv const YTDLP_LIFETIME_SECS: u64 = 60 * 60
+
+priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    if st.kind == .Dir { return false }
+    st.mode & 0o111 != 0
+}
+
+priv fn helper_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.os.target() is .Windows {
+        return ytm.platform.find_windows_program(ytm.platform.exe_dir(), name)
+    }
+    if ytm.platform.exe_dir() is .Some(dir) {
+        let bundled = "$dir/$name"
+        if is_executable(bundled) { return .Some(bundled) }
+    }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    for part in path_env.split(":") {
+        let d = part.trim()
+        if d.len() == 0 || !d.starts_with("/") { continue }
+        let candidate = "$d/$name"
+        if is_executable(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+priv fn js_runtime_specs() -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let specs: Vec<str> = []
+    if helper_path("deno") is .Some(p) { specs.push("deno:$p") }
+    if helper_path("node") is .Some(p) { specs.push("node:$p") }
+    if helper_path("bun") is .Some(p) { specs.push("bun:$p") }
+    if std.os.target() is .Windows && helper_path("qjs") is .Some(p) { specs.push("quickjs:$p") }
+    specs
+}
+
+priv fn ytdlp_args(video_id: str, cookies: Option<str>, specs: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["--format", "bestaudio", "--get-url", "--no-warnings", "--no-playlist"]
+    if specs.len() > 0 {
+        args.push("--no-js-runtimes")
+        for spec in specs {
+            args.push("--js-runtimes")
+            args.push(spec.clone())
+        }
+    }
+    if cookies is .Some(path) {
+        if path.len() > 0 {
+            args.push("--cookies")
+            args.push(path.clone())
+        }
+    }
+    args.push("https://music.youtube.com/watch?v=$video_id")
+    args
+}
+
+priv fn ytdlp_stream(
+    video_id: str,
+    session: Option<ytm.auth.Session>,
+) -> ytm.model.Stream needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
+    let .Some(program) = helper_path("yt-dlp") else {
+        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp not found" }
+    }
+    let cookies: Option<str> = if session is .Some(_) {
+        let path = ytm.auth.cookies_path()
+        if file_exists(path) { Option.Some(path) } else { Option.None }
+    } else { Option.None }
+    let args = ytdlp_args(video_id, cookies, js_runtime_specs())
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = try {
+        std.sys.run_bytes(cmd, 1_048_576)?
+    } catch {
+        std.sys.IoError { .. } => fail Error.Process { detail: "could not run yt-dlp" },
+    }
+    let ok = match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let stderr = std.text.from_utf8_lossy(out.stderr.view_of())
+        let note = stderr.trim()
+        if note.len() > 0 {
+            fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp failed: $note" }
+        }
+        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp failed" }
+    }
+    let text = try { std.text.from_utf8_slice(out.stdout.view_of())? } catch { _ => fail Error.Process { detail: "yt-dlp output" } }
+    let url = ""
+    for line in text.lines() {
+        let t = line.trim()
+        if t.len() > 0 {
+            url = t.clone()
+            break
+        }
+    }
+    if url.len() == 0 {
+        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp returned no URL" }
+    }
+    ytm.model.Stream {
+        url: url,
+        user_agent: .None,
+        gain_db: 0.0,
+        expires_at: saturating_add_u64(ytm.platform.unix_secs(), YTDLP_LIFETIME_SECS),
+    }
+}

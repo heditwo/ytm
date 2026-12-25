@@ -1,0 +1,55 @@
+namespace ytm.views.lyrics
+
+pub struct State {
+    pub track: Option<ytm.model.Track> = .None
+    pub lyrics: Option<ytm.model.Lyrics> = .None
+    pub error: Option<str> = .None
+    pub position_ms: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    LineClick { index: u64 }
+    Position { ms: u32 }
+}
+
+@derive(Copy, Eq)
+pub enum Intent {
+    Seek { ms: u32 }
+}
+
+pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
+    match move m {
+        Msg.Position { ms } => {
+            s.position_ms = ms
+            .None
+        }
+        Msg.LineClick { index } => {
+            let lyrics = s.lyrics
+            if lyrics is .Some(l) {
+                if l.synced {
+                    if l.lines.get_view(index) is .Some(line) {
+                        let ms = line.start_ms
+                        s.position_ms = ms
+                        return .Some(Intent.Seek { ms })
+                    }
+                }
+            }
+            .None
+        }
+    }
+}
+
+pub fn active_line(lines: [ytm.model.LyricLine], position_ms: u32) -> Option<u64> {
+    let lo: u64 = 0u64
+    let hi: u64 = lines.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if lines[mid].start_ms <= position_ms {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0u64 { .None } else { .Some(lo - 1u64) }
+}

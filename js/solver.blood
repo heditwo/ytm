@@ -75,7 +75,7 @@ pub layer Solver.Live: Solver needs { std.sys.Fs, JsC } {
         out?
     }
     fn warm(player_id: str, code_path: str) -> bool {
-        state.with { mut st => try { solver_load(mut st, player_id, code_path)?; true } catch { _ => false } }
+        state.with { mut st => try { solver_load(mut st, player_id, code_path)?; true } catch { JsError { .. } => false } }
     }
 }
 

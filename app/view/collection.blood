@@ -1,0 +1,137 @@
+namespace ytm
+
+fn collection_page(s: AppState, mut v: ui.View<Msg>) {
+    if s.collection_failed {
+        ytm.theme.hint(mut v, "collection-page", "Couldn’t load collection")
+        return
+    }
+    if !s.collection_loaded {
+        ytm.theme.hint(mut v, "collection-page", "Loading…")
+        return
+    }
+    let Some(c) = s.collection else { return }
+    v.col("collection-page", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+        collection_header(mut v, s, c)
+        collection_tracks(mut v, s, c.id)
+    })
+}
+
+priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collection) {
+    let pal = ytm.theme.palette()
+    v.row(
+        "collection-header",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 16.0 }
+            gap: 20.0
+            align: .Center
+        },
+        |mut v| {
+            cover(mut v, s.images, "cover", c.cover, c.id, 172.0, false)
+            v.col("collection-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 8.0 }, |mut v| {
+                let is_album = c.kind is .Album
+                ytm.theme.label(mut v, collection_kind_label(c.kind), ytm.theme.font(11.5, 600u16), pal.text_secondary)
+                let title_st = v.style(ui.Style { font: ytm.theme.font(if is_album { 34.0 } else { 30.0 }, 700u16), color: .Some(pal.text) })
+                v.text_box("collection-title", c.title, .Fill, .Hug, title_st)
+                let subtitle = if is_album || c.subtitle.is_empty() { s.collection_artists.clone() } else { c.subtitle.clone() }
+                if !subtitle.is_empty() {
+                    ytm.theme.fitted_label(mut v, subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary, 292.0)
+                }
+                if is_album && !s.collection_meta.is_empty() {
+                    ytm.theme.label(mut v, s.collection_meta, ytm.theme.font(12.0, 500u16), pal.text_secondary)
+                }
+                if !s.collection_tracks.is_empty() { collection_actions(mut v, s, c) }
+            })
+        },
+    )
+}
+
+priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collection) {
+    let is_album = c.kind is .Album
+    let can_save = s.signed_in && !s.collection_owned && s.collection_controls.save_id is .Some(_)
+    v.col(
+        "collection-actions",
+        ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Start, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } },
+        |mut v| {
+            v.row("collection-play-actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                action_button(mut v, "collection-play", "Play", .Some(.Play), true, Msg.PlayCollectionAt { index: 0u64 })
+                action_button(mut v, "collection-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.ShuffleCollection)
+                if is_album {
+                    if can_save { save_button(mut v, s) }
+                } else {
+                    download_button(mut v, s, c.id)
+                }
+            })
+            if can_save && !is_album { save_button(mut v, s) }
+            if c.kind is .Playlist && s.collection_owned {
+                v.row("collection-edit-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    action_button(mut v, "collection-rename", "Rename", .None, false, Msg.OpenRenamePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
+                    action_button(mut v, "collection-delete", "Delete", .None, false, Msg.OpenDeletePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
+                })
+            }
+        },
+    )
+}
+
+priv fn save_button(mut v: ui.View<Msg>, s: AppState) {
+    let label = if s.collection_controls.saved { "Saved to library" } else { "Save to library" }
+    action_button(mut v, "collection-save", label, .None, false, Msg.ToggleSaved)
+}
+
+priv fn download_button(mut v: ui.View<Msg>, s: AppState, id: str) {
+    let downloaded = false
+    for d in s.downloads.collections {
+        if d.collection.id == id { downloaded = true }
+    }
+    if downloaded {
+        action_button(mut v, "collection-remove-download", "Remove download", .None, false, Msg.RemoveCollectionDownload { id: id.clone() })
+    } else {
+        action_button(mut v, "collection-download", "Download", .Some(.Download), false, Msg.DownloadCollectionId { id: id.clone() })
+    }
+}
+
+priv fn action_button(mut v: ui.View<Msg>, key: str, label: str, icon: Option<ytm.icons.Icon>, primary: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let ink = if primary { pal.bg } else { pal.text }
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { pal.text } else { ui.Color.clear() })
+        border_w: 1.0
+        border: .Some(if primary { pal.text } else { pal.card_border })
+        hover_bg: .Some(if primary { pal.text } else { pal.hover })
+        radius: 18.0
+    })
+    let font = ytm.theme.font(12.0, 500u16)
+    let label_w = v.measure_text(label, font) + 1.0
+    let icon_w = if icon is .Some(_) { 15.0 + 8.0 } else { 0.0 }
+    ytm.theme.click_row(
+        mut v,
+        key,
+        ui.Box {
+            w: .Fixed { pt: 36.0 + icon_w + label_w }
+            h: .Fixed { pt: 36.0 }
+            pad: ui.Insets.xy(18.0, 0.0)
+            gap: 8.0
+            align: .Center
+            style: st
+        },
+        move msg,
+        |mut v| {
+            if icon is .Some(glyph) { ytm.icons.draw(mut v, "glyph", glyph, 15.0, ink) }
+            v.text_box("label", label, .Fixed { pt: label_w }, .Hug, v.style(ui.Style { font, color: .Some(ink) }))
+        },
+    )
+}
+
+priv fn collection_tracks(mut v: ui.View<Msg>, s: AppState, id: str) {
+    if s.collection_tracks.is_empty() {
+        ytm.theme.hint(mut v, "collection-empty", "No tracks")
+        return
+    }
+    let w = page_w(v)
+    let text_w = if w > 200.0 { w - 182.0 } else { 160.0 }
+    let pad = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 }
+    track_list(mut v, s, "collection-scroll", .Collection, s.collection_tracks.len(), pad, |mut v, i| {
+        track_row(mut v, s, s.collection_tracks[i], i, text_w, Msg.PlayCollectionAt { index: i }, .Collection, id, .Collection)
+    })
+}

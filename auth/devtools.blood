@@ -1,0 +1,179 @@
+/// Reads the cookies of a browser profile over the DevTools protocol.
+namespace ytm.auth
+
+pub const DEVTOOLS_TIMEOUT_MS: u64 = 20_000u64
+
+/// Parses Chromium's DevToolsActivePort file: first line port, second line WebSocket path.
+pub fn parse_devtools_active_port(text: str) -> Option<(u16, str)> {
+    let lines = text.lines()
+    if lines.len() < 2u64 { return Option.None }
+    let port_text = lines[0].trim().clone()
+    let path_text = lines[1].trim().clone()
+    if port_text.is_empty() || path_text.is_empty() { return Option.None }
+    let port = std.num.parse_u64(port_text) catch {
+        std.Malformed { .. } => return Option.None,
+        std.Overflow { .. } => return Option.None,
+    }
+    if port == 0u64 || port > 65535u64 { return Option.None }
+    let path = if path_text.starts_with("/") { path_text } else { "/${path_text}" }
+    Option.Some((port.to_u16(), path))
+}
+
+pub fn devtools_ws_url(port: u16, path: str) -> str {
+    let p = if path.starts_with("/") { path.clone() } else { "/${path}" }
+    "ws://127.0.0.1:${port}${p}"
+}
+
+priv fn cdp_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match std.json.Value.get_view(v, key) {
+        Option.Some(found) => Option.Some(found.to_owned()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn value_str(v: std.json.Value) -> str {
+    std.json.Value.as_str(v) ?? ""
+}
+
+priv fn cookie_from_json(v: std.json.Value) -> Option<Cookie> {
+    let name = match cdp_field(v, "name") { Option.Some(x) => value_str(x), Option.None => "" }
+    let value = match cdp_field(v, "value") { Option.Some(x) => value_str(x), Option.None => "" }
+    if name.is_empty() || value.is_empty() { return Option.None }
+    let domain = match cdp_field(v, "domain") { Option.Some(x) => value_str(x), Option.None => return Option.None }
+    if !is_youtube_domain(domain) { return Option.None }
+    let path = match cdp_field(v, "path") { Option.Some(x) => value_str(x), Option.None => "/" }
+    let secure = match cdp_field(v, "secure") { Option.Some(x) => std.json.Value.as_bool(x) ?? false, Option.None => false }
+    let expires_f = match cdp_field(v, "expires") { Option.Some(x) => std.json.Value.as_f64(x) ?? -1.0, Option.None => -1.0 }
+    let expires = if expires_f > 0.0 && expires_f < 9.0e15 { expires_f.to_i64() } else { 0i64 }
+    Option.Some(Cookie { domain, path, secure, expires, name, value })
+}
+
+/// Extracts youtube.com cookies from a Storage.getCookies result or a bare cookie array.
+pub fn parse_devtools_cookies(json_text: str) -> Vec<Cookie> {
+    let root = std.json.Value.parse(json_text) catch { std.json.Bad { .. } => return Vec.new() }
+    let list = match cdp_field(root, "cookies") {
+        Option.Some(x) => x,
+        Option.None => root,
+    }
+    let cookies: Vec<Cookie> = []
+    match list {
+        std.json.Value.List { items } => {
+            for i in 0..items.len() {
+                let item = std.buf.get(items, i)
+                if cookie_from_json(item) is Option.Some(c) {
+                    cookies.push(c)
+                }
+            }
+        },
+        _ => (),
+    }
+    cookies
+}
+
+priv fn cdp_call(
+    mut conn: http.WsConn,
+    id: u64,
+    method: str,
+    params_json: str,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { SignInError } {
+    let req = "{\"id\":"
+    std.text.push_u64(mut req, id)
+    req.push(",\"method\":\"")
+    req.push(method)
+    req.push("\",\"params\":")
+    req.push(params_json)
+    req.push("}")
+    let deadline = std.sys.Clock.now() + 10_000_000_000u64
+    conn.send_text(req, deadline) catch {
+        _ => fail SignInError { message: "DevTools ${method} send failed" },
+    }
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            fail SignInError { message: "DevTools ${method} timed out" }
+        }
+        let event = conn.next_event(deadline) catch {
+            _ => fail SignInError { message: "DevTools ${method} read failed" },
+        }
+        match event {
+            Option.Some(http.WsEvent.Message(http.WsMessage.Text(text))) => {
+                let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => continue }
+                let rid = match cdp_field(value, "id") {
+                    Option.Some(x) => std.json.Value.as_u64(x) ?? 0u64,
+                    Option.None => 0u64,
+                }
+                if rid != id { continue }
+                if cdp_field(value, "error") is Option.Some(_) {
+                    fail SignInError { message: "DevTools ${method} failed" }
+                }
+                match cdp_field(value, "result") {
+                    Option.Some(result) => return result,
+                    Option.None => return std.json.Value.parse("{}") ?? std.json.Value.Null,
+                }
+            },
+            Option.Some(http.WsEvent.Closed(_)) => fail SignInError { message: "DevTools closed the connection" },
+            Option.None => fail SignInError { message: "DevTools closed the connection" },
+            _ => (),
+        }
+    }
+}
+
+/// Reads the cookies of a browser started with `cookie_reader_args`, then asks it to quit.
+priv fn run_devtools(profile: str, mut child: std.sys.IoChild) -> Vec<Cookie>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs }
+    fails { SignInError } {
+    let started = std.sys.Clock.now()
+    let port_file = std.path.join(profile, "DevToolsActivePort")
+    let active: Option<(u16, str)> = Option.None
+    let connect_deadline = started + DEVTOOLS_TIMEOUT_MS * 1_000_000u64
+    while true {
+        if std.sys.Fs.exists(port_file) catch { std.sys.IoError { .. } => false } {
+            let text = std.sys.Fs.read_text(port_file) ?? ""
+            if parse_devtools_active_port(text) is Option.Some(parsed) {
+                active = Option.Some(parsed)
+                break
+            }
+        }
+        if !browser_running(mut child) {
+            fail SignInError { message: "the browser closed before DevTools was ready" }
+        }
+        if std.sys.Clock.now() >= connect_deadline {
+            fail SignInError { message: "the browser did not respond" }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let (port, path) = match active { Option.Some(v) => v, Option.None => fail SignInError { message: "DevTools port missing" } }
+    let url = devtools_ws_url(port, path)
+    let cfg = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 5_000u64 }
+    let conn = http.WsConn.connect(url, [], Option.None, cfg) catch {
+        _ => fail SignInError { message: "DevTools WebSocket connection failed" },
+    }
+    let cookies: Result<Vec<Cookie>, SignInError> = try {
+        let result = cdp_call(mut conn, 1u64, "Storage.getCookies", "{}")?
+        Result<Vec<Cookie>, SignInError>.Ok(parse_devtools_cookies(std.json.Value.encode(result)))
+    } catch {
+        err => Result<Vec<Cookie>, SignInError>.Err(err),
+    }
+    let _ = try { cdp_call(mut conn, 2u64, "Browser.close", "{}")?; true } catch { SignInError { .. } => false }
+    let _ = http.WsConn.close(move conn, http.WsClose.normal(), 1_000u64)
+    match cookies {
+        Result.Ok(found) => found,
+        Result.Err(err) => fail err,
+    }
+}
+
+priv fn read_cookies(browser: str, profile: str) -> Vec<Cookie>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Fs }
+    fails { SignInError, std.sys.IoError } {
+    ytm.platform.remove_if_exists(std.path.join(profile, "DevToolsActivePort"))?
+    let child = spawn_browser(browser, cookie_reader_args(profile))?
+    let outcome: Result<Vec<Cookie>, SignInError> = try {
+        Result.Ok(run_devtools(profile, mut child)?)
+    } catch {
+        err => Result.Err(err),
+    }
+    std.sys.IoChild.abort(move child)
+    match outcome {
+        Result.Ok(cookies) => cookies,
+        Result.Err(err) => fail err,
+    }
+}

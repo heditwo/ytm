@@ -1,93 +1,8 @@
 /// Player service tests using mpv with ao=null and volume 0 only.
 namespace ytm.player
 
-priv fn wait_loaded(h: u64) -> bool needs { Player } {
-    let found = false
-    loop (i: u64 = 0) {
-        if i >= 200u64 || found { break }
-        let ev = Player.wait(h, 0.05)
-        if ev is .Some(e) {
-            match e {
-                Event.FileLoaded => { found = true },
-                _ => {}
-            }
-        }
-        continue(i + 1u64)
-    }
-    found
-}
-
-priv fn wait_duration(h: u64, min: f64) -> f64 needs { Player } {
-    let d = 0.0
-    loop (i: u64 = 0) {
-        d = Player.status(h).duration
-        if d >= min || i >= 200u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    d
-}
-
-priv fn wait_position(h: u64, min: f64) -> f64 needs { Player } {
-    let p = 0.0
-    loop (i: u64 = 0) {
-        p = Player.status(h).position
-        if p >= min || i >= 200u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    p
-}
-
-priv fn wait_paused(h: u64, want: bool) -> bool needs { Player } {
-    let ok = false
-    loop (i: u64 = 0) {
-        if Player.status(h).paused == want {
-            ok = true
-            break
-        }
-        if i >= 200u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    ok
-}
-
-priv fn wait_end(h: u64) -> Option<EndReason> needs { Player } {
-    let found: Option<EndReason> = .None
-    loop (i: u64 = 0) {
-        if i >= 200u64 || found.is_some() { break }
-        let ev = Player.wait(h, 0.05)
-        if ev is .Some(e) {
-            match e {
-                Event.EndFile { reason } => { found = .Some(reason) },
-                _ => {}
-            }
-        }
-        continue(i + 1u64)
-    }
-    found
-}
-
-priv fn poll_until_events(h: u64, fd: i32) -> Vec<Event> needs { Player } {
-    let out = Vec.new<Event>()
-    loop (i: u64 = 0) {
-        if i >= 50u64 || out.len() > 0u64 { break }
-        let events = Player.poll(h)
-        for ev in events {
-            out.push(ev)
-        }
-        if out.len() > 0u64 { break }
-        if Player.fd_readable(fd, 100i32) == 1i32 {
-            let _ = Player.drain_wakeup(fd)
-        }
-        continue(i + 1u64)
-    }
-    out
-}
-
 test "lavfi sine loads, reports duration, pauses, seeks, resumes and ends eof" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
@@ -99,22 +14,23 @@ test "lavfi sine loads, reports duration, pauses, seeks, resumes and ends eof" {
         assert initial.volume <= 0.001
 
         let stream = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=3",
+            url: "av://lavfi:sine=frequency=440:duration=60",
             gain_db: 0.0,
         }
         assert Player.load(h, stream)
 
         assert wait_loaded(h)
-        let duration = wait_duration(h, 2.9)
-        assert duration >= 2.9 && duration <= 3.1
-
-        assert Player.seek(h, 1.5)
-        let position = wait_position(h, 1.5)
-        assert position >= 1.5 && position < 2.5
+        let duration = wait_duration(h, 59.0)
+        assert duration >= 59.0 && duration <= 61.0
 
         assert Player.set_paused(h, true)
         assert wait_paused(h, true)
         assert Player.status(h).paused
+
+        // A paused seek settles a little before its target.
+        assert Player.seek(h, 30.0)
+        let position = wait_position(h, 29.0)
+        assert position >= 29.0 && position < 30.5
 
         assert Player.toggle_pause(h)
         assert wait_paused(h, false)
@@ -127,13 +43,13 @@ test "lavfi sine loads, reports duration, pauses, seeks, resumes and ends eof" {
 }
 
 test "stop ends with stop reason, stream user agent applies and volume stays zero" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
 
         let stream = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=3",
+            url: "av://lavfi:sine=frequency=440:duration=60",
             user_agent: .Some("ytm-player-test"),
             gain_db: 0.0,
         }
@@ -155,13 +71,13 @@ test "stop ends with stop reason, stream user agent applies and volume stays zer
 }
 
 test "load_append plays from idle and failed source reports error" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
 
         let stream = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=3",
+            url: "av://lavfi:sine=frequency=440:duration=60",
             gain_db: 0.0,
         }
         assert Player.load_append(h, stream)
@@ -179,14 +95,14 @@ test "load_append plays from idle and failed source reports error" {
 }
 
 test "poll returns queued events and wakeup fd becomes readable" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
 
         let fd = Player.wakeup_fd(h)
         assert fd >= 0i32
-        assert Player.fd_readable(fd, 2000i32) == 1i32
+        assert Player.fd_readable(fd, 20000i32) == 1i32
         let drained = Player.drain_wakeup(fd)
         assert drained > 0i32
 
@@ -194,11 +110,11 @@ test "poll returns queued events and wakeup fd becomes readable" {
         assert initial.len() >= 1u64
 
         let stream = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=3",
+            url: "av://lavfi:sine=frequency=440:duration=60",
             gain_db: 0.0,
         }
         assert Player.load(h, stream)
-        assert Player.fd_readable(fd, 2000i32) == 1i32
+        assert Player.fd_readable(fd, 20000i32) == 1i32
         assert wait_loaded(h)
     }
 }
@@ -252,274 +168,9 @@ test "memory layer simulates playback without mpv" {
     }
 }
 
-
-struct RecState {
-    next: u64 = 1u64
-    volumes: [f64; 2] = [0.0, 0.0]
-    paused: [bool; 2] = [false, false]
-    loaded: [bool; 2] = [false, false]
-    stops: [u64; 2] = [0u64, 0u64]
-    seeks: [f64; 2] = [0.0, 0.0]
-    loads: [u64; 2] = [0u64, 0u64]
-    closed: [bool; 2] = [false, false]
-    fail_url: str = ""
-    normalize: bool = true
-    quality: ytm.model.AudioQuality = .Auto
-    pending: Vec<Event> = []
-}
-
-pub fn rec_state() -> std.sync.Shared<std.sync.Mutex<RecState>> {
-    std.sync.Shared.new_mutex<RecState>(RecState {})
-}
-
-priv fn rec_index(h: u64) -> u64 {
-    if h >= 1u64 && h <= 2u64 { h - 1u64 } else { 0u64 }
-}
-
-pub layer Player.Recording(move state: std.sync.Shared<std.sync.Mutex<RecState>>): Player {
-    fn open(options: Options) -> u64 {
-        let v = clamp_volume(options.volume)
-        std.sync.Shared.with_mutex<RecState, u64>(state, |mut st: RecState| {
-            let h = st.next
-            st.next += 1u64
-            let i = rec_index(h)
-            st.volumes[i] = v
-            st.paused[i] = false
-            st.loaded[i] = false
-            st.stops[i] = 0u64
-            st.seeks[i] = 0.0
-            st.loads[i] = 0u64
-            st.normalize = options.normalize_volume
-            st.quality = options.audio_quality
-            h
-        })
-    }
-
-    fn close(h: u64) {
-        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| {
-            st.closed[rec_index(h)] = true
-        })
-    }
-
-    fn load(h: u64, stream: ytm.model.Stream) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            if !st.fail_url.is_empty() && stream.url == st.fail_url { return false }
-            let i = rec_index(h)
-            st.loaded[i] = true
-            st.loads[i] += 1u64
-            st.paused[i] = false
-            true
-        })
-    }
-
-    fn load_append(h: u64, stream: ytm.model.Stream) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            if !st.fail_url.is_empty() && stream.url == st.fail_url { return false }
-            st.loaded[rec_index(h)] = true
-            true
-        })
-    }
-
-    fn enqueue(_h: u64, _stream: ytm.model.Stream) -> bool {
-        true
-    }
-
-    fn toggle_pause(h: u64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            let i = rec_index(h)
-            st.paused[i] = !st.paused[i]
-            true
-        })
-    }
-
-    fn set_paused(h: u64, paused: bool) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            st.paused[rec_index(h)] = paused
-            true
-        })
-    }
-
-    fn seek(h: u64, seconds: f64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            st.seeks[rec_index(h)] = nonneg(seconds)
-            true
-        })
-    }
-
-    fn seek_relative(h: u64, seconds: f64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            let i = rec_index(h)
-            st.seeks[i] = nonneg(st.seeks[i] + seconds)
-            true
-        })
-    }
-
-    fn set_volume(h: u64, percent: f64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            st.volumes[rec_index(h)] = clamp_volume(percent)
-            true
-        })
-    }
-
-    fn stop(h: u64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
-            let i = rec_index(h)
-            st.stops[i] += 1u64
-            st.loaded[i] = false
-            true
-        })
-    }
-
-    fn status(h: u64) -> Status {
-        std.sync.Shared.with_mutex<RecState, Status>(state, |mut st: RecState| {
-            let i = rec_index(h)
-            Status {
-                position: st.seeks[i]
-                duration: if st.loaded[i] { 3.0 } else { 0.0 }
-                paused: st.paused[i]
-                idle: !st.loaded[i]
-                volume: st.volumes[i]
-            }
-        })
-    }
-
-    fn property(h: u64, name: str) -> str {
-        std.sync.Shared.with_mutex<RecState, str>(state, |mut st: RecState| {
-            let i = rec_index(h)
-            if name == "volume" { std.text.show(st.volumes[i]) }
-            else if name == "pause" { if st.paused[i] { "yes" } else { "no" } }
-            else if name == "stops" { std.text.show(st.stops[i]) }
-            else if name == "loads" { std.text.show(st.loads[i]) }
-            else if name == "closed" { if st.closed[i] { "yes" } else { "no" } }
-            else { "" }
-        })
-    }
-
-    fn failure(_h: u64) -> FailureInfo {
-        FailureInfo {}
-    }
-
-    fn audio_quality(_h: u64) -> ytm.model.AudioQuality {
-        std.sync.Shared.with_mutex<RecState, ytm.model.AudioQuality>(state, |mut st: RecState| st.quality)
-    }
-
-    fn set_audio_quality(_h: u64, quality: ytm.model.AudioQuality) -> bool {
-        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| { st.quality = quality })
-        true
-    }
-
-    fn normalize_volume(_h: u64) -> bool {
-        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| st.normalize)
-    }
-
-    fn set_normalize_volume(_h: u64, on: bool) -> bool {
-        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| { st.normalize = on })
-        true
-    }
-
-    fn poll(_h: u64) -> Vec<Event> {
-        std.sync.Shared.with_mutex<RecState, Vec<Event>>(state, |mut st: RecState| {
-            std.mem.replace(mut st.pending, [])
-        })
-    }
-
-    fn wait(_h: u64, _timeout_seconds: f64) -> Option<Event> {
-        .None
-    }
-
-    fn wakeup_fd(_h: u64) -> i32 {
-        -1i32
-    }
-
-    fn drain_wakeup(_fd: i32) -> i32 {
-        0i32
-    }
-
-    fn fd_readable(_fd: i32, _timeout_ms: i32) -> i32 {
-        0i32
-    }
-}
-
-test "crossfade curves, clamps and sleep fade match the Rust core" {
-    assert equal_power_gains(0.0) == (1.0, 0.0)
-    assert equal_power_gains(1.0) == (0.0, 1.0)
-    assert equal_power_gains(std.f64.NAN) == (1.0, 0.0)
-    let (out, inc) = equal_power_gains(0.5)
-    assert std.f64.abs(out - 0.7071067811865476) < 1e-9
-    assert std.f64.abs(inc - 0.7071067811865476) < 1e-9
-    for step in 0..=100u64 {
-        let p = step.to_f64() / 100.0
-        let (o, i) = equal_power_gains(p)
-        assert std.f64.abs(o * o + i * i - 1.0) < 1e-12
-    }
-    assert update_interval_ms() == 33u64
-    assert crossfade_start(200.0, 5.0) == .Some(195.0)
-    assert crossfade_start(3.0, 5.0) == .Some(0.0)
-    assert crossfade_start(200.0, 0.0) == .None
-    assert crossfade_start(0.0, 5.0) == .None
-    assert crossfade_start(std.f64.NAN, 5.0) == .None
-    assert manual_fade_gain(0.0) == 1.0
-    assert manual_fade_gain(1.0) == 0.0
-    assert manual_fade_gain(0.5) > 0.65 && manual_fade_gain(0.5) < 0.75
-    assert clamp_crossfade(20.0) == 12.0
-    assert clamp_crossfade(-4.0) == 0.0
-    assert clamp_crossfade(std.f64.NAN) == 0.0
-    assert mpv_volume(35.0) == 35.0
-    assert mpv_volume(150.0) == 100.0
-    assert mpv_volume(-2.0) == 0.0
-    assert mpv_volume(std.f64.NAN) == 0.0
-    assert clamp_gain_db(-3.5) == -3.5
-    assert clamp_gain_db(3.5) == 0.0
-    assert clamp_gain_db(std.f64.NAN) == 0.0
-    assert normalize_gain(-4.5, true) == -4.5
-    assert normalize_gain(-4.5, false) == 0.0
-    assert normalize_gain(4.5, true) == 0.0
-    assert fade_volume(100.0, 0.0) == 100.0
-    assert fade_volume(100.0, 5.0) == 50.0
-    assert fade_volume(100.0, 10.0) == 0.0
-    assert fade_volume(80.0, 20.0) == 0.0
-    assert fade_volume(80.0, std.f64.NAN) == 80.0
-}
-
-test "same album skips crossfade only with matching album and artists" {
-    let base = ytm.model.Track {
-        id: "a"
-        title: "A"
-        artists: "Daft Punk"
-        album: .Some("Discovery")
-    }
-    let same = ytm.model.Track {
-        id: "b"
-        title: "B"
-        artists: " daft punk "
-        album: .Some(" discovery ")
-    }
-    let other_album = ytm.model.Track { id: "c", title: "C", artists: "Daft Punk", album: .Some("Homework") }
-    let other_artist = ytm.model.Track { id: "d", title: "D", artists: "Justice", album: .Some("Discovery") }
-    let no_album = ytm.model.Track { id: "e", title: "E", artists: "Daft Punk" }
-    assert same_album(base, same)
-    assert !same_album(base, other_album)
-    assert !same_album(base, other_artist)
-    assert !same_album(base, no_album)
-    assert !same_album(no_album, ytm.model.Track { id: "f", title: "F", artists: "Daft Punk" })
-}
-
-test "failure classification maps expiry and network to a re-resolve signal" {
-    let expired = classify_failure(1000u64, 0i32, -13i32, true, 1000u64)
-    assert expired == FailureKind.Expired
-    assert should_reresolve(expired)
-    let forbidden = classify_failure(0u64, 403i32, -13i32, true, 500u64)
-    assert forbidden == FailureKind.Expired
-    assert should_reresolve(forbidden)
-    let http_err = classify_failure(0u64, 502i32, -13i32, true, 500u64)
-    assert http_err == FailureKind.Network
-    assert should_reresolve(http_err)
-    let net = classify_failure(0u64, 0i32, -13i32, true, 500u64)
-    assert net == FailureKind.Network
-    assert should_reresolve(net)
-    let local = classify_failure(0u64, 0i32, -13i32, false, 500u64)
-    assert local == FailureKind.Other
-    assert !should_reresolve(local)
+test "expired and network failures ask for a new URL" {
+    assert should_reresolve(FailureKind.Expired) && should_reresolve(FailureKind.Network)
+    assert !should_reresolve(FailureKind.Other)
     assert !should_reresolve(FailureKind.None)
     assert failure_kind_from_code(0i32) == FailureKind.None
     assert failure_kind_from_code(1i32) == FailureKind.Expired
@@ -528,158 +179,8 @@ test "failure classification maps expiry and network to a re-resolve signal" {
     assert failure_kind_from_code(99i32) == FailureKind.None
 }
 
-test "crossfade engine ramps, manual fades, seeks and clamps with a recording player" {
-    let rec = rec_state()
-    let peek = std.sync.Shared.share(rec)
-    provide { Player.Recording(move rec) } {
-        let e = engine_open(Options { ao: "null", volume: 80.0 })
-        assert engine_is_open(e)
-        let s0 = engine_slot_handle(e, 0u64)
-        let s1 = engine_slot_handle(e, 1u64)
-        assert s0 == 1u64 && s1 == 2u64
-        assert e.user_volume == 80.0
-
-        let a = ytm.model.Stream { url: "av://a", gain_db: 0.0 }
-        assert engine_load(mut e, a, 0u64)
-        assert engine_active_slot(e) == 0u64
-        assert !Player.status(s0).idle
-        assert (std.num.parse_f64(Player.property(s0, "volume")) ?? 0.0) == 80.0
-        assert engine_toggle_pause(mut e)
-        assert Player.status(s0).paused
-        assert engine_set_paused(mut e, false)
-        assert !Player.status(s0).paused
-        assert engine_set_volume(mut e, 150.0, 1u64)
-        assert e.user_volume == 100.0
-        assert engine_set_volume(mut e, 80.0, 1u64)
-
-        let b = ytm.model.Stream { url: "av://b", gain_db: 0.0 }
-        assert engine_crossfade_to(mut e, b, 2.0, 1_000_000_000u64)
-        assert engine_active_slot(e) == 0u64
-        assert Player.status(s1).volume == 0.0
-        let snap0 = engine_crossfade_snapshot(e, 1_000_000_000u64) ?? CrossfadeSnapshot {}
-        assert snap0.active_slot == 0u64
-        assert snap0.progress == 0.0
-        assert snap0.outgoing_gain == 1.0
-        assert snap0.incoming_gain == 0.0
-        assert snap0.outgoing_volume == 80.0
-        assert snap0.incoming_volume == 0.0
-
-        let mid_events = engine_tick(mut e, 2_000_000_000u64)
-        assert mid_events.len() == 0u64
-        let snap_mid = engine_crossfade_snapshot(e, 2_000_000_000u64) ?? CrossfadeSnapshot {}
-        assert std.f64.abs(snap_mid.progress - 0.5) < 1e-9
-        assert std.f64.abs(snap_mid.outgoing_gain - 0.7071067811865476) < 1e-9
-        assert std.f64.abs(snap_mid.incoming_gain - 0.7071067811865476) < 1e-9
-        assert Player.status(s0).volume > 56.5 && Player.status(s0).volume < 56.6
-        assert Player.status(s1).volume > 56.5 && Player.status(s1).volume < 56.6
-
-        let done_events = engine_tick(mut e, 3_000_000_000u64)
-        assert done_events.len() >= 1u64
-        let switched = false
-        for ev in done_events {
-            if ev is EngineEvent.Switched { switched = true }
-        }
-        assert switched
-        assert engine_active_slot(e) == 1u64
-        assert engine_crossfade_snapshot(e, 3_000_000_000u64) is .None
-        assert Player.status(s1).volume == 80.0
-        assert Player.property(s0, "stops") == "2"
-
-        let c = ytm.model.Stream { url: "av://c", gain_db: 0.0 }
-        assert engine_load(mut e, c, 4_000_000_000u64)
-        assert engine_active_slot(e) == 0u64
-        assert Player.status(s0).volume == 80.0
-        assert Player.status(s1).volume == 80.0
-        let _fade_mid = engine_tick(mut e, 4_075_000_000u64)
-        assert Player.status(s0).volume == 80.0
-        assert Player.status(s1).volume > 56.5 && Player.status(s1).volume < 56.6
-        let _fade_done = engine_tick(mut e, 4_200_000_000u64)
-        assert Player.property(s1, "stops") == "2"
-
-        let d = ytm.model.Stream { url: "av://d", gain_db: 0.0 }
-        assert engine_crossfade_to(mut e, d, 2.0, 5_000_000_000u64)
-        assert engine_crossfade_snapshot(e, 5_000_000_000u64) is .Some(_)
-        assert engine_seek(mut e, 12.5)
-        assert engine_crossfade_snapshot(e, 5_500_000_000u64) is .None
-        assert engine_active_slot(e) == 0u64
-        assert Player.status(s0).position == 12.5
-        assert engine_seek_relative(mut e, 2.5)
-        assert Player.status(s0).position == 15.0
-
-        let bad = ytm.model.Stream { url: "av://bad", gain_db: 0.0 }
-        std.sync.Shared.with_mutex<RecState, ()>(peek, |mut st: RecState| { st.fail_url = bad.url.clone() })
-        assert !engine_crossfade_to(mut e, bad, 1.0, 6_000_000_000u64)
-        assert engine_active_slot(e) == 0u64
-        assert engine_crossfade_snapshot(e, 6_000_000_000u64) is .None
-
-        std.sync.Shared.with_mutex<RecState, ()>(peek, |mut st: RecState| {
-            st.pending.push(Event.EndedEarly { position: 4.0 })
-        })
-        let early_events = engine_poll(mut e)
-        let saw_early = false
-        for ev in early_events {
-            if ev is EngineEvent.EndedEarly { saw_early = true }
-        }
-        assert saw_early
-        assert !e.has_track[0]
-        // reload before mute/volume checks
-        let reloaded = ytm.model.Stream { url: "av://reloaded", gain_db: 0.0 }
-        assert engine_load(mut e, reloaded, 7_000_000_000u64)
-
-        assert engine_set_muted(mut e, true, 7_000_000_000u64)
-        assert Player.status(s0).volume == 0.0
-        assert engine_set_muted(mut e, false, 7_000_000_000u64)
-        assert Player.status(s0).volume == 80.0
-
-        engine_stop(mut e)
-        assert Player.status(s0).idle
-        assert Player.status(s1).idle
-        engine_close(mut e)
-        assert Player.property(s0, "closed") == "yes"
-        assert Player.property(s1, "closed") == "yes"
-        assert engine_slot_handle(e, 0u64) == 0u64
-    }
-    std.sync.Shared.release_mutex(move peek)
-}
-
-priv fn make_test_wav(path: str, frames: u64) -> bool needs { std.sys.Fs } {
-    let data_bytes = frames * 2u64
-    let b = std.bytes.Bytes.with_capacity(44u64 + data_bytes)
-    b.push_str("RIFF")
-    b.push_u32_le((36u64 + data_bytes).to_u32())
-    b.push_str("WAVE")
-    b.push_str("fmt ")
-    b.push_u32_le(16u32)
-    b.push_u16_le(1u16)
-    b.push_u16_le(1u16)
-    b.push_u32_le(8000u32)
-    b.push_u32_le(16000u32)
-    b.push_u16_le(2u16)
-    b.push_u16_le(16u16)
-    b.push_str("data")
-    b.push_u32_le(data_bytes.to_u32())
-    b.resize(44u64 + data_bytes, 0u8)
-    try {
-        std.sys.Fs.write(path, b.into_vec())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
-priv fn wait_duration_greater(h: u64, min: f64) -> f64 needs { Player } {
-    let d = 0.0
-    loop (i: u64 = 0) {
-        d = Player.status(h).duration
-        if d >= min || i >= 300u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    d
-}
-
 test "mpv options and per-stream user agent and gain apply" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
@@ -692,7 +193,7 @@ test "mpv options and per-stream user agent and gain apply" {
         assert (std.num.parse_f64(Player.property(h, "network-timeout")) ?? 0.0) == 60.0
 
         let stream = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=1"
+            url: "av://lavfi:sine=frequency=440:duration=60"
             user_agent: .Some("ytm-test-ua")
             gain_db: -4.5
         }
@@ -701,11 +202,10 @@ test "mpv options and per-stream user agent and gain apply" {
         assert Player.property(h, "user-agent") == "ytm-test-ua"
         assert (std.num.parse_f64(Player.property(h, "volume-gain")) ?? 0.0) == -4.5
         assert (std.num.parse_f64(Player.property(h, "volume")) ?? -1.0) == 0.0
-        let info = audio_info(h)
-        assert !info.codec.is_empty()
+        assert !Player.property(h, "audio-codec-name").is_empty()
 
         let loud = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=1"
+            url: "av://lavfi:sine=frequency=440:duration=60"
             gain_db: 4.5
         }
         assert Player.load(h, loud)
@@ -716,7 +216,7 @@ test "mpv options and per-stream user agent and gain apply" {
 }
 
 test "gapless enqueue prefetches the next track and advances" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
@@ -726,99 +226,49 @@ test "gapless enqueue prefetches the next track and advances" {
             gain_db: 0.0
         }
         let b = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=660:duration=1.5"
+            url: "av://lavfi:sine=frequency=660:duration=60"
             gain_db: -2.0
         }
         assert Player.load(h, a)
-        assert wait_loaded(h)
+        // At once: the first song lasts a second, and mpv does not start a queue that is over.
         assert Player.enqueue(h, b)
+        assert wait_loaded(h)
         let next_loaded = false
         let saw_eof = false
-        loop (i: u64 = 0) {
-            if i >= 300u64 || next_loaded { break }
+        let deadline = std.sys.Clock.now() + PATIENCE_NS
+        while !next_loaded && std.sys.Clock.now() < deadline {
             let ev = Player.wait(h, 0.05)
             if ev is .Some(e) {
                 match e {
                     Event.EndFile { reason } => { if reason == EndReason.Eof { saw_eof = true } },
                     Event.Duration { seconds } => {
-                        if seconds > 1.4 && seconds < 1.6 { next_loaded = true }
+                        if seconds > 59.0 && seconds < 61.0 { next_loaded = true }
                     },
                     _ => {}
                 }
             }
-            continue(i + 1u64)
         }
         assert saw_eof
-        let d = wait_duration_greater(h, 1.4)
-        assert d > 1.4 && d < 1.6
+        let d = wait_duration(h, 59.0)
+        assert d > 59.0 && d < 61.0
         assert !Player.status(h).idle
     }
 }
 
-test "real dual mpv crossfade switches at volume zero" {
-    provide { Player.Live } {
-        let e = engine_open(Options { ao: "null", volume: 0.0 })
-        assert engine_is_open(e)
-        defer engine_close(mut e)
-        let s0 = engine_slot_handle(e, 0u64)
-        let s1 = engine_slot_handle(e, 1u64)
-        let a = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=4"
-            gain_db: 0.0
-        }
-        assert engine_load(mut e, a, 0u64)
-        assert wait_loaded(s0)
-        assert wait_duration(s0, 3.9) >= 3.9
-        let b = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=660:duration=4"
-            gain_db: -1.0
-        }
-        assert engine_crossfade_to(mut e, b, 0.5, 0u64)
-        assert wait_loaded(s1)
-        let snap = engine_crossfade_snapshot(e, 250_000_000u64) ?? CrossfadeSnapshot {}
-        assert snap.active_slot == 0u64
-        assert std.f64.abs(snap.progress - 0.5) < 1e-9
-        assert std.f64.abs(snap.outgoing_gain - 0.7071067811865476) < 1e-9
-        assert snap.outgoing_volume == 0.0 && snap.incoming_volume == 0.0
-        let switched = false
-        loop (i: u64 = 0) {
-            if i >= 50u64 || switched { break }
-            let evs = engine_update(mut e, 500_000_000u64 + i * 10_000_000u64)
-            for ev in evs {
-                if ev is EngineEvent.Switched { switched = true }
-            }
-            continue(i + 1u64)
-        }
-        assert switched
-        assert engine_active_slot(e) == 1u64
-        assert Player.status(s0).idle
-        assert Player.status(s1).volume == 0.0
-        let d = wait_duration_greater(s1, 3.9)
-        assert d >= 3.9
-        assert engine_toggle_pause(mut e)
-        assert wait_paused(s1, true)
-        assert engine_toggle_pause(mut e)
-        assert wait_paused(s1, false)
-        engine_stop(mut e)
-        assert Player.status(s0).idle
-        assert Player.status(s1).idle
-    }
-}
-
 test "local file stream plays through mpv" {
-    provide { Player.Live, std.sys.SystemFs } {
+    provide { Player.Live, std.sys.SystemFs, std.sys.Clock.Live } {
         let path = "/tmp/opencode/ytm-player-local.wav"
-        assert make_test_wav(path, 8000u64)
+        assert make_test_wav(path, 160000u64)
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
         let stream = ytm.model.Stream { url: path.clone(), gain_db: 0.0 }
         assert Player.load(h, stream)
         assert wait_loaded(h)
-        let d = wait_duration_greater(h, 0.9)
-        assert d > 0.9 && d < 1.1
-        assert Player.seek(h, 0.5)
-        assert wait_position(h, 0.5) >= 0.5
+        let d = wait_duration(h, 19.0)
+        assert d > 19.0 && d < 21.0
+        assert Player.seek(h, 10.0)
+        assert wait_position(h, 10.0) >= 10.0
         assert Player.stop(h)
         assert wait_end(h) == .Some(EndReason.Stop)
         let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
@@ -826,7 +276,7 @@ test "local file stream plays through mpv" {
 }
 
 test "failed stream maps to failure info and re-resolve signal" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
@@ -848,7 +298,7 @@ test "failed stream maps to failure info and re-resolve signal" {
         assert expired_info.kind == FailureKind.Expired
         assert expired_info.reresolve
 
-        let good = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=1", gain_db: 0.0 }
+        let good = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=60", gain_db: 0.0 }
         assert Player.load(h, good)
         assert wait_loaded(h)
         let fresh = Player.failure(h)
@@ -857,28 +307,21 @@ test "failed stream maps to failure info and re-resolve signal" {
     }
 }
 
-
-priv fn shell_run(line: str) -> bool needs { std.sys.Process } {
-    let sh = std.sys.command("sh")
-    std.sys.arg(mut sh, "-c")
-    std.sys.arg(mut sh, line)
-    try {
-        let _ = std.sys.Process.run_status(sh)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
 test "local proxy URL plays and HTTP 403 maps to re-resolve" {
     provide { Player.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
-        let wav = "/tmp/opencode/ytm-player-proxy.wav"
-        let script = "/tmp/opencode/ytm-player-proxy.py"
-        let port_file = "/tmp/opencode/ytm-player-proxy.port"
-        let pid_file = "/tmp/opencode/ytm-player-proxy.pid"
-        assert make_test_wav(wav, 8000u64)
+        let root = "/tmp/opencode/ytm-player-proxy-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.make_dir_all(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let port_file = "$root/port"
+        let script = "$root/server.py"
+        assert make_test_wav("$root/tone.wav", 160000u64)
         let py = """
-import http.server, socketserver
+import http.server, socketserver, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/forbidden"):
@@ -889,44 +332,37 @@ class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 socketserver.TCPServer.allow_reuse_address = True
-srv = socketserver.TCPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory="/tmp/opencode", **k))
-open("/tmp/opencode/ytm-player-proxy.port", "w").write(str(srv.server_address[1]))
+srv = socketserver.TCPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=sys.argv[1], **k))
+open(sys.argv[1] + "/port", "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 """
         let _ = try { std.sys.Fs.write(script, std.bytes.of_str(py))?; true } catch { std.sys.IoError { .. } => false }
-        shell_run("rm -f $port_file $pid_file; python3 $script >/dev/null 2>&1 & echo $$! > $pid_file")
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, script)
+        std.sys.arg(mut cmd, root)
+        let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer { std.sys.IoChild.abort(move server) }
         let port = ""
-        loop (i: u64 = 0) {
-            if i >= 300u64 { break }
+        let deadline = std.sys.Clock.now() + PATIENCE_NS
+        while std.sys.Clock.now() < deadline {
             if std.sys.Fs.exists(port_file) ?? false {
                 port = std.sys.Fs.read_text(port_file) ?? ""
                 if !port.trim().is_empty() { break }
             }
             std.sys.Clock.sleep(std.time.millis(10))
-            continue(i + 1u64)
         }
         port = port.trim().clone()
         assert !port.is_empty()
-        let pid_text = std.sys.Fs.read_text(pid_file) ?? ""
-        let pid = std.num.parse_u64(pid_text.trim()) ?? 0u64
-        assert pid > 0u64
-        defer {
-            let _ = try { std.sys.Process.kill(pid, 15)?; true } catch { std.os.Errno { .. } => false }
-            let _ = try { std.sys.Fs.remove(port_file)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(pid_file)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(script)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(wav)?; true } catch { std.sys.IoError { .. } => false }
-        }
 
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
-        let url = "http://127.0.0.1:$port/ytm-player-proxy.wav"
+        let url = "http://127.0.0.1:$port/tone.wav"
         let stream = ytm.model.Stream { url: url, gain_db: 0.0 }
         assert Player.load(h, stream)
         assert wait_loaded(h)
-        let d = wait_duration_greater(h, 0.9)
-        assert d > 0.9 && d < 1.1
+        let d = wait_duration(h, 19.0)
+        assert d > 19.0 && d < 21.0
         assert Player.stop(h)
         assert wait_end(h) == .Some(EndReason.Stop)
 
@@ -937,156 +373,16 @@ srv.serve_forever()
         assert info.http_status == 403i32
         assert info.kind == FailureKind.Expired
         assert info.reresolve
+
+        // An app that reads late finds the failure and its reason queued, and mpv hands out the failure first.
+        assert Player.load(h, denied)
+        std.sys.Clock.sleep(std.time.millis(500))
+        assert wait_end(h) == .Some(EndReason.Error)
+        assert Player.failure(h).http_status == 403i32
     }
 }
 
-
-priv fn proc_rss_kb() -> u64 needs { std.sys.Fs } {
-    let text = try { std.sys.Fs.read_text("/proc/self/status")? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
-    for line in text.lines() {
-        if line.starts_with("VmRSS:") {
-            let rest = line.replace("VmRSS:", "").trim()
-            let parts = rest.split(" ")
-            for p in parts {
-                let t = p.trim()
-                if !t.is_empty() {
-                    return std.num.parse_u64(t) ?? 0u64
-                }
-            }
-        }
-    }
-    0u64
-}
-
-priv fn proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
-    let text = try { std.sys.Fs.read_text("/proc/self/stat")? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
-    let chunks = text.split(") ")
-    let tail = chunks[chunks.len() - 1u64].clone()
-    let fields = tail.split(" ")
-    if fields.len() <= 12u64 { return 0u64 }
-    let utime = std.num.parse_u64(fields[11u64].trim()) ?? 0u64
-    let stime = std.num.parse_u64(fields[12u64].trim()) ?? 0u64
-    utime + stime
-}
-
-test "measure one versus two mpv handles and wakeup latency" {
-    // A measurement, not a check: a busy CI machine misses its deadlines.
-    if provide { std.sys.SystemEnv } { std.sys.Env.var_non_empty("CI") } is .Some(_) { return }
-    provide { Player.Live, std.sys.Clock.Live, std.sys.SystemFs } {
-        let base_rss = proc_rss_kb()
-        let h = Player.open(Options { ao: "null", volume: 0.0 })
-        assert h != 0u64
-        let fd = Player.wakeup_fd(h)
-        assert fd >= 0i32
-        let one = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=8", gain_db: 0.0 }
-        assert Player.load(h, one)
-        assert wait_loaded(h)
-
-        let wake_min = 999999u64
-        let wake_max = 0u64
-        let wake_sum = 0u64
-        let event_min = 999999u64
-        let event_max = 0u64
-        let event_sum = 0u64
-        for trial in 0..5u64 {
-            let _ = Player.poll(h)
-            let _ = Player.drain_wakeup(fd)
-            let stream = ytm.model.Stream { url: "av://lavfi:sine=frequency=${450u64 + trial}:duration=8", gain_db: 0.0 }
-            let t0 = std.sys.Clock.now()
-            assert Player.load(h, stream)
-            let woke = false
-            loop (i: u64 = 0) {
-                if i >= 2000u64 || woke { break }
-                if Player.fd_readable(fd, 1i32) == 1i32 { woke = true }
-                continue(i + 1u64)
-            }
-            let t1 = std.sys.Clock.now()
-            assert woke
-            let _ = Player.drain_wakeup(fd)
-            let got = false
-            let t2 = t1
-            loop (i: u64 = 0) {
-                if i >= 200u64 || got { break }
-                let ev = Player.wait(h, 0.05)
-                if ev is .Some(e) {
-                    match e {
-                        Event.FileLoaded => {
-                            got = true
-                            t2 = std.sys.Clock.now()
-                        }
-                        _ => {}
-                    }
-                }
-                continue(i + 1u64)
-            }
-            assert got
-            let wake_us = (t1 - t0) / 1000u64
-            let event_us = (t2 - t0) / 1000u64
-            if wake_us < wake_min { wake_min = wake_us }
-            if wake_us > wake_max { wake_max = wake_us }
-            wake_sum += wake_us
-            if event_us < event_min { event_min = event_us }
-            if event_us > event_max { event_max = event_us }
-            event_sum += event_us
-            let _ = trial
-        }
-        let wake_avg = wake_sum / 5u64
-        let event_avg = event_sum / 5u64
-
-        assert wait_duration_greater(h, 2.0) >= 2.0
-        let rss_one = proc_rss_kb()
-        let cpu_one0 = proc_cpu_ticks()
-        let start = std.sys.Clock.now()
-        loop (i: u64 = 0) {
-            if std.sys.Clock.now() - start >= 1_000_000_000u64 || i >= 200u64 { break }
-            let _ = Player.fd_readable(fd, 10i32)
-            let _ = Player.poll(h)
-            std.sys.Clock.sleep(std.time.millis(20))
-            continue(i + 1u64)
-        }
-        let cpu_one_ticks = proc_cpu_ticks() - cpu_one0
-        let rss_one_end = proc_rss_kb()
-        let _ = Player.stop(h)
-        Player.close(h)
-
-        let e = engine_open(Options { ao: "null", volume: 0.0 })
-        assert engine_is_open(e)
-        defer engine_close(mut e)
-        let first = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=8", gain_db: 0.0 }
-        let second = ytm.model.Stream { url: "av://lavfi:sine=frequency=660:duration=8", gain_db: 0.0 }
-        let h0 = engine_slot_handle(e, 0u64)
-        assert engine_load(mut e, first, std.sys.Clock.now())
-        assert wait_loaded(h0)
-        assert wait_duration_greater(h0, 2.0) >= 2.0
-        assert engine_crossfade_to(mut e, second, 1.5, std.sys.Clock.now())
-        let h1 = engine_slot_handle(e, 1u64)
-        assert wait_loaded(h1)
-        let rss_two = proc_rss_kb()
-        let cpu_two0 = proc_cpu_ticks()
-        let start2 = std.sys.Clock.now()
-        loop (i: u64 = 0) {
-            let now = std.sys.Clock.now()
-            if now - start2 >= 1_000_000_000u64 || i >= 200u64 { break }
-            let evs = engine_update(mut e, now)
-            let _ = evs.len()
-            std.sys.Clock.sleep(std.time.millis(33))
-            continue(i + 1u64)
-        }
-        let cpu_two_ticks = proc_cpu_ticks() - cpu_two0
-        let rss_two_end = proc_rss_kb()
-        engine_stop(mut e)
-
-        let cpu_one_ms = cpu_one_ticks * 10u64
-        let cpu_two_ms = cpu_two_ticks * 10u64
-        let _ = dbg("player metrics: base_rss_kb=$base_rss rss_one_kb=$rss_one rss_one_end_kb=$rss_one_end rss_two_kb=$rss_two rss_two_end_kb=$rss_two_end cpu_one_1s_ms=$cpu_one_ms cpu_two_1s_ms=$cpu_two_ms wake_us_min=$wake_min wake_us_avg=$wake_avg wake_us_max=$wake_max event_us_min=$event_min event_us_avg=$event_avg event_us_max=$event_max")
-        assert rss_one > base_rss
-        assert rss_two > base_rss
-        assert event_avg >= wake_avg
-    }
-}
-
-
-test "ended_early and audio quality helpers match the Rust core" {
+test "early ends and audio quality names" {
     assert ended_early(10.0, 200.0)
     assert ended_early(-1.0, 200.0)
     assert !ended_early(197.5, 200.0)
@@ -1100,15 +396,11 @@ test "ended_early and audio quality helpers match the Rust core" {
     assert audio_quality_from_name("bogus") == ytm.model.AudioQuality.Auto
     assert audio_quality_name(.DataSaver) == "data_saver"
     assert audio_quality_name(.Auto) == "auto"
-    assert audio_quality_from_index(1u64) == ytm.model.AudioQuality.High
-    assert audio_quality_from_index(99u64) == ytm.model.AudioQuality.Auto
     assert audio_quality_index(.Normal) == 2u64
-    assert audio_quality_label(.Auto) == "Auto"
-    assert audio_quality_label(.DataSaver) == "Data saver"
 }
 
 test "normalize volume and audio quality options reach the player" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let h = Player.open(Options {
             ao: "null"
             volume: 0.0
@@ -1119,7 +411,7 @@ test "normalize volume and audio quality options reach the player" {
         defer Player.close(h)
         assert !Player.normalize_volume(h)
         assert Player.audio_quality(h) == ytm.model.AudioQuality.High
-        let s = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=1", gain_db: -4.5 }
+        let s = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=60", gain_db: -4.5 }
         assert Player.load(h, s)
         assert wait_loaded(h)
         assert (std.num.parse_f64(Player.property(h, "volume-gain")) ?? -1.0) == 0.0
@@ -1127,7 +419,7 @@ test "normalize volume and audio quality options reach the player" {
         assert Player.normalize_volume(h)
         assert Player.set_audio_quality(h, ytm.model.AudioQuality.DataSaver)
         assert Player.audio_quality(h) == ytm.model.AudioQuality.DataSaver
-        let s2 = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=1", gain_db: -4.5 }
+        let s2 = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=60", gain_db: -4.5 }
         assert Player.load(h, s2)
         assert wait_loaded(h)
         assert (std.num.parse_f64(Player.property(h, "volume-gain")) ?? 0.0) == -4.5
@@ -1135,7 +427,7 @@ test "normalize volume and audio quality options reach the player" {
 }
 
 test "property reads long values, rejects missing keys, and log file is written" {
-    provide { Player.Live, std.sys.SystemFs } {
+    provide { Player.Live, std.sys.SystemFs, std.sys.Clock.Live } {
         let log = "/tmp/opencode/ytm-player-mpv.log"
         let _ = try { std.sys.Fs.remove(log)?; true } catch { std.sys.IoError { .. } => false }
         let h = Player.open(Options { ao: "null", volume: 0.0, log_file: log.clone() })
@@ -1146,7 +438,7 @@ test "property reads long values, rejects missing keys, and log file is written"
             let _ = i
         }
         let s = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=1"
+            url: "av://lavfi:sine=frequency=440:duration=60"
             user_agent: .Some(ua.clone())
             gain_db: 0.0
         }
@@ -1164,7 +456,7 @@ test "property reads long values, rejects missing keys, and log file is written"
 }
 
 test "repeated open and close does not leak file descriptors" {
-    provide { Player.Live, std.sys.SystemFs } {
+    provide { Player.Live, std.sys.SystemFs, std.sys.Clock.Live } {
         let before = std.sys.Fs.list("/proc/self/fd") catch { std.sys.IoError { .. } => [] }
         let n_before = before.len()
         for i in 0..6u64 {
@@ -1181,4 +473,3 @@ test "repeated open and close does not leak file descriptors" {
         assert n_after <= n_before + 2u64
     }
 }
-

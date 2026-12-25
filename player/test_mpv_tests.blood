@@ -1,0 +1,82 @@
+/// Waits and sounds for the tests that play with mpv.
+namespace ytm.player
+
+/// How long a test waits for mpv before it fails. Only a test that fails takes this long.
+priv const PATIENCE_NS: u64 = 20_000_000_000u64
+
+priv fn wait_loaded(h: u64) -> bool needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        if Player.wait(h, 0.05) is .Some(Event.FileLoaded) { return true }
+    }
+    false
+}
+
+priv fn wait_duration(h: u64, min: f64) -> f64 needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let at = Player.status(h).duration
+        if at >= min || std.sys.Clock.now() >= deadline { return at }
+        let _ = Player.wait(h, 0.05)
+    }
+    0.0
+}
+
+priv fn wait_position(h: u64, min: f64) -> f64 needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let at = Player.status(h).position
+        if at >= min || std.sys.Clock.now() >= deadline { return at }
+        let _ = Player.wait(h, 0.05)
+    }
+    0.0
+}
+
+priv fn wait_paused(h: u64, want: bool) -> bool needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while Player.status(h).paused != want && std.sys.Clock.now() < deadline { let _ = Player.wait(h, 0.05) }
+    Player.status(h).paused == want
+}
+
+priv fn wait_end(h: u64) -> Option<EndReason> needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        if Player.wait(h, 0.05) is .Some(Event.EndFile { reason }) { return .Some(reason) }
+    }
+    .None
+}
+
+priv fn poll_until_events(h: u64, fd: i32) -> Vec<Event> needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        let events = Player.poll(h)
+        if !events.is_empty() { return events }
+        if Player.fd_readable(fd, 100i32) == 1i32 { let _ = Player.drain_wakeup(fd) }
+    }
+    []
+}
+
+priv fn make_test_wav(path: str, frames: u64) -> bool needs { std.sys.Fs } {
+    let data_bytes = frames * 2u64
+    let b = std.bytes.Bytes.with_capacity(44u64 + data_bytes)
+    b.push_str("RIFF")
+    b.push_u32_le((36u64 + data_bytes).to_u32())
+    b.push_str("WAVE")
+    b.push_str("fmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(1u16)
+    b.push_u32_le(8000u32)
+    b.push_u32_le(16000u32)
+    b.push_u16_le(2u16)
+    b.push_u16_le(16u16)
+    b.push_str("data")
+    b.push_u32_le(data_bytes.to_u32())
+    b.resize(44u64 + data_bytes, 0u8)
+    try {
+        std.sys.Fs.write(path, b.into_vec())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

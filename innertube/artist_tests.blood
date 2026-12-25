@@ -1,0 +1,47 @@
+namespace ytm.innertube
+
+test "parses artist page fixture" {
+    provide { std.sys.SystemFs } {
+        let text = read_fixture("artist.json")?
+        let page = parse_artist_data(text)?.page
+        assert page.name == "Daft Punk"
+        assert page.subscribers is .Some("7.24M subscribers")
+        assert page.description is .Some(d) && d.starts_with("Daft Punk were a French electronic music duo")
+        assert page.cover is .Some(c) && c.ends_with("=w320-h320-l90-rj")
+        // Four top songs, then the videos and live performances further down the page.
+        assert page.tracks.len() == 12
+        assert page.tracks[0].id == "khnokW3Mw24"
+        assert page.tracks[0].title == "Instant Crush (feat. Julian Casablancas)"
+        assert page.tracks[0].artists == "Daft Punk & Julian Casablancas"
+        assert page.tracks[2].title == "One More Time (Radio Edit)"
+        assert page.albums.len() == 4
+        assert page.albums[0].title == "Random Access Memories (Drumless Edition)"
+        assert page.albums[0].kind == .Album
+        assert page.albums[0].subtitle == "Daft Punk • 2023"
+        assert page.albums[0].cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert page.singles.len() == 4
+        assert page.singles[0].title == "Veridis Quo"
+        assert page.singles[0].subtitle == "Daft Punk • 2024"
+        assert page.videos.len() == 4
+        assert page.videos[0].id == "a5uQMwRMHcs"
+        assert page.videos[0].title == "Instant Crush (feat. Julian Casablancas)"
+        assert page.videos[0].artists == "Daft Punk"
+        assert page.featured.len() == 8
+        assert page.featured[0].title == "Presenting Daft Punk"
+        assert page.featured[0].kind == .Mix
+        assert page.featured[4].title == "Daft Punk - Discovery (Full Album)"
+        assert page.similar.len() == 4
+        assert page.similar[0].name == "Miho Hatori"
+        assert page.similar[0].id == "UCFhqZNOhxePxPbvRzH75uYA"
+        assert page.similar[0].subscribers is .Some("4.21K subscribers")
+        assert page.similar[0].cover is .Some(c) && c.ends_with("=w226-h226-l90-rj")
+    }
+}
+
+test "an artist page says whether the account is subscribed, and to which channel" {
+    let root = open_json("{\"header\":{\"musicImmersiveHeaderRenderer\":{\"subscriptionButton\":{\"subscribeButtonRenderer\":{\"subscribed\":true,\"channelId\":\"UCofficial\"}}}}}")?
+    let page = ytm.model.ArtistPage { id: "UCtopic", name: "Band" }
+    read_subscription(mut page, root)?
+    assert page.subscribed
+    assert page.channel_id == "UCofficial"
+}

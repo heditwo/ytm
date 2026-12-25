@@ -1,12 +1,9 @@
 Package {
     name: "ytm.system"
     version: "0.1.0"
-    ffi: .Some { value: Ffi {
-        symbols: ["ytm_win_*"]
-        windows: Link { c_sources: ["win_shim.c", "win_roots.c"], c_flags: ["-std=c23"], libs: ["crypt32", "ole32", "shell32", "advapi32", "uuid", "propsys", "winhttp"] }
-    } }
     deps: [
         Dep { name: "ytm.model" }
+        Dep { name: "ytm.platform", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.auth", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

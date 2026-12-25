@@ -1,0 +1,232 @@
+namespace ytm.views.artist
+
+test "fixture has the Daft Punk page" {
+    let s = fixture_artist()
+    let page = match s.page.clone() {
+        .Some(p) => p
+        .None => return
+    }
+    assert page.id == "UC_daft"
+    assert page.name == "Daft Punk"
+    let playing = if s.playing_id is .Some(id) { id == "a" } else { false }
+    assert playing
+    assert page.tracks.len() == 5u64
+    assert page.albums.len() == 4u64
+    assert page.singles.len() == 3u64
+    assert page.videos.len() == 3u64
+    assert page.featured.len() == 3u64
+    assert page.similar.len() == 4u64
+}
+
+test "play all and shuffle carry the artist id" {
+    let s = fixture_artist()
+    let play = update(mut s, Msg.PlayAll)
+    let play_ok = if play is .Some(Intent.PlayAll { artist_id }) { artist_id == "UC_daft" } else { false }
+    assert play_ok
+    let shuffle = update(mut s, Msg.Shuffle)
+    let shuffle_ok = if shuffle is .Some(Intent.Shuffle { artist_id }) { artist_id == "UC_daft" } else { false }
+    assert shuffle_ok
+}
+
+test "subscribe toggles local state and emits intents" {
+    let s = fixture_artist()
+    assert !s.subscribed
+    let on = update(mut s, Msg.ToggleSubscribe)
+    assert s.subscribed
+    let on_ok = if on is .Some(Intent.Subscribe { artist_id }) { artist_id == "UC_daft" } else { false }
+    assert on_ok
+    let off = update(mut s, Msg.ToggleSubscribe)
+    assert !s.subscribed
+    let off_ok = if off is .Some(Intent.Unsubscribe { artist_id }) { artist_id == "UC_daft" } else { false }
+    assert off_ok
+}
+
+test "description toggles without an intent" {
+    let s = fixture_artist()
+    assert !s.description_expanded
+    assert update(mut s, Msg.ToggleDescription) is .None
+    assert s.description_expanded
+    assert update(mut s, Msg.ToggleDescription) is .None
+    assert !s.description_expanded
+}
+
+test "track and collection messages forward their payloads" {
+    let s = fixture_artist()
+    let page = match s.page.clone() {
+        .Some(p) => p
+        .None => return
+    }
+    let track = page.tracks[0].clone()
+    let intent = update(mut s, Msg.PlayTrack { id: track.id.clone() })
+    let track_ok = if intent is .Some(Intent.PlayTrack { id: played }) {
+        played == "a"
+    } else {
+        false
+    }
+    assert track_ok
+    let collection = page.albums[0].clone()
+    let open = update(mut s, Msg.OpenCollection { id: collection.id.clone() })
+    let collection_ok = if open is .Some(Intent.OpenCollection { id: opened }) {
+        opened == "MPREb_discovery"
+    } else {
+        false
+    }
+    assert collection_ok
+    let artist = update(mut s, Msg.OpenArtist { id: "UC_justice" })
+    let artist_ok = if artist is .Some(Intent.OpenArtist { id }) { id == "UC_justice" } else { false }
+    assert artist_ok
+}
+
+test "show all songs carries the artist id" {
+    let s = fixture_artist()
+    let intent = update(mut s, Msg.ShowAllSongs)
+    let ok = if intent is .Some(Intent.ShowAllSongs { artist_id }) { artist_id == "UC_daft" } else { false }
+    assert ok
+}
+
+test "missing page ignores messages" {
+    let s = State {
+        page: .None
+        failed: true
+        playing_id: .None
+        subscribed: false
+        description_expanded: false
+    }
+    assert update(mut s, Msg.PlayAll) is .None
+    assert update(mut s, Msg.ToggleSubscribe) is .None
+    assert update(mut s, Msg.ShowAllSongs) is .None
+}
+
+priv fn link(id: str, name: str) -> ytm.model.ArtistLink {
+    ytm.model.ArtistLink { id: .Some(id.clone()), name: name.clone() }
+}
+
+priv fn track(
+    id: str,
+    title: str,
+    artists: str,
+    artist_links: Vec<ytm.model.ArtistLink>,
+    album: Option<str>,
+    album_id: Option<str>,
+    secs: u32,
+) -> ytm.model.Track {
+    ytm.model.Track {
+        id: id.clone()
+        title: title.clone()
+        artists: artists.clone()
+        artist_links: artist_links.clone()
+        album: album.clone()
+        album_id: album_id.clone()
+        duration: .Some(secs)
+        cover: .None
+    }
+}
+
+priv fn collection(id: str, kind: ytm.model.CollectionKind, title: str, subtitle: str) -> ytm.model.Collection {
+    ytm.model.Collection { id: id.clone(), kind, title: title.clone(), subtitle: subtitle.clone(), cover: .None }
+}
+
+priv fn daft_tracks() -> Vec<ytm.model.Track> {
+    let daft: Vec<ytm.model.ArtistLink> = [link("UC_daft", "Daft Punk")]
+    let duo: Vec<ytm.model.ArtistLink> = [link("UC_daft", "Daft Punk"), link("UC_julian", "Julian Casablancas")]
+    let tracks: Vec<ytm.model.Track> = [
+        track("a", "One More Time", "Daft Punk", daft, .Some("Discovery"), .Some("MPREb_discovery"), 320),
+        track(
+            "b",
+            "Harder, Better, Faster, Stronger",
+            "Daft Punk",
+            daft,
+            .Some("Discovery"),
+            .Some("MPREb_discovery"),
+            224,
+        ),
+        track(
+            "c",
+            "Instant Crush (feat. Julian Casablancas)",
+            "Daft Punk, Julian Casablancas",
+            duo,
+            .Some("Random Access Memories"),
+            .Some("MPREb_ram"),
+            337,
+        ),
+        track("d", "Around the World", "Daft Punk", daft, .Some("Homework"), .Some("MPREb_homework"), 429),
+        track("e", "Digital Love", "Daft Punk", daft, .Some("Discovery"), .Some("MPREb_discovery"), 301),
+    ]
+    tracks
+}
+
+priv fn artist_page() -> ytm.model.ArtistPage {
+    let albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_homework", .Album, "Homework", "Daft Punk • 1997"),
+        collection("MPREb_alive", .Album, "Alive 2007", "Daft Punk • 2007"),
+    ]
+    let singles: Vec<ytm.model.Collection> = [
+        collection("MPREb_starboy", .Album, "Starboy", "The Weeknd, Daft Punk • 2016"),
+        collection("MPREb_getlucky", .Album, "Get Lucky", "Daft Punk • 2013"),
+        collection("MPREb_extra", .Album, "Daft Punk (Remixes)", "Daft Punk • 2013"),
+    ]
+    let vlinks: Vec<ytm.model.ArtistLink> = [link("UC_daft", "Daft Punk")]
+    let videos: Vec<ytm.model.Track> = [
+        track("v1", "Get Lucky (Official Video)", "Daft Punk", vlinks, .None, .None, 248),
+        track("v2", "Instant Crush (Official Video)", "Daft Punk", vlinks, .None, .None, 337),
+        track("v3", "One More Time (Official Video)", "Daft Punk", vlinks, .None, .None, 334),
+    ]
+    let featured: Vec<ytm.model.Collection> = [
+        collection("PL_electro", .Playlist, "French Touch Essentials", "YouTube Music"),
+        collection("PL_robots", .Playlist, "Robots & Synths", "Alex • 48 songs"),
+        collection("RD_friday", .Mix, "Release Radar", "New music for you"),
+    ]
+    let similar: Vec<ytm.model.ArtistSummary> = [
+        ytm.model.ArtistSummary {
+            id: "UC_justice"
+            name: "Justice"
+            subscribers: .Some("2.8M subscribers")
+            cover: .None
+        },
+        ytm.model.ArtistSummary {
+            id: "UC_lcd"
+            name: "LCD Soundsystem"
+            subscribers: .Some("1.9M subscribers")
+            cover: .None
+        },
+        ytm.model.ArtistSummary {
+            id: "UC_chemical"
+            name: "The Chemical Brothers"
+            subscribers: .Some("3.4M subscribers")
+            cover: .None
+        },
+        ytm.model.ArtistSummary {
+            id: "UC_kavinsky"
+            name: "Kavinsky"
+            subscribers: .Some("1.6M subscribers")
+            cover: .None
+        },
+    ]
+    ytm.model.ArtistPage {
+        id: "UC_daft"
+        name: "Daft Punk"
+        cover: .None
+        subscribers: .Some("12.4M subscribers")
+        description: .Some(
+            "French electronic duo Thomas Bangalter and Guy-Manuel de Homem-Christo, known for house and disco-inflected productions.",
+        )
+        tracks: daft_tracks()
+        albums
+        singles
+        videos
+        featured
+        similar
+    }
+}
+
+pub fn fixture_artist() -> State {
+    State {
+        page: .Some(artist_page())
+        failed: false
+        playing_id: .Some("a")
+        subscribed: false
+        description_expanded: false
+    }
+}

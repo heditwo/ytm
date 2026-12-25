@@ -1,0 +1,170 @@
+/// The parts that the window and the headless modes share: start and stop, and one turn of the loop.
+namespace ytm
+
+pub bundle AppNeeds = {
+    LaneNeeds,
+    std.sys.Stdio,
+    ui.WindowHost,
+    Titlebar,
+    ytm.media.MediaControls,
+    ytm.platform.Lifecycle,
+    ytm.player.Player,
+}
+
+const PUMP_MS: i64 = 30i64
+const PLAYER_MS: i64 = 250i64
+const HEADLESS_WAIT_MS: u64 = 10u64
+
+/// Runs a mode between the start and the stop of the background lanes.
+pub fn run_app(launch: Launch) -> u8 needs { AppNeeds } {
+    let proxy = match ytm.offline.Proxy.open_default() {
+        .Ok(p) => p,
+        .Err(_) => return 1u8,
+    }
+    let lanes = Lanes.open(move proxy)
+    defer Lanes.close(move lanes)
+    if launch.mode is .Window { run_window(lanes, launch.w, launch.h) } else { run_headless(lanes, launch) }
+}
+
+priv fn run_window(lanes: Lanes, w: f32, h: f32) -> u8 needs { AppNeeds } {
+    // Closed last, so the window stays until the jobs that write files have ended.
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    scope {
+        let work = fork { Lanes.run(lanes) }
+        window_loop(mut r, lanes, w, h)
+        end_work(lanes, move work, 0u8)
+    }
+    0u8
+}
+
+priv fn run_headless(lanes: Lanes, launch: Launch) -> u8 needs { AppNeeds } {
+    let code = 0u8
+    scope {
+        let work = fork { Lanes.run(lanes) }
+        code = match launch.mode {
+            .Window => 0u8
+            .Snapshot { path, scene } => run_snapshot(path, scene, launch.w, launch.h)
+            .LiveSnapshot { path, query, collection } => run_live_snapshot(lanes, path, launch.w, launch.h, query, collection)
+            .SmokePlay { id } => run_smoke_play(lanes, id)
+            .Bench { plan } => run_bench(lanes, plan, launch.w, launch.h)
+        }
+        end_work(lanes, move work, code)
+    }
+    code
+}
+
+/// Ends the lanes after their current jobs, or the process when that takes too long.
+priv fn end_work(lanes: Lanes, move work: std.tasks.Task<(), std.tasks.NoError>, code: u8) needs { ytm.platform.Lifecycle, std.sys.Net, std.tasks.Tasks } {
+    ytm.platform.Lifecycle.arm_exit(code)
+    lanes.stop()
+    let _ = std.tasks.Task.join_ok<()>(move work)
+    ytm.platform.Lifecycle.cancel_exit()
+}
+
+pub fn font_set() -> ui.app.FontSet {
+    let fs = ui.app.FontSet.new()
+    fs.add(theme.FACE_REG, theme.FONT_SANS, 0u8)
+    fs.add(theme.FACE_MED, theme.FONT_SANS, 1u8)
+    fs.add(theme.FACE_SEMI, theme.FONT_SANS, 2u8)
+    fs.add(theme.FACE_BOLD, theme.FONT_SANS, 3u8)
+    fs.add(ui.FACE_MONO, theme.FONT_MONO, 0u8)
+    fs
+}
+
+/// The app's state at the start, with its first requests.
+fn first_state(headless: bool, query: Option<str>) -> AppState needs { DiskNeeds } {
+    let session = load_session_from_disk()
+    let signed = session is .Some(_)
+    let s = AppState {
+        live: true
+        headless: headless
+        session: session
+        signed_in: signed
+        status: if signed { "Signed in" } else { "Signed out" }
+        now_ms: std.sys.Clock.now() / 1_000_000u64
+    }
+    apply_loaded_settings(mut s)
+    start_account_lookup(mut s)
+    request_home(mut s)
+    if signed {
+        request_library(mut s)
+        s.jobs.push(Job.LikedCache)
+    }
+    s.jobs.push(Job.RefreshDownloads)
+    s.jobs.push(Job.RefreshCache { limit: s.cache_limit_bytes })
+    if !headless {
+        s.jobs.push(Job.CheckUpdates)
+        s.update_check_ms = s.now_ms
+        s.jobs.push(Job.WarmPlayer)
+        s.player_check_ms = s.now_ms
+    }
+    if query is .Some(q) && !q.trim().is_empty() {
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, Msg.QueryChanged { text: q.trim().clone() }, mut cmds)
+    }
+    s
+}
+
+/// A state without the user's session and settings.
+fn anonymous_state() -> AppState needs { std.sys.Clock } {
+    AppState { live: true, headless: true, signed_in: false, now_ms: std.sys.Clock.now() / 1_000_000u64 }
+}
+
+/// The timers and file descriptors that wake the loop.
+fn watch_events(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) needs { ytm.player.Player } {
+    sh.every("pump", std.time.millis(PUMP_MS), Msg.Tick)
+    sh.every("player", std.time.millis(PLAYER_MS), Msg.PlayerSample)
+    for slot in 0u64..2u64 {
+        let fd = ytm.player.engine_wakeup_fd(s.engine, slot)
+        if fd >= 0i32 { sh.fd(fd, Msg.PlayerWake) }
+    }
+    if s.mpris_fd >= 0i32 { sh.fd(s.mpris_fd, Msg.MprisWake) }
+}
+
+/// Handles one message, then carries out what it asked for.
+fn step_message(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, lanes: Lanes) needs { ytm.player.Player, ytm.media.MediaControls, std.sys.Clock } {
+    s.now_ms = std.sys.Clock.now() / 1_000_000u64
+    s.now_secs = (std.time.wall_ns() / 1_000_000_000i64).to_u64()
+    match move msg {
+        Msg.Tick => {
+            pump_results(mut s, lanes, mut cmds)
+            on(mut s, Msg.Tick, mut cmds)
+            if s.player_fd >= 0i32 { probe_player(mut s, mut cmds) } else { pump_engine(mut s, mut cmds) }
+            if s.mpris_enabled && s.mpris_fd < 0i32 { drain_mpris(mut s, mut cmds) }
+        }
+        Msg.PlayerWake => handle_player_wake(mut s, mut cmds),
+        Msg.PlayerSample => probe_player(mut s, mut cmds),
+        Msg.MprisWake => drain_mpris(mut s, mut cmds),
+        other => on(mut s, move other, mut cmds),
+    }
+    sync_artwork(mut s)
+    flush_player_ops(mut s)
+    sync_discord(mut s)
+    flush_jobs(mut s, lanes)
+    sync_mpris(mut s)
+}
+
+fn open_headless() -> ui.app.Runner<ui.app.Main, Msg> needs { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(ui.BackingScale.Retina2x)
+    r.set_idle_wait_ms(HEADLESS_WAIT_MS)
+    r.set_fonts(font_set())
+    r
+}
+
+/// One turn of the loop without a window on the screen.
+fn next_headless(mut r: ui.app.Runner<ui.app.Main, Msg>, mut state: AppState, lanes: Lanes, w: f32, h: f32) -> bool needs { ui.WindowHost, ytm.player.Player, ytm.media.MediaControls, std.sys.Clock } {
+    r.next(
+        mut state,
+        { s, mut sh =>
+            sh.window(ui.app.MAIN, "ytm", w, h)
+            watch_events(s, mut sh)
+        },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => step_message(mut s, move msg, mut cmds, lanes) },
+    )
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
