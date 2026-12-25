@@ -27,4 +27,4 @@ The report, the images and the differences are in `out/verify/BASE-HEAD/`. The e
 - The programs run without a display and with an empty home folder, so they cannot open a window or reach your ytm data.
 - Builds are kept by commit in `~/.cache/ytm-verify` (`YTM_VERIFY_CACHE`). You can delete this folder at any time.
 - Times are the fastest of 5 to 20 alternate rounds, because other work on the computer makes a round slower.
-- If a parser gets a new name, add a block for it to `parsers.blood.in`. Keep the old block, because the base needs it.
+- If a parser gets a new name or new parameters, add a block for it to `parsers.blood.in`. Keep the old block, because the base needs it.

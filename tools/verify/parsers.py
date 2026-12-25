@@ -29,7 +29,14 @@ def derive_show(text, names):
 
 
 innertube = sources("innertube")
-functions = set(re.findall(r"^(?:pub |priv )?fn (\w+)", "\n".join(innertube.values()), re.M))
+functions = dict(re.findall(r"^(?:pub |priv )?fn (\w+)[^(]*\(([^)]*)", "\n".join(innertube.values()), re.M))
+
+
+def has(need):
+    name, _, parameters = need.partition("(")
+    return name in functions and parameters in functions[name]
+
+
 for package, names in ((sources("model"), None), (innertube, SHOWN)):
     for path, text in package.items():
         shown = derive_show(text, names)
@@ -42,7 +49,7 @@ kinds = {}
 for block in blocks:
     header, body = block.split("\n", 1)
     name, needs = re.fullmatch(r"kind (\S+) needs (.+)", header).groups()
-    if name not in kinds and functions >= set(needs.split()):
+    if name not in kinds and all(map(has, re.findall(r"\w+(?:\(\w+:(?: [\w.]*\.\w+| str)?)?", needs))):
         kinds[name] = body
 
 text = head

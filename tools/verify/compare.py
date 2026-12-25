@@ -148,6 +148,11 @@ def parsers(base, head, report, dump_key):
     folder = report + "/parsers/inputs"
     os.makedirs(folder)
     parser_inputs(report + "/fixtures", folder)
+    for bin_dir in (base, head):
+        if not os.path.exists(f"{bin_dir}/parsers-{dump_key}"):
+            print(f"  the parser dump does not build: {bin_dir}/build.log\n"
+                  "  When a parser has new parameters, add a block for it to tools/verify/parsers.blood.in")
+            return FAIL
     try:
         old, new = (dump_parsers(f"{bin_dir}/parsers-{dump_key}", folder, f"{report}/parsers/{side}.txt")
                     for side, bin_dir in (("base", base), ("head", head)))

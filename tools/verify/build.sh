@@ -61,6 +61,7 @@ if [[ ! -x $bin/parsers-$dump ]]; then
     for f in innertube/main.blood innertube/dump.blood; do rm -f "$f"; done
     grep -q '^ *entry:' innertube/package.blood ||
         sed -i 's/^\( *\)version: .*/&\n\1entry: "ytm.innertube.main"/' innertube/package.blood
-    build ytm.innertube.main "$bin/parsers-$dump"
+    # A parser with new parameters breaks only the dump, so let the other checks run.
+    (build ytm.innertube.main "$bin/parsers-$dump") || log "no parser dump: see parsers.blood.in"
     checkout "$@"
 fi

@@ -2,7 +2,8 @@
 //! tools/verify/build.sh copies this into innertube/ of a scratch checkout, because most parsers are private.
 //!
 //! A `//@ kind <name> needs <functions>` block runs one parser. A checkout gets the first block of each name
-//! whose functions it has: when a parser changes its name, add a block with the new name under the old one.
+//! whose functions it has. "f(x: T" also needs that text in the parameters of f. When a parser changes its name or
+//! its parameters, add a block for the new one under the old one, which the base still needs.
 namespace ytm.innertube
 
 priv fn put(text: str) needs { std.sys.Stdio } {
@@ -21,22 +22,40 @@ put(std.text.show(r.continuation))
 let r = parse_collection_more(text)?
 put(std.text.show(r.page))
 put(std.text.show(r.continuation))
-//@ kind collection-controls needs read_page_controls parse_json
+//@ kind collection-controls needs read_page_controls(root: std.json.Value parse_json
 let page = CollectionPage { title: "", subtitle: "", cover: .None, tracks: [] }
 read_page_controls(mut page, parse_json(text)?)
 put(std.text.show(page))
-//@ kind album needs album_details parse_json
+//@ kind collection-controls needs read_page_controls(root: std.json.Pull parse_json bad_json
+let page = CollectionPage { title: "", subtitle: "", cover: .None, tracks: [] }
+read_page_controls(mut page, parse_json(text)?) catch { _ => fail bad_json() }
+put(std.text.show(page))
+//@ kind album needs album_details(root: parse_json
 if album_details(parse_json(text)?) is .Some(d) {
     put(std.text.show(d.artists))
     put(std.text.show(d.playlist_id))
     put("tracks ${d.track_count} videos ${std.text.show(d.video_rows)}")
 }
-//@ kind artist needs parse_artist_data
+//@ kind album needs album_details(text:
+if album_details(text)? is .Some(d) {
+    put(std.text.show(d.artists))
+    put(std.text.show(d.playlist_id))
+    put("tracks ${d.track_count} videos ${std.text.show(d.video_rows)}")
+}
+//@ kind artist needs parse_artist_data sp_parse_artist_data
 let (page, videos) = parse_artist_data(text)?
 put(std.text.show(page))
 put(std.text.show(videos))
-//@ kind discography needs parse_discography parse_json
+//@ kind artist needs parse_artist_data
+let r = parse_artist_data(text)?
+put(std.text.show(r.page))
+put(std.text.show(r.videos_id))
+//@ kind discography needs parse_discography(root: parse_json
 let (releases, more) = parse_discography(parse_json(text)?, "Band")
+put(std.text.show(releases))
+put(std.text.show(more))
+//@ kind discography needs parse_discography(text:
+let (releases, more) = parse_discography(text, "Band")?
 put(std.text.show(releases))
 put(std.text.show(more))
 //@ kind next needs parse_next_response
@@ -80,9 +99,41 @@ let (items, more) = parse_library_upload_albums_page(text)?
 put(std.text.show(items))
 put(std.text.show(more))
 //@ kind liked needs parse_liked_songs_page
-let (items, more) = parse_liked_songs_page(text, .Some("cover"))?
+let (items, more) = parse_liked_songs_page(text, .None)?
 put(std.text.show(items))
 put(std.text.show(more))
+//@ kind saved-playlists needs parse_library_page
+let r = parse_library_page(text, .Playlists)?
+put(std.text.show(r.collections))
+put(std.text.show(r.continuation))
+//@ kind saved-albums needs parse_library_page
+let r = parse_library_page(text, .Albums)?
+put(std.text.show(r.collections))
+put(std.text.show(r.continuation))
+//@ kind saved-songs needs parse_library_page
+let r = parse_library_page(text, .Songs)?
+put(std.text.show(r.tracks))
+put(std.text.show(r.continuation))
+//@ kind saved-artists needs parse_library_page
+let r = parse_library_page(text, .Artists)?
+put(std.text.show(r.artists))
+put(std.text.show(r.continuation))
+//@ kind podcasts needs parse_library_page
+let r = parse_library_page(text, .Podcasts)?
+put(std.text.show(r.collections))
+put(std.text.show(r.continuation))
+//@ kind upload-tracks needs parse_library_page
+let r = parse_library_page(text, .UploadTracks)?
+put(std.text.show(r.tracks))
+put(std.text.show(r.continuation))
+//@ kind upload-albums needs parse_library_page
+let r = parse_library_page(text, .UploadAlbums)?
+put(std.text.show(r.collections))
+put(std.text.show(r.continuation))
+//@ kind liked needs parse_library_page
+let r = parse_library_page(text, .Liked)?
+put(std.text.show(r.tracks))
+put(std.text.show(r.continuation))
 //@ kind lyrics-plain needs parse_plain_lyrics
 put(std.text.show(parse_plain_lyrics(text)?))
 //@ kind lyrics-timed needs parse_timed_lyrics
@@ -101,23 +152,32 @@ put(std.text.show(parse_search_filtered("q", .Albums, text)?))
 put(std.text.show(parse_search_filtered("q", .Artists, text)?))
 //@ kind filter-playlists needs parse_search_filtered
 put(std.text.show(parse_search_filtered("q", .CommunityPlaylists, text)?))
-//@ kind format-high needs playable_format parse_json
-let f = playable_format(parse_json(text)?, "id", .High)?
-put(std.text.show(f))
-//@ kind format-saver needs playable_format parse_json
-let f = playable_format(parse_json(text)?, "id", .DataSaver)?
-put(std.text.show(f))
+//@ kind format-high needs playable_format(response: std.json.Value parse_json
+put(std.text.show(playable_format(parse_json(text)?, "id", .High)?))
+//@ kind format-high needs playable_format(response: str
+put(std.text.show(playable_format(text, "id", .High)?))
+//@ kind format-saver needs playable_format(response: std.json.Value parse_json
+put(std.text.show(playable_format(parse_json(text)?, "id", .DataSaver)?))
+//@ kind format-saver needs playable_format(response: str
+put(std.text.show(playable_format(text, "id", .DataSaver)?))
 //@ kind tracking needs parse_tracking
 put(std.text.show(parse_tracking(text)))
 //@ kind edit-reply needs check_write_response
 put(std.text.show(check_write_response("browse/edit_playlist", text)))
 put(std.text.show(check_write_response("playlist/create", text)))
-//@ kind visitor needs root_visitor parse_json
+//@ kind visitor needs root_visitor(root: std.json.Value parse_json
 put(std.text.show(root_visitor(parse_json(text)?)))
+//@ kind visitor needs root_visitor(root: std.json.Pull parse_json bad_json
+put(std.text.show(root_visitor(parse_json(text)?) catch { _ => fail bad_json() }))
 //@ kind player-visitor needs response_visitor parse_json
 put(response_visitor(parse_json(text)?))
+//@ kind player-visitor needs root_visitor(root: std.json.Pull parse_json bad_json
+let visitor = root_visitor(parse_json(text)?) catch { _ => fail bad_json() }
+put(visitor ?? "")
 //@ kind signed-in needs sp_logged_in
 put(std.text.show(sp_logged_in(text)))
+//@ kind signed-in needs logged_in(text:
+put(std.text.show(logged_in(text)))
 //@ end
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
