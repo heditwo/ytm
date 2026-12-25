@@ -78,6 +78,19 @@ Dependencies go down only. `update/` has no effects: it changes state and queues
 
 `blood lint --dead` finds 209 definitions that nothing calls and 168 that only tests call.
 
+## Kept on purpose
+
+| Where | Finding | Why |
+| --- | --- | --- |
+| `player/mpv_shim.c`, 702 lines | Long file | Most of it is one flat C interface of short functions on one struct. |
+| `app/state/lookup.blood`, `insert_at` | `empty_catch_swallow` | The index is clamped first, so the insert cannot fail. |
+| `app/work/settings.blood`, `save_settings` | `empty_catch_swallow` | The old file does not exist on the first save. |
+| `innertube`: `warm_player`, `fetch_tracking`, `probe_status`, `account_menu`, `resolve_direct` | `silent_catch` | The result is optional: a failure means "unknown", and the caller goes on without it. |
+| `innertube/stream_tests.blood`, `offline/*_tests.blood` | `silent_catch`, `empty_catch_swallow`, `sleep_in_test` | Fake servers whose client can leave early, and one test that waits for a download in progress. |
+| `Player.Memory`, `Native.Fake`, `Solver.None`, `Library.reported_since`, `parse_json` | Only tests use them | Test doubles and helpers that tests of more than one package or file share. |
+
+`blood lint` also reports findings in `vendor/` and in the packages from Blood. Those stay as upstream has them.
+
 ## Order
 
 1. Delete dead code.

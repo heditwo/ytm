@@ -110,11 +110,6 @@ pub fn Proxy.proxied_stream(p: Proxy, track_id: str, stream: ytm.model.Stream) -
     }
 }
 
-/// Another handle to the same proxy, for another thread.
-pub fn Proxy.shared(p: Proxy) -> Proxy {
-    Proxy { state: p.state.share() }
-}
-
 /// Closes the loopback listener and releases the shared state.
 pub fn Proxy.close(move p: Proxy) needs { std.sys.Net } {
     let Proxy { state } = move p

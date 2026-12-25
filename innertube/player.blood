@@ -170,7 +170,7 @@ priv fn cached_player(dir: str, id: str) -> Option<Player> needs { std.sys.Fs } 
 /// Prepares everything a first track needs: the current player, its loaded solver and a visitor ID.
 /// The app calls this at startup and then every half hour, because a new player version takes 4 to 40 s
 /// to prepare. Tracks keep using the previous version until the new one is ready.
-pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
+pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     let prof = prof_start()
     let _ = try {
         let now = ytm.platform.unix_secs()

@@ -181,7 +181,7 @@ priv fn request_tracking(session: ytm.auth.Session, video_id: str, sts: u32) -> 
     parse_tracking(send("player", tracking_body(video_id, sts), .Some(session.clone()))?.text)
 }
 
-pub fn fetch_tracking(session: ytm.auth.Session, video_id: str) -> Option<Tracking> needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn fetch_tracking(session: ytm.auth.Session, video_id: str) -> Option<Tracking> needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     try { request_tracking(session, video_id, load_player()?.sts)? } catch { _ => .None }
 }
 

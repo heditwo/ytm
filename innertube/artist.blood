@@ -206,7 +206,3 @@ pub fn artist_meta(
     }
     (page, meta)
 }
-
-pub fn artist(id: str, session: Option<ytm.auth.Session>) -> ytm.model.ArtistPage needs { http.Client, std.sys.Clock } fails { Error } {
-    artist_meta(id, session)?.0
-}
