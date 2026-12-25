@@ -221,7 +221,13 @@ priv fn start_test_server(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.
     std.sys.arg(mut openssl, "/CN=music.youtube.com")
     let _ = std.sys.Process.run_status(openssl)?
     let script = """
-import http.server, ssl, sys
+import http.server, ssl, subprocess, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    subprocess.run(["pkill", "-KILL", "-f", os.path.dirname(sys.argv[0]) + "/profile"])
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 log = open(sys.argv[4], "a", buffering=1)
 LOGIN = b"<title>Sign in - Google Accounts</title><script>fetch('/webdriver='+navigator.webdriver)</script>"
 class H(http.server.BaseHTTPRequestHandler):
@@ -262,7 +268,7 @@ srv.serve_forever()
 }
 
 priv fn read_port_file(path: str) -> u16 needs { std.sys.Fs, std.sys.Clock } fails { SignInError } {
-    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    let deadline = std.sys.Clock.now() + 20_000_000_000u64
     loop {
         if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
             let text = std.sys.Fs.read_text(path) ?? ""

@@ -250,6 +250,11 @@ priv fn start_https_release(root: str) -> std.sys.IoChild needs { std.sys.Fs, st
     run_ok("openssl", ["x509", "-req", "-in", "$root/server.csr", "-CA", "$root/ca.pem", "-CAkey", "$root/ca.key", "-CAcreateserial", "-days", "2", "-extfile", "$root/san", "-out", "$root/cert.pem"])?
     let script = """
 import http.server, json, os, ssl, sys, threading
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 root = sys.argv[1]
 name = "ytm-linux-x86_64.tar.gz"
 class H(http.server.BaseHTTPRequestHandler):

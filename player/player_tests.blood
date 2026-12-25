@@ -308,13 +308,19 @@ test "failed stream maps to failure info and re-resolve signal" {
 
 test "local proxy URL plays and HTTP 403 maps to re-resolve" {
     provide { Player.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
-        let wav = "/tmp/opencode/ytm-player-proxy.wav"
-        let script = "/tmp/opencode/ytm-player-proxy.py"
-        let port_file = "/tmp/opencode/ytm-player-proxy.port"
-        let pid_file = "/tmp/opencode/ytm-player-proxy.pid"
-        assert make_test_wav(wav, 8000u64)
+        let root = "/tmp/opencode/ytm-player-proxy-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.make_dir_all(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let port_file = "$root/port"
+        let script = "$root/server.py"
+        assert make_test_wav("$root/tone.wav", 8000u64)
         let py = """
-import http.server, socketserver
+import http.server, socketserver, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/forbidden"):
@@ -325,15 +331,19 @@ class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 socketserver.TCPServer.allow_reuse_address = True
-srv = socketserver.TCPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory="/tmp/opencode", **k))
-open("/tmp/opencode/ytm-player-proxy.port", "w").write(str(srv.server_address[1]))
+srv = socketserver.TCPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=sys.argv[1], **k))
+open(sys.argv[1] + "/port", "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 """
         let _ = try { std.sys.Fs.write(script, std.bytes.of_str(py))?; true } catch { std.sys.IoError { .. } => false }
-        shell_run("rm -f $port_file $pid_file; python3 $script >/dev/null 2>&1 & echo $$! > $pid_file")
+        let cmd = std.sys.command("python3")
+        std.sys.arg(mut cmd, script)
+        std.sys.arg(mut cmd, root)
+        let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer { std.sys.IoChild.abort(move server) }
         let port = ""
         loop (i: u64 = 0) {
-            if i >= 300u64 { break }
+            if i >= 2000u64 { break }
             if std.sys.Fs.exists(port_file) ?? false {
                 port = std.sys.Fs.read_text(port_file) ?? ""
                 if !port.trim().is_empty() { break }
@@ -343,21 +353,11 @@ srv.serve_forever()
         }
         port = port.trim().clone()
         assert !port.is_empty()
-        let pid_text = std.sys.Fs.read_text(pid_file) ?? ""
-        let pid = std.num.parse_u64(pid_text.trim()) ?? 0u64
-        assert pid > 0u64
-        defer {
-            let _ = try { std.sys.Process.kill(pid, 15)?; true } catch { std.os.Errno { .. } => false }
-            let _ = try { std.sys.Fs.remove(port_file)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(pid_file)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(script)?; true } catch { std.sys.IoError { .. } => false }
-            let _ = try { std.sys.Fs.remove(wav)?; true } catch { std.sys.IoError { .. } => false }
-        }
 
         let h = Player.open(Options { ao: "null", volume: 0.0 })
         assert h != 0u64
         defer Player.close(h)
-        let url = "http://127.0.0.1:$port/ytm-player-proxy.wav"
+        let url = "http://127.0.0.1:$port/tone.wav"
         let stream = ytm.model.Stream { url: url, gain_db: 0.0 }
         assert Player.load(h, stream)
         assert wait_loaded(h)

@@ -376,6 +376,11 @@ test "only this user's sockets are opened" {
 priv fn start_fake_discord(root: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let script = """
 import json, os, socket, struct, sys
+import os, threading, time
+def follow(parent):  # A killed test runs no cleanup, so the helper ends itself.
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
 root = sys.argv[1]
 log = open(root + "/log", "a", buffering=1)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

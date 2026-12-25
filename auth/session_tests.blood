@@ -91,9 +91,9 @@ test "imported cookies are a filtered private file and rejects bad input" {
             std.sys.IoError { .. } => false,
         }
         assert bad
-        std.sys.Fs.write("/tmp/opencode/ytm-auth-jar.txt", std.bytes.of_str(jar))?
-        defer { let _ = try { std.sys.Fs.remove_tree("/tmp/opencode/ytm-auth-jar.txt")?; true } catch { std.sys.IoError { .. } => false } }
-        let file_session = import_cookies_file_at("/tmp/opencode/ytm-auth-jar.txt", 0)?
+        std.sys.Fs.write("$root-jar.txt", std.bytes.of_str(jar))?
+        defer { let _ = try { std.sys.Fs.remove_tree("$root-jar.txt")?; true } catch { std.sys.IoError { .. } => false } }
+        let file_session = import_cookies_file_at("$root-jar.txt", 0)?
         assert file_session.cookie_header == "SID=a"
     }
 }
