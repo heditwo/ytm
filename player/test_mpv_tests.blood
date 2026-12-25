@@ -1,0 +1,135 @@
+/// Waits and sounds for the tests that play with mpv.
+namespace ytm.player
+
+priv fn wait_loaded(h: u64) -> bool needs { Player } {
+    let found = false
+    loop (i: u64 = 0) {
+        if i >= 200u64 || found { break }
+        let ev = Player.wait(h, 0.05)
+        if ev is .Some(e) {
+            match e {
+                Event.FileLoaded => { found = true },
+                _ => {}
+            }
+        }
+        continue(i + 1u64)
+    }
+    found
+}
+
+priv fn wait_duration(h: u64, min: f64) -> f64 needs { Player } {
+    let d = 0.0
+    loop (i: u64 = 0) {
+        d = Player.status(h).duration
+        if d >= min || i >= 200u64 { break }
+        let _ = Player.wait(h, 0.05)
+        continue(i + 1u64)
+    }
+    d
+}
+
+priv fn wait_position(h: u64, min: f64) -> f64 needs { Player } {
+    let p = 0.0
+    loop (i: u64 = 0) {
+        p = Player.status(h).position
+        if p >= min || i >= 200u64 { break }
+        let _ = Player.wait(h, 0.05)
+        continue(i + 1u64)
+    }
+    p
+}
+
+priv fn wait_paused(h: u64, want: bool) -> bool needs { Player } {
+    let ok = false
+    loop (i: u64 = 0) {
+        if Player.status(h).paused == want {
+            ok = true
+            break
+        }
+        if i >= 200u64 { break }
+        let _ = Player.wait(h, 0.05)
+        continue(i + 1u64)
+    }
+    ok
+}
+
+priv fn wait_end(h: u64) -> Option<EndReason> needs { Player } {
+    let found: Option<EndReason> = .None
+    loop (i: u64 = 0) {
+        if i >= 200u64 || found.is_some() { break }
+        let ev = Player.wait(h, 0.05)
+        if ev is .Some(e) {
+            match e {
+                Event.EndFile { reason } => { found = .Some(reason) },
+                _ => {}
+            }
+        }
+        continue(i + 1u64)
+    }
+    found
+}
+
+priv fn poll_until_events(h: u64, fd: i32) -> Vec<Event> needs { Player } {
+    let out = Vec.new<Event>()
+    loop (i: u64 = 0) {
+        if i >= 50u64 || out.len() > 0u64 { break }
+        let events = Player.poll(h)
+        for ev in events {
+            out.push(ev)
+        }
+        if out.len() > 0u64 { break }
+        if Player.fd_readable(fd, 100i32) == 1i32 {
+            let _ = Player.drain_wakeup(fd)
+        }
+        continue(i + 1u64)
+    }
+    out
+}
+
+priv fn make_test_wav(path: str, frames: u64) -> bool needs { std.sys.Fs } {
+    let data_bytes = frames * 2u64
+    let b = std.bytes.Bytes.with_capacity(44u64 + data_bytes)
+    b.push_str("RIFF")
+    b.push_u32_le((36u64 + data_bytes).to_u32())
+    b.push_str("WAVE")
+    b.push_str("fmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(1u16)
+    b.push_u32_le(8000u32)
+    b.push_u32_le(16000u32)
+    b.push_u16_le(2u16)
+    b.push_u16_le(16u16)
+    b.push_str("data")
+    b.push_u32_le(data_bytes.to_u32())
+    b.resize(44u64 + data_bytes, 0u8)
+    try {
+        std.sys.Fs.write(path, b.into_vec())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn wait_duration_greater(h: u64, min: f64) -> f64 needs { Player } {
+    let d = 0.0
+    loop (i: u64 = 0) {
+        d = Player.status(h).duration
+        if d >= min || i >= 300u64 { break }
+        let _ = Player.wait(h, 0.05)
+        continue(i + 1u64)
+    }
+    d
+}
+
+priv fn shell_run(line: str) -> bool needs { std.sys.Process } {
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    try {
+        let _ = std.sys.Process.run_status(sh)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

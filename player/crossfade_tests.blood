@@ -1,0 +1,215 @@
+namespace ytm.player
+
+test "crossfade curves and volume limits" {
+    assert equal_power_gains(0.0) == (1.0, 0.0)
+    assert equal_power_gains(1.0) == (0.0, 1.0)
+    assert equal_power_gains(std.f64.NAN) == (1.0, 0.0)
+    let (out, inc) = equal_power_gains(0.5)
+    assert std.f64.abs(out - 0.7071067811865476) < 1e-9
+    assert std.f64.abs(inc - 0.7071067811865476) < 1e-9
+    for step in 0..=100u64 {
+        let p = step.to_f64() / 100.0
+        let (o, i) = equal_power_gains(p)
+        assert std.f64.abs(o * o + i * i - 1.0) < 1e-12
+    }
+    assert manual_fade_gain(0.0) == 1.0
+    assert manual_fade_gain(1.0) == 0.0
+    assert manual_fade_gain(0.5) > 0.65 && manual_fade_gain(0.5) < 0.75
+    assert mpv_volume(35.0) == 35.0
+    assert mpv_volume(150.0) == 100.0
+    assert mpv_volume(-2.0) == 0.0
+    assert mpv_volume(std.f64.NAN) == 0.0
+    assert clamp_gain_db(-3.5) == -3.5
+    assert clamp_gain_db(3.5) == 0.0
+    assert clamp_gain_db(std.f64.NAN) == 0.0
+}
+
+test "crossfade engine ramps, manual fades, seeks and clamps with a recording player" {
+    let rec = rec_state()
+    let peek = std.sync.Shared.share(rec)
+    provide { Player.Recording(move rec) } {
+        let e = engine_open(Options { ao: "null", volume: 80.0 })
+        assert engine_is_open(e)
+        let s0 = engine_slot_handle(e, 0u64)
+        let s1 = engine_slot_handle(e, 1u64)
+        assert s0 == 1u64 && s1 == 2u64
+        assert e.user_volume == 80.0
+
+        let a = ytm.model.Stream { url: "av://a", gain_db: 0.0 }
+        assert engine_load(mut e, a, 0u64)
+        assert engine_active_slot(e) == 0u64
+        assert !Player.status(s0).idle
+        assert (std.num.parse_f64(Player.property(s0, "volume")) ?? 0.0) == 80.0
+        assert engine_set_paused(mut e, !e.paused)
+        assert Player.status(s0).paused
+        assert engine_set_paused(mut e, false)
+        assert !Player.status(s0).paused
+        assert engine_set_volume(mut e, 150.0, 1u64)
+        assert e.user_volume == 100.0
+        assert engine_set_volume(mut e, 80.0, 1u64)
+
+        let b = ytm.model.Stream { url: "av://b", gain_db: 0.0 }
+        assert engine_crossfade_to(mut e, b, 2.0, 1_000_000_000u64)
+        assert engine_active_slot(e) == 0u64
+        assert Player.status(s1).volume == 0.0
+        let snap0 = engine_crossfade_snapshot(e, 1_000_000_000u64) ?? CrossfadeSnapshot {}
+        assert snap0.active_slot == 0u64
+        assert snap0.progress == 0.0
+        assert snap0.outgoing_gain == 1.0
+        assert snap0.incoming_gain == 0.0
+        assert snap0.outgoing_volume == 80.0
+        assert snap0.incoming_volume == 0.0
+
+        let mid_events = engine_tick(mut e, 2_000_000_000u64)
+        assert mid_events.len() == 0u64
+        let snap_mid = engine_crossfade_snapshot(e, 2_000_000_000u64) ?? CrossfadeSnapshot {}
+        assert std.f64.abs(snap_mid.progress - 0.5) < 1e-9
+        assert std.f64.abs(snap_mid.outgoing_gain - 0.7071067811865476) < 1e-9
+        assert std.f64.abs(snap_mid.incoming_gain - 0.7071067811865476) < 1e-9
+        assert Player.status(s0).volume > 56.5 && Player.status(s0).volume < 56.6
+        assert Player.status(s1).volume > 56.5 && Player.status(s1).volume < 56.6
+
+        let done_events = engine_tick(mut e, 3_000_000_000u64)
+        assert done_events.len() >= 1u64
+        let switched = false
+        for ev in done_events {
+            if ev is EngineEvent.Switched { switched = true }
+        }
+        assert switched
+        assert engine_active_slot(e) == 1u64
+        assert engine_crossfade_snapshot(e, 3_000_000_000u64) is .None
+        assert Player.status(s1).volume == 80.0
+        assert Player.property(s0, "stops") == "2"
+
+        let c = ytm.model.Stream { url: "av://c", gain_db: 0.0 }
+        assert engine_load(mut e, c, 4_000_000_000u64)
+        assert engine_active_slot(e) == 0u64
+        assert Player.status(s0).volume == 80.0
+        assert Player.status(s1).volume == 80.0
+        let _fade_mid = engine_tick(mut e, 4_075_000_000u64)
+        assert Player.status(s0).volume == 80.0
+        assert Player.status(s1).volume > 56.5 && Player.status(s1).volume < 56.6
+        let _fade_done = engine_tick(mut e, 4_200_000_000u64)
+        assert Player.property(s1, "stops") == "2"
+
+        let d = ytm.model.Stream { url: "av://d", gain_db: 0.0 }
+        assert engine_crossfade_to(mut e, d, 2.0, 5_000_000_000u64)
+        assert engine_crossfade_snapshot(e, 5_000_000_000u64) is .Some(_)
+        assert engine_seek(mut e, 12.5)
+        assert engine_crossfade_snapshot(e, 5_500_000_000u64) is .None
+        assert engine_active_slot(e) == 0u64
+        assert Player.status(s0).position == 12.5
+
+        let bad = ytm.model.Stream { url: "av://bad", gain_db: 0.0 }
+        std.sync.Shared.with_mutex<RecState, ()>(peek, |mut st: RecState| { st.fail_url = bad.url.clone() })
+        assert !engine_crossfade_to(mut e, bad, 1.0, 6_000_000_000u64)
+        assert engine_active_slot(e) == 0u64
+        assert engine_crossfade_snapshot(e, 6_000_000_000u64) is .None
+
+        std.sync.Shared.with_mutex<RecState, ()>(peek, |mut st: RecState| {
+            st.pending.push(Event.EndedEarly { position: 4.0 })
+        })
+        let early_events = engine_poll(mut e)
+        let saw_early = false
+        for ev in early_events {
+            if ev is EngineEvent.EndedEarly { saw_early = true }
+        }
+        assert saw_early
+        assert !e.has_track[0]
+        let reloaded = ytm.model.Stream { url: "av://reloaded", gain_db: 0.0 }
+        assert engine_load(mut e, reloaded, 7_000_000_000u64)
+
+        engine_stop(mut e)
+        assert Player.status(s0).idle
+        assert Player.status(s1).idle
+        engine_close(mut e)
+        assert Player.property(s0, "closed") == "yes"
+        assert Player.property(s1, "closed") == "yes"
+        assert engine_slot_handle(e, 0u64) == 0u64
+    }
+    std.sync.Shared.release_mutex(move peek)
+}
+
+test "real dual mpv crossfade switches at volume zero" {
+    provide { Player.Live } {
+        let e = engine_open(Options { ao: "null", volume: 0.0 })
+        assert engine_is_open(e)
+        defer engine_close(mut e)
+        let s0 = engine_slot_handle(e, 0u64)
+        let s1 = engine_slot_handle(e, 1u64)
+        let a = ytm.model.Stream {
+            url: "av://lavfi:sine=frequency=440:duration=4"
+            gain_db: 0.0
+        }
+        assert engine_load(mut e, a, 0u64)
+        assert wait_loaded(s0)
+        assert wait_duration(s0, 3.9) >= 3.9
+        let b = ytm.model.Stream {
+            url: "av://lavfi:sine=frequency=660:duration=4"
+            gain_db: -1.0
+        }
+        assert engine_crossfade_to(mut e, b, 0.5, 0u64)
+        assert wait_loaded(s1)
+        let snap = engine_crossfade_snapshot(e, 250_000_000u64) ?? CrossfadeSnapshot {}
+        assert snap.active_slot == 0u64
+        assert std.f64.abs(snap.progress - 0.5) < 1e-9
+        assert std.f64.abs(snap.outgoing_gain - 0.7071067811865476) < 1e-9
+        assert snap.outgoing_volume == 0.0 && snap.incoming_volume == 0.0
+        let switched = false
+        loop (i: u64 = 0) {
+            if i >= 50u64 || switched { break }
+            let evs = engine_update(mut e, 500_000_000u64 + i * 10_000_000u64)
+            for ev in evs {
+                if ev is EngineEvent.Switched { switched = true }
+            }
+            continue(i + 1u64)
+        }
+        assert switched
+        assert engine_active_slot(e) == 1u64
+        assert Player.status(s0).idle
+        assert Player.status(s1).volume == 0.0
+        let d = wait_duration_greater(s1, 3.9)
+        assert d >= 3.9
+        assert engine_set_paused(mut e, !e.paused)
+        assert wait_paused(s1, true)
+        assert engine_set_paused(mut e, !e.paused)
+        assert wait_paused(s1, false)
+        engine_stop(mut e)
+        assert Player.status(s0).idle
+        assert Player.status(s1).idle
+    }
+}
+
+@derive(Copy)
+pub struct CrossfadeSnapshot {
+    pub active_slot: u64 = 0u64
+    pub progress: f64 = 0.0
+    /// Outgoing gain, 1 to 0.
+    pub outgoing_gain: f64 = 0.0
+    /// Incoming gain, 0 to 1.
+    pub incoming_gain: f64 = 0.0
+    /// Volume sent to the outgoing mpv, in percent.
+    pub outgoing_volume: f64 = 0.0
+    /// Volume sent to the incoming mpv, in percent.
+    pub incoming_volume: f64 = 0.0
+}
+
+pub fn engine_crossfade_snapshot(e: Engine, now_ns: u64) -> Option<CrossfadeSnapshot> {
+    let phase = e.phase
+    match phase {
+        .Crossfade { start_ns, duration, .. } => {
+            let progress = progress_at(now_ns, start_ns, duration)
+            let (outgoing_gain, incoming_gain) = equal_power_gains(progress)
+            let base = base_volume(e)
+            .Some(CrossfadeSnapshot {
+                active_slot: e.active
+                progress: progress
+                outgoing_gain: outgoing_gain
+                incoming_gain: incoming_gain
+                outgoing_volume: base * outgoing_gain
+                incoming_volume: base * incoming_gain
+            })
+        }
+        _ => .None
+    }
+}

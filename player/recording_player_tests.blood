@@ -1,0 +1,189 @@
+/// A player that writes down what the crossfade engine asks of it.
+namespace ytm.player
+
+struct RecState {
+    next: u64 = 1u64
+    volumes: [f64; 2] = [0.0, 0.0]
+    paused: [bool; 2] = [false, false]
+    loaded: [bool; 2] = [false, false]
+    stops: [u64; 2] = [0u64, 0u64]
+    seeks: [f64; 2] = [0.0, 0.0]
+    loads: [u64; 2] = [0u64, 0u64]
+    closed: [bool; 2] = [false, false]
+    fail_url: str = ""
+    normalize: bool = true
+    quality: ytm.model.AudioQuality = .Auto
+    pending: Vec<Event> = []
+}
+
+pub fn rec_state() -> std.sync.Shared<std.sync.Mutex<RecState>> {
+    std.sync.Shared.new_mutex<RecState>(RecState {})
+}
+
+priv fn rec_index(h: u64) -> u64 {
+    if h >= 1u64 && h <= 2u64 { h - 1u64 } else { 0u64 }
+}
+
+pub layer Player.Recording(move state: std.sync.Shared<std.sync.Mutex<RecState>>): Player {
+    fn open(options: Options) -> u64 {
+        let v = clamp_volume(options.volume)
+        std.sync.Shared.with_mutex<RecState, u64>(state, |mut st: RecState| {
+            let h = st.next
+            st.next += 1u64
+            let i = rec_index(h)
+            st.volumes[i] = v
+            st.paused[i] = false
+            st.loaded[i] = false
+            st.stops[i] = 0u64
+            st.seeks[i] = 0.0
+            st.loads[i] = 0u64
+            st.normalize = options.normalize_volume
+            st.quality = options.audio_quality
+            h
+        })
+    }
+
+    fn close(h: u64) {
+        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| {
+            st.closed[rec_index(h)] = true
+        })
+    }
+
+    fn load(h: u64, stream: ytm.model.Stream) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            if !st.fail_url.is_empty() && stream.url == st.fail_url { return false }
+            let i = rec_index(h)
+            st.loaded[i] = true
+            st.loads[i] += 1u64
+            st.paused[i] = false
+            true
+        })
+    }
+
+    fn load_append(h: u64, stream: ytm.model.Stream) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            if !st.fail_url.is_empty() && stream.url == st.fail_url { return false }
+            st.loaded[rec_index(h)] = true
+            true
+        })
+    }
+
+    fn enqueue(_h: u64, _stream: ytm.model.Stream) -> bool {
+        true
+    }
+
+    fn toggle_pause(h: u64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            let i = rec_index(h)
+            st.paused[i] = !st.paused[i]
+            true
+        })
+    }
+
+    fn set_paused(h: u64, paused: bool) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            st.paused[rec_index(h)] = paused
+            true
+        })
+    }
+
+    fn seek(h: u64, seconds: f64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            st.seeks[rec_index(h)] = nonneg(seconds)
+            true
+        })
+    }
+
+    fn seek_relative(h: u64, seconds: f64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            let i = rec_index(h)
+            st.seeks[i] = nonneg(st.seeks[i] + seconds)
+            true
+        })
+    }
+
+    fn set_volume(h: u64, percent: f64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            st.volumes[rec_index(h)] = clamp_volume(percent)
+            true
+        })
+    }
+
+    fn stop(h: u64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| {
+            let i = rec_index(h)
+            st.stops[i] += 1u64
+            st.loaded[i] = false
+            true
+        })
+    }
+
+    fn status(h: u64) -> Status {
+        std.sync.Shared.with_mutex<RecState, Status>(state, |mut st: RecState| {
+            let i = rec_index(h)
+            Status {
+                position: st.seeks[i]
+                duration: if st.loaded[i] { 3.0 } else { 0.0 }
+                paused: st.paused[i]
+                idle: !st.loaded[i]
+                volume: st.volumes[i]
+            }
+        })
+    }
+
+    fn property(h: u64, name: str) -> str {
+        std.sync.Shared.with_mutex<RecState, str>(state, |mut st: RecState| {
+            let i = rec_index(h)
+            if name == "volume" { std.text.show(st.volumes[i]) }
+            else if name == "pause" { if st.paused[i] { "yes" } else { "no" } }
+            else if name == "stops" { std.text.show(st.stops[i]) }
+            else if name == "loads" { std.text.show(st.loads[i]) }
+            else if name == "closed" { if st.closed[i] { "yes" } else { "no" } }
+            else { "" }
+        })
+    }
+
+    fn failure(_h: u64) -> FailureInfo {
+        FailureInfo {}
+    }
+
+    fn audio_quality(_h: u64) -> ytm.model.AudioQuality {
+        std.sync.Shared.with_mutex<RecState, ytm.model.AudioQuality>(state, |mut st: RecState| st.quality)
+    }
+
+    fn set_audio_quality(_h: u64, quality: ytm.model.AudioQuality) -> bool {
+        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| { st.quality = quality })
+        true
+    }
+
+    fn normalize_volume(_h: u64) -> bool {
+        std.sync.Shared.with_mutex<RecState, bool>(state, |mut st: RecState| st.normalize)
+    }
+
+    fn set_normalize_volume(_h: u64, on: bool) -> bool {
+        std.sync.Shared.with_mutex<RecState, ()>(state, |mut st: RecState| { st.normalize = on })
+        true
+    }
+
+    fn poll(_h: u64) -> Vec<Event> {
+        std.sync.Shared.with_mutex<RecState, Vec<Event>>(state, |mut st: RecState| {
+            std.mem.replace(mut st.pending, [])
+        })
+    }
+
+    fn wait(_h: u64, _timeout_seconds: f64) -> Option<Event> {
+        .None
+    }
+
+    fn wakeup_fd(_h: u64) -> i32 {
+        -1i32
+    }
+
+    fn drain_wakeup(_fd: i32) -> i32 {
+        0i32
+    }
+
+    fn fd_readable(_fd: i32, _timeout_ms: i32) -> i32 {
+        0i32
+    }
+}
