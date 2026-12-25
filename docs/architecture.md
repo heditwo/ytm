@@ -40,7 +40,35 @@ Arrows go down only.
 | `views/*` | Pages that know nothing of the app. Each has a `State`, `Msg` and `Intent`. |
 | `app` | The state, its updates, the jobs, the shell |
 
-A click becomes a `Msg`. `update/` changes `AppState` and queues a `Job`, but does no work itself. `run/` gives the job to a lane, `work/` does it there, and its answer is a new `Msg`. `view/` draws the state.
+### In `app`
+
+| Folder | Contents |
+| --- | --- |
+| `state/` | `AppState`, `Msg`, `Job`, and what reads or changes the state for more than one feature |
+| `update/` | `update.blood` sends each `Msg` to its handler, `on_…`, in the file of its feature. A handler changes the state and queues a `Job`; it has no effects. |
+| `work/` | `lanes.blood` has the queues and their workers, `jobs.blood` sends each `Job` to its `run_…` function. The answer is a new `Msg`. |
+| `run/` | `loop.blood` is the app. Also the window, media keys, `--snap`, `--bench` and `--smoke-play`. |
+| `view/` | The shell and the pages that draw `AppState` directly |
+| `fixtures/` | The states behind `--snap --scene` |
+
+### In `innertube`
+
+| Files | Contents |
+| --- | --- |
+| `request`, `visitor`, `profile` | Sending a request, signed in or not |
+| `home`, `search`, `album`, `library`, … | One file for each kind of page or edit |
+| `json`, `items`, `shelves`, `item_models`, `labels` | Reading the answers. `items` is the only reader for tracks, albums, artists and playlists; no page has its own. |
+| `player`, `player_requests`, `formats`, `probe`, `urls`, `url_cache`, `stream`, `ytdlp` | From a video ID to an audio URL that works |
+
+### In `offline`
+
+| Files | Contents |
+| --- | --- |
+| `proxy*`, `range*`, `refresh` | The local server that mpv reads from |
+| `audio`, `track_files` | Audio on disk |
+| `download*`, `covers` | Downloads and their covers |
+| `library_db` | Play history and liked songs |
+
 ## Threads
 
 The UI thread holds all state. It never waits for the network or the disk.
@@ -59,7 +87,15 @@ sequenceDiagram
     M-->>UI: position, end
 ```
 
-There are lanes for streams, pages, covers and downloads. A result has a sequence number, so an old one is dropped after a newer click.
+| Lane | Work |
+| --- | --- |
+| Stream | Find and prepare audio URLs |
+| Browse | Pages, search, sign-in |
+| Art | Covers |
+| Disk | Downloads and small writes |
+| Presence | Discord |
+
+Only the newest click and the newest search count. Older ones that still wait are skipped, and their late answers are dropped.
 
 ## Streams
 
