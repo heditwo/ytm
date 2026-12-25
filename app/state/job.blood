@@ -48,7 +48,6 @@ pub enum Job {
     ReportStopped { play: StoppedPlay, session: ytm.auth.Session }
     LikedLocal { seq: u64 }
     LibraryLocal { seq: u64 }
-    Quit
 }
 
 pub enum PlayerOp {

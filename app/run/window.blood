@@ -1,0 +1,119 @@
+/// The app's window: its loop, images, focus and titlebar.
+namespace ytm
+
+/// The GPU backends have slots for more; a test compares the two.
+const MAX_IMAGES: u64 = 512u64
+
+fn run_window(lanes: Lanes, w: f32, h: f32) -> u8 needs { AppNeeds } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_fonts(font_set())
+    let state = first_state(false, .None)
+    state.draws_titlebar = Titlebar.is_drawn()
+    open_player_engine(mut state)
+    if ytm.media.MediaControls.open(.None) {
+        state.mpris_enabled = true
+        state.mpris_fd = ytm.media.MediaControls.fd()
+    } else {
+        state.status = "Media controls unavailable"
+    }
+    while r.next(
+        mut state,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "YouTube Music", ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: ui.app.Size.new(w, h)
+                    toolbar: if s.draws_titlebar { .Unified {} } else { .None }
+                }
+            })
+            watch_events(s, mut sh)
+        },
+        { _, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds =>
+            step_message(mut s, move msg, mut cmds, lanes)
+            persist_if_dirty(mut s)
+        },
+    ) {
+        upload_artwork(mut r, mut state)
+        sync_titlebar(mut r, mut state)
+        sync_focus(mut r, mut state)
+        if !state.copy_text.is_empty() {
+            let text = std.mem.replace(mut state.copy_text, "")
+            if !ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text) { state.toast = "Couldn’t copy the link" }
+        }
+        if state.restarting { break }
+    }
+    close_player(mut state)
+    let _ = ytm.media.MediaControls.close()
+    if state.restarting && !ytm.platform.relaunch(std.os.args()) { ytm.platform.log("update: couldn't start the new version") }
+    0u8
+}
+
+priv fn persist_if_dirty(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    if !s.settings_dirty { return }
+    if persist_settings(s) { s.settings_dirty = false } else { s.status = "Settings not saved" }
+}
+
+/// Gives the new covers to the GPU, and frees the oldest ones that are not on the screen.
+fn upload_artwork(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { ui.WindowHost } {
+    if s.pending_uploads.is_empty() { return }
+    for upload in std.mem.replace(mut s.pending_uploads, []) {
+        let known = s.images.lookup(upload.url)
+        let id = r.replace_image(ui.app.MAIN, known ?? ui.ImageId.none(), upload.rgba, upload.w.to_u64(), upload.h.to_u64())
+        if !id.is_none() && known is .None {
+            s.images.insert(upload.url.clone(), id)
+            s.image_lru = lru_touch(s.image_lru, upload.url)
+        }
+    }
+    while s.images.len() > MAX_IMAGES {
+        let .Some(url) = artwork_victim(s) else { break }
+        s.image_lru.retain({ other => other != url })
+        let .Some(id) = s.images.lookup(url) else { continue }
+        let _ = s.images.remove(url)
+        let _ = s.art_requested.remove(url)
+        let _ = s.art_failed.remove(url)
+        let _ = r.with_window(ui.app.MAIN, { mut sh => sh.release_image(id) })
+    }
+    // Pages are memoized by revision, so without a new one they would keep their placeholders.
+    redraw(mut r, mut s)
+}
+
+priv fn redraw(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) {
+    s.ui_rev += 1u64
+    r.invalidate(ui.app.MAIN)
+}
+
+priv fn sync_focus(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let focused = ui.Id.none()
+    let taken = r.take_slot(ix)
+    if move taken is .Some(slot) {
+        focused = slot.session.scene.focused()
+        s.search_box = header_control(slot.session.scene, "search-box")
+        r.restore_slot(ix, move slot)
+    }
+    if note_focus(mut s, focused) { r.invalidate(ui.app.MAIN) }
+}
+
+priv fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { Titlebar, ui.WindowHost } {
+    let .Some(info) = r.window(ui.app.MAIN) else { return }
+    if info.focused != s.window_focused || info.scale != s.window_scale {
+        s.window_focused = info.focused
+        s.window_scale = info.scale
+        redraw(mut r, mut s)
+    }
+    if !s.draws_titlebar { return }
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let host = r.window_handle(ui.app.MAIN)
+    let taken = r.take_slot(ix)
+    if move taken is .Some(slot) {
+        let scene = slot.session.scene
+        Titlebar.set(host, HEADER_H, header_control(scene, "back"), header_control(scene, "search-box"), header_control(scene, "header-trailing"))
+        r.restore_slot(ix, move slot)
+    }
+    let maximized = Titlebar.is_maximized(host)
+    if maximized != s.maximized {
+        s.maximized = maximized
+        redraw(mut r, mut s)
+    }
+}

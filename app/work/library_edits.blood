@@ -1,3 +1,4 @@
+/// The job that sends an edit of the user's library to YouTube.
 namespace ytm
 
 /// Sends one edit; returns the id of a new playlist, else "".
@@ -30,4 +31,9 @@ fn edit_error_text(err: ytm.innertube.Error) -> str {
         .Status { status } => "YouTube refused it ($status)"
         _ => "unexpected reply from YouTube"
     }
+}
+
+priv fn run_edit(edit: LibraryEdit, epoch: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock } {
+    let (created, error): (str, Option<str>) = try { (perform_edit(session, edit)?, .None) } catch { err => ("", .Some(edit_error_text(err))) }
+    tell(results, Msg.EditDone { epoch: epoch, created: created, error: error })
 }

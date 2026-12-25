@@ -31,7 +31,12 @@ test "a wrong clock is named as the reason" {
 
 test "no worker sends a raw error to the screen" {
     provide { std.sys.SystemFs } {
-        for path in ["app/effects.blood", "app/work/library_edits.blood", "app/work/play_reports.blood", "app/run/player.blood"] {
+        let paths: Vec<str> = ["app/run/player.blood"]
+        for file in std.sys.Fs.list("app/work")? {
+            if !file.name.ends_with("_tests.blood") { paths.push("app/work/${file.name}") }
+        }
+        assert paths.len() > 10u64
+        for path in paths {
             for line in std.sys.Fs.read_text(path)?.split("\n") {
                 let shown = line.contains("message:") || line.contains("status =") || line.contains("toast =")
                 assert !(line.contains("show(err)") && shown && !line.contains("failed("))

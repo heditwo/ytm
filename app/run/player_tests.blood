@@ -1,0 +1,33 @@
+namespace ytm
+
+test "player ops drive Player.Memory and MediaControls.Fake" {
+    let mem = ytm.player.memory_state()
+    provide { ytm.player.Player.Memory(mem), ytm.media.MediaControls.Fake } {
+        let s = fixtures.demo_scene()
+        s.live = true
+        s.headless = true
+        s.mpris_enabled = true
+        open_player_engine(mut s)
+        assert ytm.player.engine_is_open(s.engine)
+        assert s.player_handle != 0u64
+        let h = ytm.player.engine_slot_handle(s.engine, 0u64)
+        s.streams.insert("a", smoke_stream())
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, Msg.PlayAt { index: 0u64 }, mut cmds)
+        flush_player_ops(mut s)
+        assert s.player_loaded_id == "a"
+        assert !ytm.player.Player.status(h).idle
+        on(mut s, Msg.TogglePause, mut cmds)
+        flush_player_ops(mut s)
+        assert ytm.player.Player.status(h).paused
+        on(mut s, Msg.Seek { seconds: 42.0 }, mut cmds)
+        flush_player_ops(mut s)
+        assert ytm.player.Player.status(h).position == 42.0
+        on(mut s, Msg.SetVolume { volume: 33.0 }, mut cmds)
+        flush_player_ops(mut s)
+        assert s.playback.volume == 33.0
+        assert s.settings_dirty
+        sync_mpris(mut s)
+        close_player(mut s)
+    }
+}

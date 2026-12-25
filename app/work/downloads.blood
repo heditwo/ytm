@@ -1,0 +1,58 @@
+/// Jobs for downloaded tracks and the audio cache.
+namespace ytm
+
+/// Changes the downloads and shows the result.
+priv fn change_downloads(results: std.sync.Channel<Msg>, change: ytm.offline.Downloads -> ()) needs { std.sys.Env, std.sys.Fs } {
+    let downloads = ytm.offline.Downloads.open_default()
+    change(downloads)
+    let snapshot = downloads.snapshot()
+    ytm.offline.Downloads.close(move downloads)
+    tell(results, Msg.DownloadsUpdated { snapshot: snapshot })
+}
+
+priv fn run_refresh_downloads(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    change_downloads(results, { _ => () })
+}
+
+priv fn run_download_track(track: ytm.model.Track, results: std.sync.Channel<Msg>) needs { WebNeeds, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    change_downloads(results, { downloads =>
+        let _ = downloads.download_track(track)
+        let _ = downloads.run_next()
+    })
+}
+
+priv fn run_download_collection(collection: ytm.model.Collection, tracks: Vec<ytm.model.Track>, results: std.sync.Channel<Msg>) needs { WebNeeds, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    change_downloads(results, { downloads =>
+        let _ = downloads.download_collection(collection, tracks)
+        let _ = downloads.run_next()
+    })
+}
+
+priv fn run_remove_download(id: str, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    change_downloads(results, { downloads =>
+        let running = downloads.track_status(id) is .Downloading | .Queued
+        let _ = if running { downloads.cancel(id) } else { downloads.remove_track(id) }
+    })
+}
+
+priv fn run_remove_collection_download(id: str, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    change_downloads(results, { downloads =>
+        let _ = downloads.remove_collection(id)
+    })
+}
+
+/// Deletes the oldest cached audio until `limit` bytes are left.
+priv fn shrink_cache(limit: u64, notice: str, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let root = ytm.offline.audio_root()
+    ytm.offline.evict_lru(root, limit)
+    tell(results, Msg.CacheUpdated { bytes: ytm.offline.usage(root), notice: notice.clone() })
+}
+
+priv fn run_refresh_cache(limit: u64, results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    shrink_cache(limit, "", results)
+    trim_art_cache()
+}
+
+priv fn run_clear_cache(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    shrink_cache(0u64, "Cache cleared.", results)
+}
