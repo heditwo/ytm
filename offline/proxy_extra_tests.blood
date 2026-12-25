@@ -368,6 +368,7 @@ test "slow background last-byte probe does not block playback" {
     }
 }
 
+@derive(Copy)
 struct Gate {
     entered: bool = false
     open: bool = false
