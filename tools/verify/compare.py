@@ -6,6 +6,7 @@ Exit code: 0 same, 1 different or broken, 2 not known because the base fails too
 """
 import concurrent.futures
 import contextlib
+import ctypes
 import difflib
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import signal
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,7 @@ PAGES = {
 
 TIME_FACTOR, TIME_SLACK_MS = 1.15, 0.02
 ALLOC_FACTOR = 1.02
+INSTRUCTION_FACTOR = 1.05
 ROUNDS, MAX_ROUNDS = 5, 20
 
 
@@ -60,6 +63,26 @@ def run(cmd, timeout=90):
             out = p.communicate()[0]
         err.seek(0)
         return p.returncode, out.decode(errors="replace"), err.read().decode(errors="replace")
+
+
+def count_instructions(cmd):
+    """Instructions that a program and its threads run outside the kernel; None if the CPU counter is not available."""
+    PERF_EVENT_OPEN = 298  # x86-64
+    HARDWARE, INSTRUCTIONS = 0, 1
+    DISABLED, INHERIT, NO_KERNEL, NO_HYPERVISOR, ENABLE_ON_EXEC = 1, 1 << 1, 1 << 5, 1 << 6, 1 << 12
+    size = 112
+    flags = DISABLED | INHERIT | NO_KERNEL | NO_HYPERVISOR | ENABLE_ON_EXEC
+    attr = struct.pack("IIQQQQQ", HARDWARE, size, INSTRUCTIONS, 0, 0, 0, flags).ljust(size, b"\0")
+    fd = ctypes.CDLL(None, use_errno=True).syscall(PERF_EVENT_OPEN, attr, 0, -1, -1, 0)
+    if fd < 0:
+        return None
+    try:
+        code, out, err = run(cmd)
+        if code != 0:
+            raise RuntimeError(f"{' '.join(cmd)} exits with {code}: {(out + err).strip()[-300:]}")
+        return struct.unpack("q", os.read(fd, 8))[0] or None
+    finally:
+        os.close(fd)
 
 
 def together(*calls):
@@ -178,10 +201,13 @@ def parsers(base, head, report, dump_key):
     return FAIL if lost or changed or not answers else PASS
 
 
+def frames_command(bin_dir, case, frames, shot):
+    return [bin_dir + "/bench-frames", "--case", case, "--frames", str(frames), "--headless-render", shot + "/frame.png"]
+
+
 def frame_numbers(bin_dir, case):
     with tempfile.TemporaryDirectory() as shot:
-        code, out, err = run([bin_dir + "/frames", "--case", case, "--frames", "100",
-                              "--headless-render", shot + "/frame.png"])
+        code, out, err = run(frames_command(bin_dir, case, 100, shot))
     frames = [dict(field.split("=", 1) for field in line.split()[1:])
               for line in out.splitlines() if line.startswith("frame ")]
     if code != 0 or len(frames) != 101:
@@ -199,8 +225,20 @@ def frame_numbers(bin_dir, case):
     }
 
 
+def frame_instructions(bin_dir, case):
+    """Thousands for one frame: a long run less a short one, so that the start does not count."""
+    counts = []
+    with tempfile.TemporaryDirectory() as shot:
+        for frames in (200, 1200):
+            runs = [count_instructions(frames_command(bin_dir, case, frames, shot)) for _ in range(3)]
+            if None in runs:
+                return None
+            counts.append(min(runs))
+    return (counts[1] - counts[0]) / 1000 / 1000
+
+
 def parse_numbers(bin_dir, fixture):
-    code, out, err = run([bin_dir + "/parse", "--path", fixture, "--iterations", "200"])
+    code, out, err = run([bin_dir + "/bench-parse", "--path", fixture, "--iterations", "200"])
     found = re.search(r"iterations=(\d+) total_ns=(\d+) allocs_total=(\d+)", out)
     if code != 0 or not found:
         raise RuntimeError(f"parse exits with {code}: {(out + err).strip()[-300:]}")
@@ -231,6 +269,9 @@ def bench(base, head, report, _):
                         if k.endswith("_ms") and v > best["base"][k] * TIME_FACTOR + TIME_SLACK_MS]
                 if rounds >= ROUNDS and not slow or rounds >= MAX_ROUNDS:
                     break
+            if case in ("tick", "hover"):
+                for side in best:
+                    best[side]["instructions"] = frame_instructions(bin_dirs[side], case)
         except RuntimeError as e:
             print(f"  {e}")
             result = FAIL
@@ -239,6 +280,11 @@ def bench(base, head, report, _):
             new = best["head"][key]
             if key.endswith("_ms"):
                 ok, shown = key not in slow, (f"{old:.3f}", f"{new:.3f}")
+            elif key == "instructions":
+                if old is None or new is None:
+                    print(f"  {case}: this computer does not let a program count its instructions")
+                    continue
+                ok, shown = new <= old * INSTRUCTION_FACTOR, (f"{old:.0f}k", f"{new:.0f}k")
             elif key == "allocs" and case != "parse":
                 ok, shown = new <= old, (f"{old:g}", f"{new:g}")
             elif "allocs" in key:
