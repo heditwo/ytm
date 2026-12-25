@@ -73,3 +73,10 @@ git diff --no-renames --abbrev=10 COMMIT~1 COMMIT > …/vendor/patches/NN-AREA-S
 AREA is `core`, `linux` or `win`. Copy the changed files to `vendor/`, add a row above and run `tools/vendor.sh check`.
 
 ## Upstream's tests
+
+On 24 Dec 2026, Linux with clang 23: 9 of 1289 tests fail without our patches, and 11 of 1290 with them. The two new failures are in `win_shell_tests`, which compares the text of the Windows sources:
+
+- It wants no right and middle click. Patch 21 adds them.
+- It wants the text settings of the original. Patch 28 replaces them.
+
+Of the other nine, four are in `pkg/abi`, which we do not change; we have not looked for their cause. The rest need the Menlo font, macOS, a file outside `pkg/ui`, or other rounding of text widths.
