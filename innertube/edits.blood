@@ -19,7 +19,7 @@ pub enum RateTarget {
     Playlist { id: str }
 }
 
-pub fn rating_endpoint(rating: Rating) -> str {
+priv fn rating_endpoint(rating: Rating) -> str {
     match rating {
         .Like => "like/like"
         .Dislike => "like/dislike"
@@ -27,7 +27,7 @@ pub fn rating_endpoint(rating: Rating) -> str {
     }
 }
 
-pub fn rate_body(target: RateTarget) -> str {
+priv fn rate_body(target: RateTarget) -> str {
     let body = "{\"target\":{"
     match target {
         .Video { id } => {
@@ -43,21 +43,21 @@ pub fn rate_body(target: RateTarget) -> str {
     body
 }
 
-pub fn subscribe_body(channel_id: str) -> str {
+priv fn subscribe_body(channel_id: str) -> str {
     let body = "{\"channelIds\":["
     body.push(std.json.encode(channel_id))
     body.push("]}")
     body
 }
 
-pub fn unsubscribe_body(channel_id: str) -> str {
+priv fn unsubscribe_body(channel_id: str) -> str {
     let body = "{\"channelIds\":["
     body.push(std.json.encode(channel_id))
     body.push("]}")
     body
 }
 
-pub fn add_to_playlist_body(playlist_id: str, video_id: str) -> str {
+priv fn add_to_playlist_body(playlist_id: str, video_id: str) -> str {
     let body = "{\"playlistId\":"
     body.push(std.json.encode(playlist_id))
     body.push(",\"actions\":[{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":")
@@ -66,7 +66,7 @@ pub fn add_to_playlist_body(playlist_id: str, video_id: str) -> str {
     body
 }
 
-pub fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id: str) -> str {
+priv fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id: str) -> str {
     let body = "{\"playlistId\":"
     body.push(std.json.encode(playlist_id))
     body.push(",\"actions\":[{\"action\":\"ACTION_REMOVE_VIDEO\",\"removedVideoId\":")
@@ -77,7 +77,7 @@ pub fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id: 
     body
 }
 
-pub fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_video_id: Option<str>) -> str {
+priv fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_video_id: Option<str>) -> str {
     let body = "{\"playlistId\":"
     body.push(std.json.encode(playlist_id))
     body.push(",\"actions\":[{\"action\":\"ACTION_MOVE_VIDEO_BEFORE\",\"setVideoId\":")
@@ -90,7 +90,7 @@ pub fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_v
     body
 }
 
-pub fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str>) -> str {
+priv fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str>) -> str {
     let body = "{\"title\":"
     body.push(std.json.encode(title))
     body.push(",\"description\":\"\",\"privacyStatus\":")
@@ -109,7 +109,7 @@ pub fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str>
     body
 }
 
-pub fn rename_playlist_body(playlist_id: str, title: str) -> str {
+priv fn rename_playlist_body(playlist_id: str, title: str) -> str {
     let body = "{\"playlistId\":"
     body.push(std.json.encode(playlist_id))
     body.push(",\"actions\":[{\"action\":\"ACTION_SET_PLAYLIST_NAME\",\"playlistName\":")
@@ -118,7 +118,7 @@ pub fn rename_playlist_body(playlist_id: str, title: str) -> str {
     body
 }
 
-pub fn delete_playlist_body(playlist_id: str) -> str {
+priv fn delete_playlist_body(playlist_id: str) -> str {
     let body = "{\"playlistId\":"
     body.push(std.json.encode(playlist_id))
     body.push("}")
@@ -132,41 +132,33 @@ pub fn validate_playlist_title(title: str) -> Option<str> {
     .Some(trimmed.clone())
 }
 
-pub fn check_write_response(endpoint: str, text: str) -> WriteCheck {
-    let root = parse_json(text) catch {
-        Error.Transport { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Status { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Parse { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Io { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Process { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Challenge { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.NotPlayable { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.NoStream { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
-        Error.Action { .. } => return WriteCheck.Rejected { detail: "bad reply from $endpoint" },
+priv fn read_write_check(endpoint: str, root: std.json.Pull) -> WriteCheck fails { std.json.Bad } {
+    if path_in(root, ["error", "message"])? is .Some(message) {
+        return .Rejected { detail: string_at(message)? ?? "" }
     }
-    if field(root, "error") is .Some(err) {
-        if field(err, "message") is .Some(msg) {
-            let detail = str_of(msg)
-            return WriteCheck.Rejected { detail: detail }
-        }
+    let action = root
+    if seek(mut action, "actions")? && seek_first_item(mut action)? && seek(mut action, "showEngagementPanelEndpoint")? {
+        return .Rejected { detail: "confirmation required by YouTube" }
     }
-    if field(root, "actions") is .Some(actions) {
-        if element(actions, 0) is .Some(first) {
-            if field(first, "showEngagementPanelEndpoint") is .Some(_) {
-                return WriteCheck.Rejected { detail: "confirmation required by YouTube" }
-            }
-        }
+    if string_in(root, "status")? is .Some(status) && status != "STATUS_SUCCEEDED" {
+        return .Rejected { detail: "${endpoint} failed: ${status}" }
     }
-    if field_str(root, "status") is .Some(status) {
-        if status != "STATUS_SUCCEEDED" {
-            return WriteCheck.Rejected { detail: "${endpoint} failed: ${status}" }
-        }
+    .Ok
+}
+
+priv fn check_write_response(endpoint: str, text: str) -> WriteCheck {
+    try {
+        // A reply that is not whole JSON says nothing about the edit.
+        let rest = json_root(text)?
+        rest.skip_value()?
+        read_write_check(endpoint, json_root(text)?)?
+    } catch {
+        std.json.Bad { .. } => .Rejected { detail: "bad reply from $endpoint" },
     }
-    WriteCheck.Ok
 }
 
 priv fn send_edit(session: ytm.auth.Session, endpoint: str, body: str) -> str needs { http.Client, std.sys.Clock } fails { Error } {
-    let text = request(endpoint, body, .Some(session.clone()))?
+    let text = send(endpoint, body, .Some(session.clone()))?.text
     match check_write_response(endpoint, text) {
         .Ok => text,
         .Rejected { detail } => fail Error.Action { detail: detail },
@@ -179,7 +171,7 @@ pub fn set_rating(session: ytm.auth.Session, target: RateTarget, rating: Rating)
     let _ = send_edit(session, endpoint, body)?
 }
 
-pub fn rate_playlist(session: ytm.auth.Session, playlist_id: str, rating: Rating) needs { http.Client, std.sys.Clock } fails { Error } {
+priv fn rate_playlist(session: ytm.auth.Session, playlist_id: str, rating: Rating) needs { http.Client, std.sys.Clock } fails { Error } {
     let _ = set_rating(session, .Playlist { id: playlist_id.clone() }, rating)?
 }
 
@@ -203,11 +195,8 @@ pub fn create_playlist(
     }
     let body = create_playlist_body(title_ok, privacy_status, video_ids)
     let text = send_edit(session, "playlist/create", body)?
-    let root = parse_json(text)?
-    match field_str(root, "playlistId") {
-        .Some(id) => id,
-        .None => fail Error.Parse { detail: "no playlist id in reply" },
-    }
+    let id = string_in(open_json(text)?, "playlistId") catch { _ => fail bad_json() }
+    id ?? fail Error.Parse { detail: "no playlist id in reply" }
 }
 
 pub fn rename_playlist(session: ytm.auth.Session, playlist_id: str, title: str) needs { http.Client, std.sys.Clock } fails { Error } {

@@ -1,0 +1,261 @@
+/// The one reader of songs, albums, playlists and artists in lists. YouTube draws them as rows
+/// (`musicResponsiveListItemRenderer`) or as cards (`musicTwoRowItemRenderer`).
+namespace ytm.innertube
+
+priv const COVER_PX: u64 = 160
+
+/// Where a tap leads. A field is empty when the reply does not have it.
+priv struct Endpoint {
+    video_id: str = ""
+    mix_id: str = ""
+    /// Also true for a page without an id, which cannot be opened.
+    is_page: bool = false
+    browse_id: str = ""
+    page_type: str = ""
+}
+
+priv struct Link {
+    text: str = ""
+    to: Endpoint = Endpoint {}
+}
+
+priv struct RichText {
+    text: str = ""
+    links: Vec<Link> = []
+}
+
+priv struct Row {
+    /// Empty for a row that does not play.
+    video_id: str = ""
+    /// The id of the row's place in its playlist, which edits name.
+    set_id: str = ""
+    to: Endpoint = Endpoint {}
+    columns: Vec<RichText> = []
+    fixed_columns: Vec<RichText> = []
+    cover: Option<str> = .None
+}
+
+priv struct Card {
+    title: RichText = RichText {}
+    subtitle: RichText = RichText {}
+    to: Endpoint = Endpoint {}
+    cover: Option<str> = .None
+}
+
+priv fn goes_nowhere(to: Endpoint) -> bool {
+    to.video_id.len() == 0 && to.mix_id.len() == 0 && to.browse_id.len() == 0
+}
+
+priv fn read_endpoint(mut p: std.json.Pull) -> Endpoint fails { std.json.Bad } {
+    let to = Endpoint {}
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "watchEndpoint") {
+            to.video_id = read_member(mut p, "videoId")?
+        } else if std.json.key_eq(key, "watchPlaylistEndpoint") {
+            to.mix_id = read_member(mut p, "playlistId")?
+        } else if std.json.key_eq(key, "browseEndpoint") {
+            to.is_page = true
+            let in_browse = false
+            while next_key(mut p, mut in_browse)? is .Some(name) {
+                if std.json.key_eq(name, "browseId") {
+                    to.browse_id = read_string(mut p)?
+                } else if std.json.key_eq(name, "browseEndpointContextSupportedConfigs") {
+                    to.page_type = string_on_path(p, ["browseEndpointContextMusicConfig", "pageType"])?
+                }
+            }
+        }
+    }
+    to
+}
+
+priv fn read_run(mut p: std.json.Pull, mut out: RichText) fails { std.json.Bad } {
+    let text = ""
+    let to = Endpoint {}
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "text") {
+            text = read_string(mut p)?
+        } else if std.json.key_eq(key, "navigationEndpoint") {
+            to = read_endpoint(mut p)?
+        }
+    }
+    out.text.push(text)
+    if !goes_nowhere(to) { out.links.push(Link { text: text, to: to }) }
+}
+
+priv fn read_text(mut p: std.json.Pull) -> RichText fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return RichText { text: p.read_str()? } }
+    let out = RichText {}
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "runs") {
+            let in_runs = false
+            while next_item(mut p, mut in_runs)? { read_run(mut p, mut out)? }
+        } else if std.json.key_eq(key, "simpleText") {
+            out.text = read_string(mut p)?
+        }
+    }
+    out
+}
+
+/// The plain text under `key`, or "".
+priv fn text_in(at: std.json.Pull, key: str) -> str fails { std.json.Bad } {
+    let .Some(p) = field(at, key)? else { return "" }
+    read_text(mut p)?.text
+}
+
+priv fn resize_cover_px(url: str, px: u64) -> str {
+    if !url.contains("googleusercontent.com") {
+        return url.clone()
+    }
+    let eq: u64 = url.rfind("=") catch { NotFound {} => url.len() }
+    if eq >= url.len() {
+        return url.clone()
+    }
+    let suffix: view str = url[eq + 1..url.len()]
+    if !suffix.starts_with("w") {
+        return url.clone()
+    }
+    let base: view str = url[0..eq]
+    "${base}=w${px}-h${px}-l90-rj"
+}
+
+/// The smallest image of at least `px` pixels, or the largest one.
+priv fn read_images(mut p: std.json.Pull, px: u64) -> Option<str> fails { std.json.Bad } {
+    let best: Option<str> = .None
+    let best_width: u64 = 0
+    let inside = false
+    while next_item(mut p, mut inside)? {
+        let url = ""
+        let width: u64 = 0
+        let in_image = false
+        while next_key(mut p, mut in_image)? is .Some(key) {
+            if std.json.key_eq(key, "url") {
+                url = read_string(mut p)?
+            } else if std.json.key_eq(key, "width") {
+                width = u64_at(p)? ?? 0
+            }
+        }
+        if url.len() == 0 { continue }
+        let better = if width >= px { best_width < px || width < best_width } else { width > best_width }
+        if best is .None || better {
+            best = .Some(url)
+            best_width = width
+        }
+    }
+    let .Some(url) = best else { return .None }
+    .Some(resize_cover_px(url, px))
+}
+
+/// The image of a `thumbnail` or `thumbnailRenderer` value, which nest in several ways.
+priv fn read_cover(mut p: std.json.Pull, px: u64) -> Option<str> fails { std.json.Bad } {
+    let cover: Option<str> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if cover is .Some(_) { continue }
+        if std.json.key_eq(key, "thumbnails") {
+            cover = read_images(mut p, px)?
+        } else if std.json.key_eq(key, "musicThumbnailRenderer") || std.json.key_eq(key, "thumbnail") {
+            cover = read_cover(mut p, px)?
+        }
+    }
+    cover
+}
+
+priv fn cover_in(at: std.json.Pull, px: u64) -> Option<str> fails { std.json.Bad } {
+    for key in ["thumbnailRenderer", "thumbnail"] {
+        if field(at, key)? is .Some(p) {
+            if read_cover(mut p, px)? is .Some(cover) { return .Some(cover) }
+        }
+    }
+    .None
+}
+
+priv fn read_columns(mut p: std.json.Pull) -> Vec<RichText> fails { std.json.Bad } {
+    let out: Vec<RichText> = []
+    let inside = false
+    while next_item(mut p, mut inside)? {
+        let column = RichText {}
+        let in_column = false
+        while next_key(mut p, mut in_column)? is .Some(_) {
+            let in_renderer = false
+            while next_key(mut p, mut in_renderer)? is .Some(key) {
+                if std.json.key_eq(key, "text") { column = read_text(mut p)? }
+            }
+        }
+        out.push(column)
+    }
+    out
+}
+
+priv const PLAY_BUTTON_VIDEO: [str; 6] = [
+    "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "videoId",
+]
+
+priv fn read_row(mut p: std.json.Pull) -> Row fails { std.json.Bad } {
+    let row = Row {}
+    let button_video = ""
+    let plain_cover: Option<str> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "flexColumns") {
+            row.columns = read_columns(mut p)?
+        } else if std.json.key_eq(key, "fixedColumns") {
+            row.fixed_columns = read_columns(mut p)?
+        } else if std.json.key_eq(key, "thumbnailRenderer") {
+            row.cover = read_cover(mut p, COVER_PX)?
+        } else if std.json.key_eq(key, "thumbnail") {
+            plain_cover = read_cover(mut p, COVER_PX)?
+        } else if std.json.key_eq(key, "navigationEndpoint") {
+            row.to = read_endpoint(mut p)?
+        } else if std.json.key_eq(key, "playlistItemData") {
+            let in_data = false
+            while next_key(mut p, mut in_data)? is .Some(name) {
+                if std.json.key_eq(name, "videoId") {
+                    row.video_id = read_string(mut p)?
+                } else if std.json.key_eq(name, "playlistSetVideoId") {
+                    row.set_id = read_string(mut p)?
+                }
+            }
+        } else if std.json.key_eq(key, "overlay") {
+            button_video = string_on_path(p, PLAY_BUTTON_VIDEO)?
+        }
+    }
+    if row.cover is .None { row.cover = plain_cover }
+    if row.video_id.len() == 0 { row.video_id = button_video }
+    if row.video_id.len() == 0 && row.columns.len() > 0 {
+        for link in row.columns[0].links {
+            if link.to.video_id.len() > 0 {
+                row.video_id = link.to.video_id.clone()
+                break
+            }
+        }
+    }
+    if row.video_id.len() == 0 { row.video_id = row.to.video_id.clone() }
+    row
+}
+
+priv fn read_card(mut p: std.json.Pull) -> Card fails { std.json.Bad } {
+    let card = Card {}
+    let plain_cover: Option<str> = .None
+    let has_endpoint = false
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "title") {
+            card.title = read_text(mut p)?
+        } else if std.json.key_eq(key, "subtitle") {
+            card.subtitle = read_text(mut p)?
+        } else if std.json.key_eq(key, "thumbnailRenderer") {
+            card.cover = read_cover(mut p, COVER_PX)?
+        } else if std.json.key_eq(key, "thumbnail") {
+            plain_cover = read_cover(mut p, COVER_PX)?
+        } else if std.json.key_eq(key, "navigationEndpoint") || std.json.key_eq(key, "onTap") {
+            has_endpoint = p.peek_kind()? == .Object
+            card.to = read_endpoint(mut p)?
+        }
+    }
+    if card.cover is .None { card.cover = plain_cover }
+    if !has_endpoint && card.title.links.len() > 0 { card.to = card.title.links[0].to.clone() }
+    card
+}

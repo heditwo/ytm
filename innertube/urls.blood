@@ -1,0 +1,177 @@
+/// Percent encoding and the query part of URLs.
+namespace ytm.innertube
+
+priv fn find_opt(s: str, needle: str) -> Option<u64> {
+    try {
+        .Some(s.find(needle)?)
+    } catch {
+        NotFound {} => .None,
+    }
+}
+
+priv fn hex_val(b: u8) -> i32 {
+    if b >= 48 && b <= 57 { return (b - 48).to_i32() }
+    if b >= 65 && b <= 70 { return (b - 55).to_i32() }
+    if b >= 97 && b <= 102 { return (b - 87).to_i32() }
+    -1
+}
+
+priv fn percent_decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 43 {
+            out.push_byte(32)
+            i += 1
+        } else if b == 37 && i + 2 < s.len() {
+            let hi = hex_val(s.byte(i + 1))
+            let lo = hex_val(s.byte(i + 2))
+            if hi >= 0 && lo >= 0 {
+                out.push_byte((hi * 16 + lo).to_u8())
+                i += 3
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+}
+
+priv fn percent_encode(s: str) -> str {
+    let hexchars = "0123456789ABCDEF"
+    let out = ""
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_unreserved(b) {
+            std.text.push_byte(mut out, b & 127)
+        } else {
+            std.text.push_byte(mut out, 37)
+            std.text.push_byte(mut out, hexchars.byte((b >> 4).to_u64()) & 127)
+            std.text.push_byte(mut out, hexchars.byte((b & 15).to_u64()) & 127)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn form_field(cipher: str, name: str) -> Option<str> {
+    for pair in cipher.split("&") {
+        let .Some(eq) = find_opt(pair, "=") else { continue }
+        let k: view str = pair[0..eq]
+        if k == name {
+            let v: view str = pair[eq + 1..pair.len()]
+            return .Some(percent_decode(v))
+        }
+    }
+    .None
+}
+
+priv fn find_query_param(url: str, name: str) -> Option<str> {
+    let .Some(q) = find_opt(url, "?") else { return .None }
+    let query = url[q + 1..url.len()]
+    form_field(query[0..find_opt(query, "#") ?? query.len()], name)
+}
+
+priv fn answer_url(
+    url: str,
+    n_answer: Option<str>,
+    sig_param: Option<str>,
+    sig_answer: Option<str>,
+) -> str {
+    let .Some(q) = find_opt(url, "?") else {
+        if sig_param is .Some(sp) && sig_answer is .Some(sa) {
+            return "$url?$sp=${percent_encode(sa)}"
+        }
+        return url.clone()
+    }
+    let base: str = url[0..q].clone()
+    let query: str = url[q + 1..url.len()].clone()
+    let out = ""
+    out.push(base)
+    out.push("?")
+    let added = false
+    for pair in query.split("&") {
+        if pair.len() == 0 { continue }
+        let eq = find_opt(pair, "=")
+        let key = if eq is .Some(e) { pair[0..e] } else { pair[0..pair.len()] }
+        let replaced = false
+        if key == "n" && n_answer is .Some(na) {
+            if added { out.push("&") }
+            out.push("n=")
+            out.push(percent_encode(na))
+            replaced = true
+        } else {
+            if added { out.push("&") }
+            out.push(pair)
+        }
+        if replaced || pair.len() > 0 { added = true }
+    }
+    if sig_param is .Some(sp) && sig_answer is .Some(sa) {
+        if added { out.push("&") }
+        out.push(sp)
+        out.push("=")
+        out.push(percent_encode(sa))
+    }
+    out
+}
+
+priv fn with_query_params(base: str, params: Vec<(str, str)>) -> str {
+    let frag_pos = base.rfind("#") catch {
+        NotFound {} => base.len(),
+    }
+    let has_frag = frag_pos < base.len()
+    let fragment: str = if has_frag { base[frag_pos..base.len()].clone() } else { "" }
+    let before_frag: str = if has_frag { base[0..frag_pos].clone() } else { base.clone() }
+    let q_pos = before_frag.find("?") catch {
+        NotFound {} => before_frag.len(),
+    }
+    let path: str = if q_pos < before_frag.len() {
+        before_frag[0..q_pos].clone()
+    } else {
+        before_frag.clone()
+    }
+    let query: str = if q_pos < before_frag.len() {
+        before_frag[q_pos + 1..before_frag.len()].clone()
+    } else {
+        ""
+    }
+    let out = path
+    out.push("?")
+    let added = false
+    for pair in query.split("&") {
+        if pair.len() == 0 { continue }
+        let eq = pair.find("=") catch {
+            NotFound {} => pair.len(),
+        }
+        let key = if eq < pair.len() { pair[0..eq] } else { pair[0..pair.len()] }
+        let skip = false
+        for (name, _) in params {
+            if name == key {
+                skip = true
+            }
+        }
+        if skip { continue }
+        if added { out.push("&") }
+        out.push(pair)
+        added = true
+    }
+    for (name, value) in params {
+        if added { out.push("&") }
+        out.push(name)
+        out.push("=")
+        out.push(percent_encode(value))
+        added = true
+    }
+    out.push(fragment)
+    out
+}

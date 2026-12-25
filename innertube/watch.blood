@@ -8,229 +8,97 @@ pub struct WatchNext {
     pub continuation: Option<str> = .None
 }
 
-priv fn parse_queue_track(renderer: std.json.Value) -> Option<ytm.model.Track> {
-    let id = field_str(renderer, "videoId") ?? ""
-    if id.len() == 0 {
-        if field(renderer, "navigationEndpoint") is .Some(ne) {
-            if field(ne, "watchEndpoint") is .Some(we) {
-                id = field_str(we, "videoId") ?? ""
-            }
-        }
-    }
-    if id.len() == 0 { return .None }
-    let title = if field(renderer, "title") is .Some(tv) { text_runs(tv).trim() } else { "" }
-    if title.len() == 0 { return .None }
-    let byline: Option<view std.json.Value> = if field(renderer, "longBylineText") is .Some(b) {
-        .Some(b)
-    } else if field(renderer, "shortBylineText") is .Some(b) {
-        .Some(b)
-    } else {
-        .None
-    }
-    let artists = ""
-    let album: Option<str> = .None
-    let album_id: Option<str> = .None
-    let links: Vec<ytm.model.ArtistLink> = []
-    if byline is .Some(b) {
-        let raw = text_runs(b)
-        let parts = metadata_parts(raw)
-        let (a_raw, album_raw, _) = parse_meta_parts(parts)
-        artists = a_raw
-        album = album_raw
-        links = artist_links_in(b)
-        album_id = album_id_in(b)
-    }
-    if artists.len() == 0 && links.len() > 0 {
-        let joined = ""
-        for link in links {
-            if joined.len() > 0 { joined.push(", ") }
-            joined.push(link.name)
-        }
-        artists = joined
-    }
-    let duration: Option<u32> = .None
-    if field(renderer, "lengthText") is .Some(lt) {
-        let raw_len = text_runs(lt)
-        let trimmed = raw_len.trim()
-        if trimmed.len() > 0 {
-            duration = parse_duration(trimmed)
-        }
-    }
-    .Some(ytm.model.Track {
-        id: id,
-        title: title,
-        artists: artists,
-        artist_links: links,
-        album: album,
-        album_id: album_id,
-        duration: duration,
-        cover: cover_from_item(renderer),
-    })
+priv fn read_queue_track(renderer: std.json.Pull) -> Option<ytm.model.Track> fails { std.json.Bad } {
+    let id = string_in(renderer, "videoId")? ?? ""
+    if id.len() == 0 { id = string_on_path(renderer, ["navigationEndpoint", "watchEndpoint", "videoId"])? }
+    let byline = if any_field(renderer, ["longBylineText", "shortBylineText"])? is .Some(text) { read_text(mut text)? } else { RichText {} }
+    let .Some(track) = make_track(id, text_in(renderer, "title")?, [byline], [], cover_in(renderer, COVER_PX)?) else { return .None }
+    if track.artists.len() == 0 { track.artists = join_artists(track.artist_links) }
+    track.duration = parse_duration(text_in(renderer, "lengthText")?.trim())
+    .Some(track)
 }
 
-priv fn parse_queue_items(items: std.json.Value) -> Vec<ytm.model.Track> {
-    let out: Vec<ytm.model.Track> = []
-    for i in 0..std.json.Value.len(items) {
-        let .Some(item) = element(items, i) else { continue }
-        // Signed-in queues wrap songs that also have a video version.
-        let source: view std.json.Value = item
-        if field(item, "playlistPanelVideoWrapperRenderer") is .Some(wrapper) {
-            if field(wrapper, "primaryRenderer") is .Some(primary) { source = primary }
-        }
-        let .Some(renderer) = field(source, "playlistPanelVideoRenderer") else { continue }
-        if parse_queue_track(renderer) is .Some(track) {
-            out.push(track)
+/// Adds the songs of a queue panel and returns the token of its next page.
+priv fn read_queue(panel: std.json.Pull, mut tracks: Vec<ytm.model.Track>) -> Option<str> fails { std.json.Bad } {
+    if field(panel, "contents")? is .Some(items) {
+        let inside = false
+        while next_item(mut items, mut inside)? {
+            // Signed-in queues wrap songs that also have a video version.
+            let source = path_in(items, ["playlistPanelVideoWrapperRenderer", "primaryRenderer"])? ?? items
+            let .Some(song) = field(source, "playlistPanelVideoRenderer")? else { continue }
+            if read_queue_track(song)? is .Some(track) { tracks.push(track) }
         }
     }
-    out
+    next_page_token(panel)?
 }
 
-pub fn parse_next_response(text: str) -> WatchNext fails { Error } {
-    let root = parse_json(text)?
+priv fn seek_watch_tabs(mut root: std.json.Pull) fails { std.json.Bad, Error } {
+    let steps = [
+        ("contents", "no next contents"),
+        ("singleColumnMusicWatchNextResultsRenderer", "no watch next renderer"),
+        ("tabbedRenderer", "no watch next tabbed renderer"),
+        ("watchNextTabbedResultsRenderer", "no watch next tabs"),
+        ("tabs", "no watch next tabs"),
+    ]
+    for i in 0..steps.len() { if !seek(mut root, steps[i].0)? { fail Error.Parse { detail: steps[i].1.clone() } } }
+}
+
+priv fn read_watch_next(root: std.json.Pull) -> WatchNext fails { std.json.Bad, Error } {
     let out = WatchNext {}
-    if field(root, "continuationContents") is .Some(cont) {
-        if field(cont, "playlistPanelContinuation") is .Some(panel) {
-            if field(panel, "contents") is .Some(items) {
-                out.tracks = parse_queue_items(items)
-            }
-            out.continuation = container_continuation(panel)
-            return out
+    if path_in(root, ["continuationContents", "playlistPanelContinuation"])? is .Some(panel) {
+        out.continuation = read_queue(panel, mut out.tracks)?
+        return out
+    }
+    let tabs = root
+    seek_watch_tabs(mut tabs)?
+    let inside = false
+    while next_item(mut tabs, mut inside)? {
+        let .Some(tab) = field(tabs, "tabRenderer")? else { continue }
+        if path_in(tab, ["content", "musicQueueRenderer", "content", "playlistPanelRenderer"])? is .Some(panel) {
+            if read_queue(panel, mut out.tracks)? is .Some(token) { out.continuation = .Some(token) }
         }
-    }
-    let .Some(contents) = field(root, "contents") else {
-        fail Error.Parse { detail: "no next contents" }
-    }
-    let .Some(single) = field(contents, "singleColumnMusicWatchNextResultsRenderer") else {
-        fail Error.Parse { detail: "no watch next renderer" }
-    }
-    let .Some(tabbed) = field(single, "tabbedRenderer") else {
-        fail Error.Parse { detail: "no watch next tabbed renderer" }
-    }
-    let .Some(wn) = field(tabbed, "watchNextTabbedResultsRenderer") else {
-        fail Error.Parse { detail: "no watch next tabs" }
-    }
-    let .Some(tabs) = field(wn, "tabs") else {
-        fail Error.Parse { detail: "no watch next tabs" }
-    }
-    for i in 0..std.json.Value.len(tabs) {
-        let .Some(tab) = element(tabs, i) else { continue }
-        let .Some(tr) = field(tab, "tabRenderer") else { continue }
-        if field(tr, "content") is .Some(content) {
-            if field(content, "musicQueueRenderer") is .Some(mq) {
-                if field(mq, "content") is .Some(mq_content) {
-                    if field(mq_content, "playlistPanelRenderer") is .Some(panel) {
-                        if field(panel, "contents") is .Some(items) {
-                            for track in parse_queue_items(items) {
-                                out.tracks.push(track.clone())
-                            }
-                        }
-                        if container_continuation(panel) is .Some(token) {
-                            out.continuation = .Some(token)
-                        }
-                    }
-                }
-            }
-        }
-        if field(tr, "endpoint") is .Some(ep) {
-            if field(ep, "browseEndpoint") is .Some(be) {
-                let page_type = page_type_of_browse(be) ?? ""
-                let id = field_str(be, "browseId") ?? ""
-                if id.len() > 0 {
-                    if page_type == "MUSIC_PAGE_TYPE_TRACK_LYRICS" {
-                        out.lyrics_id = .Some(id.clone())
-                    } else if page_type == "MUSIC_PAGE_TYPE_TRACK_RELATED" {
-                        out.related_id = .Some(id.clone())
-                    }
-                }
-            }
+        let .Some(endpoint) = field(tab, "endpoint")? else { continue }
+        let to = read_endpoint(mut endpoint)?
+        if to.browse_id.len() == 0 { continue }
+        if to.page_type == "MUSIC_PAGE_TYPE_TRACK_LYRICS" {
+            out.lyrics_id = .Some(to.browse_id)
+        } else if to.page_type == "MUSIC_PAGE_TYPE_TRACK_RELATED" {
+            out.related_id = .Some(to.browse_id)
         }
     }
     out
 }
 
-priv fn next_body(video_id: str, playlist_id: Option<str>) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"videoId\":")
-    body.push(std.json.encode(video_id))
-    if playlist_id is .Some(pid) {
-        if pid.len() > 0 {
-            body.push(",\"playlistId\":")
-            body.push(std.json.encode(pid))
-        }
+priv fn parse_next_response(text: str) -> WatchNext fails { Error } {
+    read_watch_next(open_json(text)?) catch {
+        std.json.Bad { .. } => fail bad_json(),
+        err => fail err,
     }
-    body.push(",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"}")
+}
+
+priv const QUEUE_OPTIONS: str = ",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"}"
+
+priv fn next_body(video_id: str) -> str {
+    let body = open_body(.None, [("videoId", video_id.clone())])
+    body.push(QUEUE_OPTIONS)
     body
 }
 
-priv fn radio_body(video_id: str) -> str {
-    radio_playlist_body("RDAMVM${video_id}")
-}
-
-priv fn radio_playlist_body(playlist_id: str) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"playlistId\":")
-    body.push(std.json.encode(playlist_id))
-    body.push(",\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"}")
+/// Playlist ids of radios start with "RD".
+priv fn radio_body(playlist_id: str) -> str {
+    let body = open_body(.None, [("playlistId", playlist_id.clone()), ("params", "wAEB8gECeAE%3D")])
+    body.push(QUEUE_OPTIONS)
     body
 }
 
-priv fn next_full(
-    video_id: str,
-    playlist_id: Option<str>,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (WatchNext, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("next", next_body(video_id, playlist_id), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let page = parse_next_response(reply.text)?
-    prof_mark(mut prof, "parse")
-    (page, meta)
-}
-
-priv fn radio_full(
-    video_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (WatchNext, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("next", radio_body(video_id), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let page = parse_next_response(reply.text)?
-    prof_mark(mut prof, "parse")
-    (page, meta)
-}
-
-priv fn radio_impl(
-    video_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> WatchNext needs { http.Client, std.sys.Clock } fails { Error } {
-    radio_full(video_id, session, mut prof)?.0
-}
-
-pub fn radio_page(video_id: str) -> WatchNext needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    radio_impl(video_id, .None, mut prof)?
+priv fn radio_with(video_id: str, session: Option<ytm.auth.Session>) -> WatchNext needs { http.Client, std.sys.Clock } fails { Error } {
+    parse_next_response(send("next", radio_body("RDAMVM${video_id}"), session)?.text)?
 }
 
 pub fn radio_page_signed_in(session: ytm.auth.Session, video_id: str) -> WatchNext needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    radio_impl(video_id, .Some(session.clone()), mut prof)?
+    radio_with(video_id, .Some(session.clone()))?
 }
 
 pub fn radio(video_id: str) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
-    let page = radio_page(video_id)?
-    page.tracks
-}
-
-priv fn next_more_body(continuation: str, visitor: Option<str>) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(visitor))
-    body.push(",\"continuation\":")
-    body.push(std.json.encode(continuation))
-    body.push("}")
-    body
+    radio_with(video_id, .None)?.tracks
 }

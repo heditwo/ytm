@@ -1,0 +1,166 @@
+/// Reads YouTube's JSON replies without building a tree. A `std.json.Pull` at a value is a cursor.
+/// The `seek` functions move it to a value inside; after false it is spent. `field` and the other
+/// lookups seek with a copy, and the `read_*` functions consume the value that they return.
+namespace ytm.innertube
+
+priv fn bad_json() -> Error {
+    Error.Parse { detail: "invalid JSON" }
+}
+
+/// A cursor at the start of a reply. What the caller does not read is not checked.
+priv fn json_root(text: str) -> std.json.Pull from { text } fails { std.json.Bad } {
+    let p = std.json.Pull.new(text)
+    let _ = p.next_doc()?
+    p
+}
+
+priv fn open_json(text: str) -> std.json.Pull from { text } fails { Error } {
+    json_root(text) catch { std.json.Bad { .. } => fail bad_json() }
+}
+
+/// A cursor at the start of a reply that is valid JSON up to its end.
+priv fn parse_json(text: str) -> std.json.Pull from { text } fails { Error } {
+    let p = open_json(text)?
+    let rest = p
+    rest.skip_value() catch { std.json.Bad { .. } => fail bad_json() }
+    p
+}
+
+priv fn at_value(p: std.json.Pull) -> bool {
+    let _ = p.peek_kind() catch { std.json.Bad { .. } => return false }
+    true
+}
+
+/// The next key of the object at `p`, with `p` at its value. A value that the loop body leaves alone
+/// is skipped. There are no keys if `p` is at another kind of value. `inside` starts as false.
+priv fn next_key(mut p: std.json.Pull, mut inside: bool) -> Option<[u8]> from { p } fails { std.json.Bad } {
+    if !inside {
+        if p.peek_kind()? != .Object {
+            p.skip_value()?
+            return .None
+        }
+        p.enter_object()?
+        inside = true
+    } else if at_value(p) {
+        p.skip_value()?
+    }
+    p.next_field_key()?
+}
+
+/// Moves `p` to the next item of its array, with the rules of `next_key`.
+priv fn next_item(mut p: std.json.Pull, mut inside: bool) -> bool fails { std.json.Bad } {
+    if !inside {
+        if p.peek_kind()? != .Array {
+            p.skip_value()?
+            return false
+        }
+        p.enter_array()?
+        inside = true
+    } else if at_value(p) {
+        p.skip_value()?
+    }
+    p.next_elem_kind()? is .Some(_)
+}
+
+/// The string at `p`, or "" for another kind of value.
+priv fn read_string(mut p: std.json.Pull) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return p.read_str()? }
+    p.skip_value()?
+    ""
+}
+
+/// The string under `key` of the object at `p`, or "".
+priv fn read_member(mut p: std.json.Pull, key: str) -> str fails { std.json.Bad } {
+    let out = ""
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(name) {
+        if std.json.key_eq(name, key) { out = read_string(mut p)? }
+    }
+    out
+}
+
+priv fn seek(mut p: std.json.Pull, key: str) -> bool fails { std.json.Bad } {
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(name) {
+        if std.json.key_eq(name, key) { return true }
+    }
+    false
+}
+
+/// To the first value that has one of `keys`.
+priv fn seek_any(mut p: std.json.Pull, keys: [str]) -> bool fails { std.json.Bad } {
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(name) {
+        for key in keys { if std.json.key_eq(name, key) { return true } }
+    }
+    false
+}
+
+priv fn seek_path(mut p: std.json.Pull, keys: [str]) -> bool fails { std.json.Bad } {
+    for i in 0..keys.len() { if !seek(mut p, keys[i])? { return false } }
+    true
+}
+
+priv fn seek_first_item(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    let inside = false
+    next_item(mut p, mut inside)?
+}
+
+priv fn field(at: std.json.Pull, key: str) -> Option<std.json.Pull> from { at } fails { std.json.Bad } {
+    let p = at
+    if seek(mut p, key)? { .Some(p) } else { .None }
+}
+
+priv fn any_field(at: std.json.Pull, keys: [str]) -> Option<std.json.Pull> from { at } fails { std.json.Bad } {
+    let p = at
+    if seek_any(mut p, keys)? { .Some(p) } else { .None }
+}
+
+priv fn path_in(at: std.json.Pull, keys: [str]) -> Option<std.json.Pull> from { at } fails { std.json.Bad } {
+    let p = at
+    if seek_path(mut p, keys)? { .Some(p) } else { .None }
+}
+
+priv fn string_at(at: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let p = at
+    if p.peek_kind()? == .Str { .Some(p.read_str()?) } else { .None }
+}
+
+priv fn string_in(at: std.json.Pull, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = field(at, key)? else { return .None }
+    string_at(value)?
+}
+
+/// The string at the end of `keys`, or "".
+priv fn string_on_path(at: std.json.Pull, keys: [str]) -> str fails { std.json.Bad } {
+    let .Some(value) = path_in(at, keys)? else { return "" }
+    string_at(value)? ?? ""
+}
+
+priv fn u64_at(at: std.json.Pull) -> Option<u64> fails { std.json.Bad } {
+    let p = at
+    if p.peek_kind()? != .Number { return .None }
+    // A fraction or a negative number is no reason to refuse the reply.
+    let n = p.read_u64() catch { std.json.Bad { .. } => return .None }
+    .Some(n)
+}
+
+priv fn u64_in(at: std.json.Pull, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(value) = field(at, key)? else { return .None }
+    u64_at(value)?
+}
+
+priv fn is_true(at: std.json.Pull, key: str) -> bool fails { std.json.Bad } {
+    let .Some(p) = field(at, key)? else { return false }
+    if p.peek_kind()? != .Bool { return false }
+    p.read_bool()?
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    try {
+        .Some(std.text.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}

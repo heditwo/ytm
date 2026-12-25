@@ -1,0 +1,37 @@
+namespace ytm.innertube
+
+priv const SUGGESTION_LIMIT: u64 = 8
+
+priv fn add_suggestion(mut out: Vec<str>, name: str) {
+    if name.len() == 0 { return }
+    let lower = std.text.lower(name)
+    for existing in out { if std.text.lower(existing) == lower { return } }
+    out.push(name.clone())
+}
+
+priv fn read_suggestions(root: std.json.Pull) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(sections) = field(root, "contents")? else { return out }
+    let inside = false
+    while next_item(mut sections, mut inside)? {
+        let .Some(items) = path_in(sections, ["searchSuggestionsSectionRenderer", "contents"])? else { continue }
+        let in_items = false
+        while next_item(mut items, mut in_items)? {
+            if out.len() >= SUGGESTION_LIMIT { return out }
+            if field(items, "searchSuggestionRenderer")? is .Some(suggestion) {
+                add_suggestion(mut out, text_in(suggestion, "suggestion")?.trim())
+            } else if field(items, "musicResponsiveListItemRenderer")? is .Some(row) {
+                add_suggestion(mut out, row_title(read_row(mut row)?))
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_suggestions(text: str) -> Vec<str> fails { Error } {
+    read_suggestions(open_json(text)?) catch { _ => fail bad_json() }
+}
+
+pub fn suggestions(query: str) -> Vec<str> needs { http.Client, std.sys.Clock } fails { Error } {
+    parse_suggestions(send("music/get_search_suggestions", request_body(.None, [("input", query.clone())]), .None)?.text)?
+}

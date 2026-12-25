@@ -1,0 +1,38 @@
+namespace ytm.innertube
+
+test "parses plain and timed lyrics fixtures" {
+    provide { std.sys.SystemFs } {
+        let plain = parse_plain_lyrics(read_fixture("lyrics_plain.json")?)?
+        if plain is .Some(lyrics) {
+            assert !lyrics.synced
+            assert lyrics.source == "Source: Musixmatch"
+            assert lyrics.lines.len() > 10
+            assert lyrics.lines[0].text == "Like the legend of the phoenix"
+            assert lyrics.lines[0].start_ms == 0
+            let has_empty = false
+            for line in lyrics.lines {
+                if line.text.len() == 0 { has_empty = true }
+            }
+            assert has_empty
+        } else {
+            assert false
+        }
+        let timed = parse_timed_lyrics(read_fixture("lyrics_timed.json")?)?
+        if timed is .Some(synced) {
+            assert synced.synced
+            assert synced.source == "Source: Musixmatch"
+            assert synced.lines.len() == 24
+            assert synced.lines[0].start_ms == 0
+            assert synced.lines[0].text == "♪"
+            assert synced.lines[1].start_ms == 31650
+            assert synced.lines[1].text == "Like the legend of the phoenix"
+            assert synced.lines[2].start_ms == 35840
+        } else {
+            assert false
+        }
+    }
+}
+
+test "timed lyrics are asked for with a form factor YouTube knows" {
+    assert android_context_json().contains("\"clientFormFactor\":\"SMALL_FORM_FACTOR\"")
+}
