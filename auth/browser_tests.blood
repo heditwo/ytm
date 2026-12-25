@@ -176,7 +176,10 @@ test "sign-in runs without DevTools, reads the cookies afterwards and removes th
 
         let cookies = match try_sign_in(browser, root, TEST_LOGIN_URL, 60_000u64) {
             Result.Ok(c) => c,
-            Result.Err(message) => fail SignInError { message },
+            Result.Err(message) => {
+                assert message == ""
+                []
+            },
         }
         let login = ""
         for c in cookies { if c.name == LOGIN_COOKIE { login = c.value.clone() } }

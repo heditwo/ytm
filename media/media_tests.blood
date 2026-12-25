@@ -18,6 +18,7 @@ test "private bus exposes properties, metadata and live position" {
             let fd = MediaControls.fd()
             let cmds: Vec<Command> = []
             MediaControls.set_metadata(sample_track())
+            let began = std.sys.Clock.now()
             MediaControls.set_playback(true, 12.5)
             let identity = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"], mut cmds)
             let entry = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "DesktopEntry"], mut cmds)
@@ -26,7 +27,8 @@ test "private bus exposes properties, metadata and live position" {
             let meta = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Metadata"], mut cmds)
             let status = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"], mut cmds)
             let pos1 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
-            std.sys.Clock.sleep(std.time.millis(60))
+            let played_us = (std.sys.Clock.now() - began) / 1_000u64
+            std.sys.Clock.sleep(std.time.millis(5))
             let pos2 = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
             let can_control = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "CanControl"], mut cmds)
             let can_raise = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "CanRaise"], mut cmds)
@@ -79,7 +81,7 @@ test "private bus exposes properties, metadata and live position" {
             assert meta.stdout.contains("xesam:album") && meta.stdout.contains("Discovery")
             let p1 = json_data_u64(pos1.stdout)
             let p2 = json_data_u64(pos2.stdout)
-            assert pos1.ok && p1 >= 12500000 && p1 < 13000000
+            assert pos1.ok && p1 >= 12500000 && p1 <= 12500000 + played_us + 1000
             assert pos2.ok && p2 > p1
             assert paused.ok && paused.stdout.contains("\"Paused\"")
             let pp1 = json_data_u64(ppos1.stdout)
@@ -106,7 +108,8 @@ test "player methods queue commands and seek updates position" {
                 cover: .None,
             }
             MediaControls.set_metadata(track)
-            MediaControls.set_playback(true, 10.0)
+            // Paused, so the positions are exact however long the calls take.
+            MediaControls.set_playback(false, 10.0)
             let cmds: Vec<Command> = []
             let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seek", "x", "2500000"], mut cmds)
             let pos_seek = drive_busctl(dir, bus.address, ["--json=short", "get-property", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"], mut cmds)
@@ -129,9 +132,9 @@ test "player methods queue commands and seek updates position" {
             assert play.ok && pause.ok && toggle.ok && stop.ok && next.ok && prev.ok
             assert meta.ok && meta.stdout.contains("/io/github/heditwo/ytm/track/tabc_2ddef_5fghi")
             let after_seek = json_data_u64(pos_seek.stdout)
-            assert after_seek >= 12500000 && after_seek < 13000000
+            assert after_seek == 12500000
             let after_set = json_data_u64(pos_set.stdout)
-            assert after_set >= 5000000 && after_set < 5500000
+            assert after_set == 5000000
             assert cmds.len() == 8
             assert cmds[0] == Command.Seek { offset_us: 2500000 }
             assert cmds[1] == Command.SetPosition { us: 5000000 }

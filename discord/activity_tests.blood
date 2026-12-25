@@ -301,7 +301,7 @@ test "a silent, closed or closing Discord loses the connection" {
 
 /// Waits until the fake server's log has `count` lines with `text`.
 priv fn wait_log(path: str, text: str, count: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let deadline = std.sys.Clock.now() + 8_000_000_000u64
+    let deadline = std.sys.Clock.now() + 20_000_000_000u64
     while std.sys.Clock.now() < deadline {
         let log = std.sys.Fs.read_text(path) ?? ""
         if log.split(text).len() > count { return true }

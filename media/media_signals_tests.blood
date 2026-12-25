@@ -7,30 +7,12 @@ test "metadata and playback updates emit PropertiesChanged" {
             make_test_dir(dir)
             let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
             let opened = MediaControls.open(.Some(bus.address.clone()))
-            let sigout = "$dir/sig.out"
-            let sigerr = "$dir/sig.err"
-            let pidf = "$dir/monitor.pid"
-            let line = "stdbuf -oL dbus-monitor --address ${bus.address} >$sigout 2>$sigerr & echo $! > $pidf"
-            let sh = std.sys.command("sh")
-            std.sys.arg(mut sh, "-c")
-            std.sys.arg(mut sh, line)
-            let _ = try {
-                let _o = std.sys.Process.run_status(sh)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-            }
-            std.sys.Clock.sleep(std.time.millis(120))
+            let cmds: Vec<Command> = []
+            let mon = start_monitor(dir, bus.address)
             MediaControls.set_metadata(sample_track())
             MediaControls.set_playback(true, 0.0)
-            std.sys.Clock.sleep(std.time.millis(80))
-            let pid_text = std.sys.Fs.read_text(pidf) ?? "0"
-            let monitor_pid = std.num.parse_u64(pid_text.trim()) ?? 0
-            if monitor_pid > 0 {
-                kill_quiet(monitor_pid)
-            }
-            std.sys.Clock.sleep(std.time.millis(40))
-            let signals = std.sys.Fs.read_text(sigout) ?? ""
+            let signals = signals_until(mon, "Updated", mut cmds)
+            stop_monitor(mon)
             MediaControls.close()
             stop_test_bus(bus)
             cleanup_dir(dir)
@@ -83,7 +65,7 @@ test "seek and set position emit Seeked and queue commands" {
             let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
             let opened = MediaControls.open(.Some(bus.address.clone()))
             MediaControls.set_metadata(sample_track())
-            MediaControls.set_playback(true, 10.0)
+            MediaControls.set_playback(false, 10.0)
             let mon = start_monitor(dir, bus.address)
             let player = "org.mpris.MediaPlayer2.Player"
             let cmds: Vec<Command> = []
@@ -96,9 +78,8 @@ test "seek and set position emit Seeked and queue commands" {
             MediaControls.set_stopped()
             let stopped = get_prop(dir, bus.address, player, "PlaybackStatus", mut cmds)
             let after_stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player, "Seek", "x", "1000000"], mut cmds)
-            std.sys.Clock.sleep(std.time.millis(80))
+            let signals = signals_until(mon, "Sought", mut cmds)
             stop_monitor(mon)
-            let signals = monitor_text(mon)
             MediaControls.close()
             stop_test_bus(bus)
             cleanup_dir(dir)
@@ -113,7 +94,7 @@ test "seek and set position emit Seeked and queue commands" {
             assert count_occurrences(signals, "member=Seeked") >= 3
             let seeks = seeked_values(signals)
             assert seeks.len() == 3
-            assert seeks[0] >= 12500000 && seeks[0] < 13000000
+            assert seeks[0] == 12500000
             assert seeks[1] == 5000000
             assert seeks[2] == 0
         }
@@ -131,65 +112,54 @@ test "updates batch signals and playing ticks stay quiet" {
             let player = "org.mpris.MediaPlayer2.Player"
             let cmds: Vec<Command> = []
             MediaControls.set_metadata(sample_track())
-            std.sys.Clock.sleep(std.time.millis(50))
-            let s1 = monitor_text(mon)
+            let s1 = signals_until(mon, "Step1", mut cmds)
             assert count_occurrences(s1, "member=PropertiesChanged") == 1
             assert s1.contains("Metadata") && s1.contains("CanSeek")
-            MediaControls.set_playback(true, 0.0)
-            std.sys.Clock.sleep(std.time.millis(50))
-            let s2 = monitor_text(mon)
-            assert count_occurrences(s2, "member=PropertiesChanged") == 2
             let start = std.sys.Clock.now()
+            MediaControls.set_playback(true, 0.0)
+            let s2 = signals_until(mon, "Step2", mut cmds)
+            assert count_occurrences(s2, "member=PropertiesChanged") == 2
+            // A tick that this process was held up in reports an old position, which is a real jump.
+            let held_up = if std.sys.Clock.now() - start > 100_000_000u64 { 1u64 } else { 0u64 }
             loop (i: u64 = 0) {
                 if i >= 30 { break }
                 std.sys.Clock.sleep(std.time.millis(10))
-                let elapsed = (std.sys.Clock.now() - start).to_f64() / 1000000000.0
-                MediaControls.set_playback(true, elapsed)
+                let at = std.sys.Clock.now()
+                MediaControls.set_playback(true, (at - start).to_f64() / 1000000000.0)
+                if std.sys.Clock.now() - at > 100_000_000u64 { held_up += 1u64 }
                 continue(i + 1)
             }
             let pos = get_prop(dir, bus.address, player, "Position", mut cmds)
-            std.sys.Clock.sleep(std.time.millis(50))
-            let s3 = monitor_text(mon)
+            let s3 = signals_until(mon, "Step3", mut cmds)
             assert count_occurrences(s3, "member=PropertiesChanged") == 2
-            assert count_occurrences(s3, "member=Seeked") == 0
+            assert count_occurrences(s3, "member=Seeked") <= held_up * 2u64
             assert json_data_u64(pos.stdout) > 150000
             MediaControls.set_playback(false, 0.5)
-            std.sys.Clock.sleep(std.time.millis(40))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 3
+            assert count_occurrences(signals_until(mon, "Step7", mut cmds), "member=PropertiesChanged") == 3
             MediaControls.set_volume(0.4)
-            std.sys.Clock.sleep(std.time.millis(40))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 4
+            assert count_occurrences(signals_until(mon, "Step8", mut cmds), "member=PropertiesChanged") == 4
             MediaControls.set_volume(0.4)
-            std.sys.Clock.sleep(std.time.millis(30))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 4
+            assert count_occurrences(signals_until(mon, "Step9", mut cmds), "member=PropertiesChanged") == 4
             MediaControls.set_shuffle(true)
-            std.sys.Clock.sleep(std.time.millis(40))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 5
+            assert count_occurrences(signals_until(mon, "Step10", mut cmds), "member=PropertiesChanged") == 5
             MediaControls.set_shuffle(true)
-            std.sys.Clock.sleep(std.time.millis(30))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 5
+            assert count_occurrences(signals_until(mon, "Step11", mut cmds), "member=PropertiesChanged") == 5
             MediaControls.set_loop_status(.Playlist)
-            std.sys.Clock.sleep(std.time.millis(40))
-            let s6 = monitor_text(mon)
+            let s6 = signals_until(mon, "Step4", mut cmds)
             assert count_occurrences(s6, "member=PropertiesChanged") == 6
             assert s6.contains("LoopStatus")
             MediaControls.set_loop_status(.Playlist)
-            std.sys.Clock.sleep(std.time.millis(30))
             MediaControls.set_queue_state(false, false)
-            std.sys.Clock.sleep(std.time.millis(40))
-            let s7 = monitor_text(mon)
+            let s7 = signals_until(mon, "Step5", mut cmds)
             assert count_occurrences(s7, "member=PropertiesChanged") == 7
             assert s7.contains("CanGoNext") && s7.contains("CanGoPrevious")
             MediaControls.set_queue_state(false, false)
-            std.sys.Clock.sleep(std.time.millis(30))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 7
+            assert count_occurrences(signals_until(mon, "Step12", mut cmds), "member=PropertiesChanged") == 7
             MediaControls.set_metadata(sample_track())
-            std.sys.Clock.sleep(std.time.millis(30))
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 7
+            assert count_occurrences(signals_until(mon, "Step13", mut cmds), "member=PropertiesChanged") == 7
             let setv = set_prop(dir, bus.address, player, "Volume", "d", "0.65", mut cmds)
-            std.sys.Clock.sleep(std.time.millis(50))
             assert setv.ok
-            assert count_occurrences(monitor_text(mon), "member=PropertiesChanged") == 8
+            assert count_occurrences(signals_until(mon, "Step6", mut cmds), "member=PropertiesChanged") == 8
             let idle = MediaControls.poll()
             stop_monitor(mon)
             MediaControls.close()
@@ -225,29 +195,26 @@ test "reconnects after the bus restarts and restores state" {
             MediaControls.set_queue_state(false, true)
             let connected_before = MediaControls.is_connected()
             kill_quiet(bus1.pid)
-            std.sys.Clock.sleep(std.time.millis(40))
             let disconnected = false
-            loop (i: u64 = 0) {
-                if i >= 60 { break }
+            let deadline = std.sys.Clock.now() + PATIENCE_NS
+            while std.sys.Clock.now() < deadline {
                 drain_commands(mut cmds)
                 if !MediaControls.is_connected() {
                     disconnected = true
                     break
                 }
                 std.sys.Clock.sleep(std.time.millis(5))
-                continue(i + 1)
             }
             let bus2 = start_bus_at(addr) ?? TestBus { address: addr.clone(), pid: 0 }
             let back = false
-            loop (i: u64 = 0) {
-                if i >= 200 { break }
+            deadline = std.sys.Clock.now() + PATIENCE_NS
+            while std.sys.Clock.now() < deadline {
                 drain_commands(mut cmds)
                 if MediaControls.is_connected() {
                     back = true
                     break
                 }
                 std.sys.Clock.sleep(std.time.millis(10))
-                continue(i + 1)
             }
             let fd_after = MediaControls.fd()
             let count_after = MediaControls.reconnects()

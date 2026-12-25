@@ -1,6 +1,9 @@
 /// A private D-Bus and the tools that watch and call the media controls on it.
 namespace ytm.media
 
+/// How long a test waits for another process before it fails. Only a test that fails takes this long.
+priv const PATIENCE_NS: u64 = 20_000_000_000u64
+
 priv struct TestBus {
     address: str
     pid: u64
@@ -108,12 +111,11 @@ priv fn drive_busctl(
     if !launched {
         return CallResult { ok: false, status: "-1", stdout: "", stderr: "spawn failed" }
     }
-    loop (i: u64 = 0) {
-        if i >= 5000 { break }
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
         drain_commands(mut cmds)
         if std.sys.Fs.exists(rc) ?? false { break }
         std.sys.Clock.sleep(std.time.millis(1))
-        continue(i + 1)
     }
     drain_commands(mut cmds)
     let status = std.sys.Fs.read_text(rc) ?? "missing"
@@ -159,10 +161,20 @@ priv fn set_prop(
 }
 
 priv struct Monitor {
+    dir: str
+    address: str
     pid: u64
     out: str
 }
 
+/// Sends a signal of the tests' own, `ytm.Test.<name>`.
+priv fn send_marker(address: str, name: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("dbus-send")
+    for a in ["--bus=$address", "--type=signal", "/ytm/test", "ytm.Test.$name"] { std.sys.arg(mut cmd, a) }
+    let _ = try { let _o = std.sys.Process.run_status(cmd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Starts dbus-monitor and returns once it reports signals.
 priv fn start_monitor(dir: str, address: str) -> Monitor needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let out = "$dir/mon.out"
     let errf = "$dir/mon.err"
@@ -177,18 +189,36 @@ priv fn start_monitor(dir: str, address: str) -> Monitor needs { std.sys.Process
     } catch {
         std.sys.IoError { .. } => false
     }
-    std.sys.Clock.sleep(std.time.millis(120))
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while !(std.sys.Fs.read_text(out) ?? "").contains("member=Ready") && std.sys.Clock.now() < deadline {
+        send_marker(address, "Ready")
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
     let pid = std.num.parse_u64((std.sys.Fs.read_text(pidf) ?? "0").trim()) ?? 0
-    Monitor { pid, out }
+    Monitor { dir: dir.clone(), address: address.clone(), pid, out }
 }
 
 priv fn monitor_text(m: Monitor) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text(m.out) ?? ""
 }
 
-priv fn stop_monitor(m: Monitor) needs { std.sys.Process, std.sys.Clock } {
+/// What the monitor saw up to now, including every signal that the app sent before the call. The app's
+/// reply to a request passes the bus after its signals, and the marker after the reply.
+priv fn signals_until(m: Monitor, name: str, mut cmds: Vec<Command>) -> str needs { MediaControls, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let _ = get_prop(m.dir, m.address, "org.mpris.MediaPlayer2", "Identity", mut cmds)
+    send_marker(m.address, name)
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let text = monitor_text(m)
+        if text.contains("member=$name\n") { return text }
+        if std.sys.Clock.now() >= deadline { return "no marker $name" }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    ""
+}
+
+priv fn stop_monitor(m: Monitor) needs { std.sys.Process } {
     if m.pid > 0 { kill_quiet(m.pid) }
-    std.sys.Clock.sleep(std.time.millis(40))
 }
 
 priv fn count_occurrences(s: str, needle: str) -> u64 {

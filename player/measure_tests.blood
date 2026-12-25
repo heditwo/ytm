@@ -92,7 +92,7 @@ test "measure one versus two mpv handles and wakeup latency" {
         let wake_avg = wake_sum / 5u64
         let event_avg = event_sum / 5u64
 
-        assert wait_duration_greater(h, 2.0) >= 2.0
+        assert wait_duration(h, 2.0) >= 2.0
         let rss_one = proc_rss_kb()
         let cpu_one0 = proc_cpu_ticks()
         let start = std.sys.Clock.now()
@@ -116,7 +116,7 @@ test "measure one versus two mpv handles and wakeup latency" {
         let h0 = engine_slot_handle(e, 0u64)
         assert engine_load(mut e, first, std.sys.Clock.now())
         assert wait_loaded(h0)
-        assert wait_duration_greater(h0, 2.0) >= 2.0
+        assert wait_duration(h0, 2.0) >= 2.0
         assert engine_crossfade_to(mut e, second, 1.5, std.sys.Clock.now())
         let h1 = engine_slot_handle(e, 1u64)
         assert wait_loaded(h1)

@@ -131,21 +131,21 @@ test "crossfade engine ramps, manual fades, seeks and clamps with a recording pl
 }
 
 test "real dual mpv crossfade switches at volume zero" {
-    provide { Player.Live } {
+    provide { Player.Live, std.sys.Clock.Live } {
         let e = engine_open(Options { ao: "null", volume: 0.0 })
         assert engine_is_open(e)
         defer engine_close(mut e)
         let s0 = engine_slot_handle(e, 0u64)
         let s1 = engine_slot_handle(e, 1u64)
         let a = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=440:duration=4"
+            url: "av://lavfi:sine=frequency=440:duration=60"
             gain_db: 0.0
         }
         assert engine_load(mut e, a, 0u64)
         assert wait_loaded(s0)
-        assert wait_duration(s0, 3.9) >= 3.9
+        assert wait_duration(s0, 59.0) >= 59.0
         let b = ytm.model.Stream {
-            url: "av://lavfi:sine=frequency=660:duration=4"
+            url: "av://lavfi:sine=frequency=660:duration=60"
             gain_db: -1.0
         }
         assert engine_crossfade_to(mut e, b, 0.5, 0u64)
@@ -168,8 +168,8 @@ test "real dual mpv crossfade switches at volume zero" {
         assert engine_active_slot(e) == 1u64
         assert Player.status(s0).idle
         assert Player.status(s1).volume == 0.0
-        let d = wait_duration_greater(s1, 3.9)
-        assert d >= 3.9
+        let d = wait_duration(s1, 59.0)
+        assert d >= 59.0
         assert engine_set_paused(mut e, !e.paused)
         assert wait_paused(s1, true)
         assert engine_set_paused(mut e, !e.paused)

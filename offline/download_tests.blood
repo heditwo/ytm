@@ -181,7 +181,7 @@ test "downloads report progress and cancel an in-flight download" {
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
         defer std.sync.Shared.release_mutex(move fstate)
-        let cfg = FakeCfg { size, seed: 12u8, delay_ms: 120u64 }
+        let cfg = FakeCfg { size, seed: 12u8, hold_later: true }
         scope {
             let fake_task = fork {
                 let sp = stop.share()
@@ -204,7 +204,7 @@ test "downloads report progress and cancel an in-flight download" {
             }
             let saw = false
             let rounds = 0u64
-            while rounds < 800u64 {
+            while rounds < 5000u64 {
                 let snap = Downloads.snapshot(dl)
                 if snap.active.len() == 1u64 {
                     if snap.active[0].state is ytm.model.ActiveDownloadState.Downloading {
@@ -222,6 +222,7 @@ test "downloads report progress and cancel an in-flight download" {
             assert snap_mid.active[0].bytes > 0u64
             assert snap_mid.active[0].bytes < size
             assert Downloads.cancel(dl, "dlCancel001")
+            assert fake_release(fstate)
             let _ = std.tasks.Task.join_ok<()>(move worker)
             let snap = Downloads.snapshot(dl)
             assert snap.tracks.len() == 0u64
@@ -295,7 +296,7 @@ test "downloads resume from a part file and after an early EOF" {
         defer std.sync.Shared.release_mutex(move stop2)
         let fstate2 = fake_state()
         defer std.sync.Shared.release_mutex(move fstate2)
-        let cfg2 = FakeCfg { size: size2, seed: seed2, cut_first_body: 100000u64, cut_soft: true }
+        let cfg2 = FakeCfg { size: size2, seed: seed2, cut_from_zero: 100000u64, cut_soft: true }
         scope {
             let fake_task2 = fork {
                 let sp = stop2.share()

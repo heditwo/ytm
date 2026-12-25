@@ -1,89 +1,59 @@
 /// Waits and sounds for the tests that play with mpv.
 namespace ytm.player
 
-priv fn wait_loaded(h: u64) -> bool needs { Player } {
-    let found = false
-    loop (i: u64 = 0) {
-        if i >= 200u64 || found { break }
-        let ev = Player.wait(h, 0.05)
-        if ev is .Some(e) {
-            match e {
-                Event.FileLoaded => { found = true },
-                _ => {}
-            }
-        }
-        continue(i + 1u64)
+/// How long a test waits for mpv before it fails. Only a test that fails takes this long.
+priv const PATIENCE_NS: u64 = 20_000_000_000u64
+
+priv fn wait_loaded(h: u64) -> bool needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        if Player.wait(h, 0.05) is .Some(Event.FileLoaded) { return true }
     }
-    found
+    false
 }
 
-priv fn wait_duration(h: u64, min: f64) -> f64 needs { Player } {
-    let d = 0.0
-    loop (i: u64 = 0) {
-        d = Player.status(h).duration
-        if d >= min || i >= 200u64 { break }
+priv fn wait_duration(h: u64, min: f64) -> f64 needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let at = Player.status(h).duration
+        if at >= min || std.sys.Clock.now() >= deadline { return at }
         let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
     }
-    d
+    0.0
 }
 
-priv fn wait_position(h: u64, min: f64) -> f64 needs { Player } {
-    let p = 0.0
-    loop (i: u64 = 0) {
-        p = Player.status(h).position
-        if p >= min || i >= 200u64 { break }
+priv fn wait_position(h: u64, min: f64) -> f64 needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        let at = Player.status(h).position
+        if at >= min || std.sys.Clock.now() >= deadline { return at }
         let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
     }
-    p
+    0.0
 }
 
-priv fn wait_paused(h: u64, want: bool) -> bool needs { Player } {
-    let ok = false
-    loop (i: u64 = 0) {
-        if Player.status(h).paused == want {
-            ok = true
-            break
-        }
-        if i >= 200u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    ok
+priv fn wait_paused(h: u64, want: bool) -> bool needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while Player.status(h).paused != want && std.sys.Clock.now() < deadline { let _ = Player.wait(h, 0.05) }
+    Player.status(h).paused == want
 }
 
-priv fn wait_end(h: u64) -> Option<EndReason> needs { Player } {
-    let found: Option<EndReason> = .None
-    loop (i: u64 = 0) {
-        if i >= 200u64 || found.is_some() { break }
-        let ev = Player.wait(h, 0.05)
-        if ev is .Some(e) {
-            match e {
-                Event.EndFile { reason } => { found = .Some(reason) },
-                _ => {}
-            }
-        }
-        continue(i + 1u64)
+priv fn wait_end(h: u64) -> Option<EndReason> needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        if Player.wait(h, 0.05) is .Some(Event.EndFile { reason }) { return .Some(reason) }
     }
-    found
+    .None
 }
 
-priv fn poll_until_events(h: u64, fd: i32) -> Vec<Event> needs { Player } {
-    let out = Vec.new<Event>()
-    loop (i: u64 = 0) {
-        if i >= 50u64 || out.len() > 0u64 { break }
+priv fn poll_until_events(h: u64, fd: i32) -> Vec<Event> needs { Player, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
         let events = Player.poll(h)
-        for ev in events {
-            out.push(ev)
-        }
-        if out.len() > 0u64 { break }
-        if Player.fd_readable(fd, 100i32) == 1i32 {
-            let _ = Player.drain_wakeup(fd)
-        }
-        continue(i + 1u64)
+        if !events.is_empty() { return events }
+        if Player.fd_readable(fd, 100i32) == 1i32 { let _ = Player.drain_wakeup(fd) }
     }
-    out
+    []
 }
 
 priv fn make_test_wav(path: str, frames: u64) -> bool needs { std.sys.Fs } {
@@ -109,15 +79,4 @@ priv fn make_test_wav(path: str, frames: u64) -> bool needs { std.sys.Fs } {
     } catch {
         std.sys.IoError { .. } => false,
     }
-}
-
-priv fn wait_duration_greater(h: u64, min: f64) -> f64 needs { Player } {
-    let d = 0.0
-    loop (i: u64 = 0) {
-        d = Player.status(h).duration
-        if d >= min || i >= 300u64 { break }
-        let _ = Player.wait(h, 0.05)
-        continue(i + 1u64)
-    }
-    d
 }

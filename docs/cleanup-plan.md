@@ -82,7 +82,7 @@ Dependencies go down only. `update/` has no effects: it changes state and queues
 
 | Where | Finding | Why |
 | --- | --- | --- |
-| `player/mpv_shim.c`, 702 lines | Long file | Most of it is one flat C interface of short functions on one struct. |
+| `player/mpv_shim.c`, 727 lines | Long file | Most of it is one flat C interface of short functions on one struct. |
 | `app/state/lookup.blood`, `insert_at` | `empty_catch_swallow` | The index is clamped first, so the insert cannot fail. |
 | `app/work/settings.blood`, `save_settings` | `empty_catch_swallow` | The old file does not exist on the first save. |
 | `innertube`: `warm_player`, `fetch_tracking`, `probe_status`, `account_menu`, `resolve_direct` | `silent_catch` | The result is optional: a failure means "unknown", and the caller goes on without it. |
