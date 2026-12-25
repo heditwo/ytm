@@ -1,0 +1,270 @@
+/// The YouTube web player: its version, signature timestamp and challenge solver, kept on disk.
+namespace ytm.innertube
+
+priv const PLAYER_CHECK_INTERVAL_SECS: u64 = 30 * 60
+/// A prepared player keeps working after YouTube releases the next one, so tracks use it while
+/// `warm_player` prepares the new one.
+priv const PLAYER_MAX_AGE_SECS: u64 = 2 * 24 * 60 * 60
+priv const KEEP_PLAYERS: u64 = 3
+
+priv struct Player {
+    id: str,
+    sts: u32,
+}
+
+priv fn players_dir() -> str needs { std.sys.Env } {
+    let d = ytm.platform.cache_dir()
+    "$d/players"
+}
+
+priv fn solver_path(id: str) -> str needs { std.sys.Env } { "${players_dir()}/$id.js" }
+
+priv fn player_current_path() -> str needs { std.sys.Env } {
+    let d = ytm.platform.cache_dir()
+    "$d/player_current"
+}
+
+priv fn set_player_current(id: str, checked_at: u64) needs { std.sys.Fs, std.sys.Env } {
+    let path = player_current_path()
+    let text = "$id\n$checked_at\n"
+    let _ = ytm.platform.try_write_private(path, text)
+}
+
+/// The last player version, unless it was checked more than `max_age` seconds ago.
+priv fn fresh_player_current(now: u64, max_age: u64) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = player_current_path()
+    let text: Option<str> = try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
+    if text is .Some(t) {
+        if t.len() > 256u64 { return Option.None }
+        let lines = t.lines()
+        if lines.len() >= 2 {
+            let id = lines[0].trim()
+            if valid_player_id(id) {
+                if parse_u64_opt(lines[1].trim()) is .Some(checked) {
+                    if now >= checked && now - checked < max_age {
+                        return Option.Some(id.clone())
+                    }
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+priv fn parse_digits_u32(s: str, start: u64) -> Option<u32> {
+    let out = ""
+    let i = start
+    while i < s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_digit(b) { break }
+        out.push_byte(b & 127)
+        i += 1
+    }
+    if out.len() == 0 { return .None }
+    let .Some(n) = parse_u64_opt(out) else { return .None }
+    if n > 4294967295 { return .None }
+    .Some(n.to_u32())
+}
+
+priv fn valid_player_id(id: str) -> bool {
+    if id.len() != 8u64 { return false }
+    let i = 0u64
+    while i < id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn parse_player_id(iframe_api: str) -> Option<str> {
+    let marker = "\\/s\\/player\\/"
+    let .Some(idx) = find_opt(iframe_api, marker) else { return .None }
+    let start = idx + marker.len()
+    let out = ""
+    let i = start
+    while i < iframe_api.len() && out.len() < 8 {
+        let b = iframe_api.byte(i)
+        if !std.text.is_ascii_alnum(b) { break }
+        out.push_byte(b & 127)
+        i += 1
+    }
+    if out.len() == 8 { .Some(out) } else { .None }
+}
+
+priv fn signature_timestamp(player: str) -> Option<u32> {
+    if find_opt(player, "signatureTimestamp:") is .Some(idx) {
+        return parse_digits_u32(player, idx + "signatureTimestamp:".len())
+    }
+    if find_opt(player, "signatureTimestamp=") is .Some(idx) {
+        return parse_digits_u32(player, idx + "signatureTimestamp=".len())
+    }
+    .None
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn prune_players(dir: str, keep_id: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    let files: Vec<(i64, str)> = []
+    for e in entries {
+        if e.kind != .File { continue }
+        if e.name == "solve.js" || e.name.starts_with("preprocess-") {
+            let stale = "$dir/${e.name}"
+            let _ = try { std.sys.Fs.remove(stale)?; true } catch { std.sys.IoError { .. } => false }
+            continue
+        }
+        if e.name.ends_with(".js") {
+            let path = "$dir/${e.name}"
+            let ns: i64 = try {
+                let st = std.sys.Fs.stat(path)?
+                st.modified.ns
+            } catch {
+                std.sys.IoError { .. } => 0i64,
+            }
+            files.push((ns, e.name.clone()))
+        }
+    }
+    for i in 0..files.len() {
+        for j in i + 1..files.len() {
+            if files[j].0 > files[i].0 {
+                let a = files[i].clone()
+                files[i] = files[j].clone()
+                files[j] = a
+            }
+        }
+    }
+    for i in 0..files.len() {
+        if i < KEEP_PLAYERS { continue }
+        let name = files[i].1.clone()
+        if name.len() <= 3u64 { continue }
+        let stem = name[0..name.len() - 3u64].clone()
+        if stem == keep_id { continue }
+        let js = "$dir/$name"
+        let sts = "$dir/$stem.sts"
+        let _ = try { std.sys.Fs.remove(js)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(sts)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+/// A known player version. Its solver code can still be missing.
+priv fn cached_player(dir: str, id: str) -> Option<Player> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text("$dir/$id.sts")?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let sts = parse_u64_opt(text.trim()) ?? return .None
+    if sts > 4294967295u64 { return .None }
+    .Some(Player { id: id.clone(), sts: sts.to_u32() })
+}
+
+/// Prepares everything a first track needs: the current player, its loaded solver and a visitor ID.
+/// The app calls this at startup and then every half hour, because a new player version takes 4 to 40 s
+/// to prepare. Tracks keep using the previous version until the new one is ready.
+pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
+    let prof = prof_start()
+    let _ = try {
+        let now = ytm.platform.unix_secs()
+        let id = fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) ?? latest_player_id()?
+        let player = known_player(id)?
+        prof_mark(mut prof, "player")
+        prepare_solver(player)?
+        prof_mark(mut prof, "preprocess")
+        if fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) is .None { set_player_current(id, now) }
+        let _ = ytm.js.Solver.warm(player.id, solver_path(player.id))
+        prof_mark(mut prof, "solver")
+        if !visitor_fresh(get_visitor("visionos"), ytm.platform.unix_secs()) {
+            set_visitor("visionos", VisitorState { visitor: fresh_visitor()?, range_ok: false, saved_at: ytm.platform.unix_secs() })
+        }
+        prof_mark(mut prof, "visitor")
+        true
+    } catch {
+        _ => false,
+    }
+    prof_trace("warm", prof)
+}
+
+priv fn latest_player_id() -> str needs { http.Client } fails { Error } {
+    let iframe = get_text("https://www.youtube.com/iframe_api", BROWSER_UA)?
+    let id = parse_player_id(iframe) ?? fail Error.Challenge { detail: "no player version" }
+    if !valid_player_id(id) { fail Error.Challenge { detail: "bad player id" } }
+    id
+}
+
+/// Whether signed-in streams, which always carry challenges, can be answered without preparing first.
+priv fn solver_ready() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && file_exists(solver_path(id))
+}
+
+/// The player version for a request. Signed-out streams need nothing else from the player.
+priv fn load_player_impl(mut prof: Prof) -> Player needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } {
+    if fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && cached_player(players_dir(), id) is .Some(hit) {
+        prof_mark(mut prof, "player_cache")
+        return hit
+    }
+    let id = latest_player_id()?
+    let player = known_player(id)?
+    set_player_current(id, ytm.platform.unix_secs())
+    prof_mark(mut prof, "player_fetch")
+    player
+}
+
+priv fn player_script(id: str) -> str needs { http.Client } fails { Error } {
+    get_text("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js", BROWSER_UA)?
+}
+
+priv fn known_player(id: str) -> Player needs { http.Client, std.sys.Fs, std.sys.Env } fails { Error } {
+    let dir = players_dir()
+    if cached_player(dir, id) is .Some(hit) { return hit }
+    let sts = signature_timestamp(player_script(id)?) ?? fail Error.Challenge { detail: "no signature timestamp" }
+    if !ytm.platform.try_write_private("$dir/$id.sts", "$sts") { fail Error.Io { detail: "write player sts" } }
+    Player { id: id.clone(), sts: sts }
+}
+
+/// Makes the solver code of a player once; a second caller waits for the first one's result.
+priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.Env, ytm.js.Solver } fails { Error } {
+    let path = solver_path(player.id)
+    if file_exists(path) { return }
+    let dir = players_dir()
+    ytm.platform.ensure_private_dir(dir) catch { std.sys.IoError { .. } => fail Error.Io { detail: "player folder" } }
+    try {
+        std.sys.Fs.with_lock("$dir/prepare.lock", .Exclusive, || {
+            if !file_exists(path) {
+                let script = player_script(player.id)?
+                let code = ytm.js.Solver.prepare(script) catch {
+                    ytm.js.JsError { message } => fail Error.Challenge { detail: message },
+                }
+                if !ytm.platform.try_write_private(path, code) { fail Error.Io { detail: "write player code" } }
+                prune_players(dir, player.id)
+            }
+        })?
+    } catch {
+        std.sys.IoError { .. } => fail Error.Io { detail: "lock player folder" },
+        err => fail err,
+    }
+}
+
+/// The current player version, without its solver.
+priv fn load_player() -> Player needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } {
+    let prof = prof_start()
+    load_player_impl(mut prof)?
+}
+
+priv fn solve_challenges(player: Player, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) needs { http.Client, std.sys.Fs, std.sys.Env, ytm.js.Solver } fails { Error } {
+    if n is .None && sig is .None {
+        return (.None, .None)
+    }
+    prepare_solver(player)?
+    ytm.js.Solver.solve(player.id, solver_path(player.id), n, sig) catch {
+        ytm.js.JsError { message } => fail Error.Challenge { detail: message },
+    }
+}

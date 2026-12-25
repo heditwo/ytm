@@ -1,0 +1,56 @@
+/// The visitor ids that signed-out and signed-in player requests carry, kept on disk.
+namespace ytm.innertube
+
+priv const VISITOR_MAX_AGE_SECS: u64 = 24 * 60 * 60
+
+@derive(std.Json, std.Default)
+priv struct VisitorState {
+    pub visitor: str = ""
+    /// Kept for old visitor.json files; range limits are per track and checked by validate().
+    pub range_ok: bool = false
+    pub saved_at: u64 = 0
+    /// Until then, player requests must not use a kept connection.
+    pub avoid_kept_until: u64 = 0
+}
+
+priv fn visitor_fresh(s: VisitorState, now: u64) -> bool {
+    s.visitor.len() > 0 && now >= s.saved_at && now - s.saved_at < VISITOR_MAX_AGE_SECS
+}
+
+priv fn visitor_path(kind: str) -> str needs { std.sys.Env } {
+    let d = ytm.platform.cache_dir()
+    if kind == "web" { "$d/web_visitor.json" } else { "$d/visitor.json" }
+}
+
+priv fn set_visitor(kind: str, s: VisitorState) needs { std.sys.Fs, std.sys.Env } {
+    let path = visitor_path(kind)
+    let text = std.json.encode(s)
+    let _ = ytm.platform.try_write_private(path, text)
+}
+
+priv fn get_visitor(kind: str) -> VisitorState needs { std.sys.Fs, std.sys.Env } {
+    let path = visitor_path(kind)
+    let text: Option<str> = try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
+    if text is .Some(t) {
+        let parsed: Option<VisitorState> = try {
+            Option.Some(std.json.decode<VisitorState>(t)?)
+        } catch {
+            std.json.Bad { .. } => Option.None,
+        }
+        if parsed is .Some(s) {
+            return s
+        }
+    }
+    VisitorState { visitor: "", range_ok: false, saved_at: 0 }
+}
+
+priv fn fresh_visitor() -> str needs { http.Client, std.sys.Clock } fails { Error } {
+    let reply = browse("FEmusic_liked_playlists", .None)?
+    let visitor = root_visitor(open_json(reply.text)?) catch { _ => fail bad_json() }
+    visitor ?? fail Error.Challenge { detail: "no visitor data in response" }
+}

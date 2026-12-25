@@ -1,0 +1,124 @@
+namespace ytm.innertube
+
+test "parses search response fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/search.json")?
+        let r = parse_search_response("daft punk", text)?
+        assert r.query == "daft punk"
+        assert r.top_result is .Some(.Artist { .. })
+        if r.top_result is .Some(.Artist { artist }) {
+            assert artist.id == "UCRr1xG_2WIDs18a6cIiCxeA"
+            assert artist.name == "Daft Punk"
+            assert artist.subscribers is .Some("75.7M monthly audience")
+            assert artist.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        }
+        assert r.songs.len() == 5
+        assert r.videos.len() == 3
+        assert r.albums.len() == 3
+        assert r.artists.len() == 3
+        assert r.playlists.len() == 6
+        let song = r.songs[0]
+        assert song.id == "KzLlVKXKnyU"
+        assert song.title == "Robot Rock"
+        assert song.artists == "Daft Punk"
+        assert song.artist_links.len() == 1
+        assert song.album is .None
+        assert song.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert r.videos[0].title == "BEST DAFT PUNK SONGS ⭐ #daftpunk #music"
+        let album = r.albums[0]
+        assert album.id == "MPREb_K8qWMWVqXGi"
+        assert album.title == "Random Access Memories"
+        assert album.subtitle == "Daft Punk • 2013"
+        assert album.kind == .Album
+        let artist = r.artists[0]
+        assert artist.name == "The Weeknd"
+        assert artist.id == "UClYV6hHlupm_S_ObS1W-DYw"
+        let playlist = r.playlists[0]
+        assert playlist.title == "Presenting Daft Punk"
+        assert playlist.subtitle == "25 songs"
+        assert playlist.id == "RDCLAK5uy_n20FRYQXNt1p1wS55Nj2r14IouO5weaYU"
+    }
+}
+
+test "parses track shelf search fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/search_tracks.json")?
+        let r = parse_search_response("daft punk", text)?
+        assert r.top_result is .None
+        assert r.songs.len() == 20
+        assert r.videos.len() == 0
+        assert r.albums.len() == 0
+        let t = r.songs[0]
+        assert t.id == "_vOcbrUsmjM"
+        assert t.title == "The Game of Love"
+        assert t.artists == "Daft Punk"
+        assert t.album is .Some("Random Access Memories")
+        assert t.album_id is .Some("MPREb_K8qWMWVqXGi")
+        assert t.duration is .Some(323)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UCRr1xG_2WIDs18a6cIiCxeA")
+        assert t.artist_links[0].name == "Daft Punk"
+    }
+}
+
+test "search meta absorbs both request cookies" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let (results, meta) = search_signed_in_meta(session, "daft punk")?
+        assert results.songs.len() == 0
+        assert meta.set_cookies.len() == 2
+        assert meta.logged_in is .Some(false)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+    }
+}
+
+test "parses filtered searches and continuations" {
+    provide { std.sys.SystemFs } {
+        let videos = parse_search_filtered("daft punk", .Videos, read_fixture("search_videos.json")?)?
+        assert videos.results.videos.len() == 4
+        assert videos.results.songs.len() == 0
+        assert videos.results.videos[0].id == "x84m3YyO2oU"
+        assert videos.results.videos[0].title == "Harder, Better, Faster, Stronger"
+        assert videos.results.videos[0].artists == "Daft Punk"
+        assert videos.results.videos[0].duration is .Some(207)
+        assert videos.continuation is .Some(_)
+
+        let albums = parse_search_filtered("daft punk", .Albums, read_fixture("search_albums.json")?)?
+        assert albums.results.albums.len() == 4
+        assert albums.results.albums[0].id == "MPREb_K8qWMWVqXGi"
+        assert albums.results.albums[0].title == "Random Access Memories"
+        assert albums.results.albums[0].subtitle == "Daft Punk • 2013"
+        assert albums.results.albums[0].kind == .Album
+        assert albums.continuation is .Some(_)
+
+        let artists = parse_search_filtered("daft punk", .Artists, read_fixture("search_artists.json")?)?
+        assert artists.results.artists.len() == 4
+        assert artists.results.artists[0].id == "UCRr1xG_2WIDs18a6cIiCxeA"
+        assert artists.results.artists[0].name == "Daft Punk"
+        assert artists.results.artists[0].subscribers is .Some("75.7M monthly audience")
+        assert artists.continuation is .Some(_)
+
+        let lists = parse_search_filtered("daft punk", .CommunityPlaylists, read_fixture("search_community.json")?)?
+        assert lists.results.playlists.len() == 4
+        assert lists.results.playlists[0].id == "PLNLzQuQztIKARN2ONytujubjPmGi2RD_v"
+        assert lists.results.playlists[0].title == "Gorillaz/Daft Punk playlist"
+        assert lists.results.playlists[0].kind == .Playlist
+        assert lists.results.playlists[0].subtitle == "Baneful"
+        assert lists.continuation is .Some(_)
+
+        let more = parse_search_filtered("daft punk", .Videos, read_fixture("search_videos_cont.json")?)?
+        assert more.results.videos.len() == 4
+        assert more.results.videos[0].id == "_JPa3BNi6l4"
+        assert more.continuation is .Some(_)
+
+    }
+}

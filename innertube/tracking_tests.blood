@@ -261,3 +261,17 @@ test "the stats links of a song are asked for as the signed-in account" {
         assert body.contains("\"signatureTimestamp\":20000")
     }
 }
+
+test "ignores non-finite tracking lengths" {
+    let t = Tracking {
+        playback_url: "https://music.youtube.com/videostatsplayback?len=NaN",
+        watchtime_url: "https://music.youtube.com/videostatswatchtime?len=inf",
+    }
+    assert tracking_length(t) is .None
+    assert tracking_last_moment(t) == 0.5
+    let huge = Tracking {
+        playback_url: "https://music.youtube.com/videostatsplayback?len=1e999",
+        watchtime_url: "https://music.youtube.com/videostatswatchtime?len=1e999",
+    }
+    assert tracking_length(huge) is .None
+}

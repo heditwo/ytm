@@ -3,259 +3,107 @@ namespace ytm.innertube
 priv const ANDROID_MUSIC_VERSION: str = "7.21.50"
 priv const ANDROID_MUSIC_UA: str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 13) gzip"
 
-priv fn lyrics_plain(text: str) -> Option<ytm.model.Lyrics> fails { Error } {
-    let root = parse_json(text)?
-    let .Some(contents) = field(root, "contents") else { return .None }
-    let .Some(sl) = field(contents, "sectionListRenderer") else { return .None }
-    let .Some(sections) = field(sl, "contents") else { return .None }
-    for i in 0..std.json.Value.len(sections) {
-        let .Some(section) = element(sections, i) else { continue }
-        let .Some(shelf) = field(section, "musicDescriptionShelfRenderer") else { continue }
-        let .Some(desc) = field(shelf, "description") else { continue }
-        let body = text_runs(desc)
-        let footer = if field(shelf, "footer") is .Some(f) { text_runs(f) } else { "" }
+priv fn has_text(lines: Vec<ytm.model.LyricLine>) -> bool {
+    for line in lines { if line.text.trim().len() > 0 { return true } }
+    false
+}
+
+priv fn read_plain_lyrics(root: std.json.Pull) -> Option<ytm.model.Lyrics> fails { std.json.Bad } {
+    let .Some(sections) = path_in(root, ["contents", "sectionListRenderer", "contents"])? else { return .None }
+    let inside = false
+    while next_item(mut sections, mut inside)? {
+        let .Some(shelf) = field(sections, "musicDescriptionShelfRenderer")? else { continue }
+        let .Some(description) = field(shelf, "description")? else { continue }
         let lines: Vec<ytm.model.LyricLine> = []
-        for raw_line in body.lines() {
-            lines.push(ytm.model.LyricLine { start_ms: 0, text: raw_line.trim_end() })
+        for line in read_text(mut description)?.text.lines() {
+            lines.push(ytm.model.LyricLine { start_ms: 0, text: line.trim_end() })
         }
-        let any_text = for i in 0..lines.len() {
-            if lines[i].text.trim().len() > 0 { break true }
-        } else {
-            false
-        }
-        if !any_text { return .None }
-        return .Some(ytm.model.Lyrics {
-            lines: lines,
-            synced: false,
-            source: footer.trim(),
-        })
+        if !has_text(lines) { return .None }
+        return .Some(ytm.model.Lyrics { lines: lines, synced: false, source: text_in(shelf, "footer")?.trim() })
     }
     .None
 }
 
-pub fn parse_plain_lyrics(text: str) -> Option<ytm.model.Lyrics> fails { Error } {
-    lyrics_plain(text)?
+priv fn parse_plain_lyrics(text: str) -> Option<ytm.model.Lyrics> fails { Error } {
+    read_plain_lyrics(open_json(text)?) catch { _ => fail bad_json() }
 }
 
 priv fn clamp_ms(f: f64) -> u32 {
-    if f <= 0.0 { return 0 } else if f >= 4294967295.0 { return 4294967295u32 } else { f.to_u32() }
+    if !std.f64.is_finite(f) || f <= 0.0 { 0u32 } else if f >= 4294967295.0 { 4294967295u32 } else { f.to_u32() }
 }
 
-priv fn milliseconds(v: std.json.Value) -> u32 {
-    if std.json.Value.as_u64(v) is .Some(n) {
-        if n > 4294967295 { return 4294967295u32 }
-        return n.to_u32()
-    }
-    if std.json.Value.as_f64(v) is .Some(f) {
-        if !std.f64.is_finite(f) { return 0u32 }
-        return clamp_ms(f)
-    }
-    if std.json.Value.as_str(v) is .Some(s) {
-        let f: f64 = try { std.num.parse_f64(s.trim())? } catch { std.Malformed { .. } => 0.0 }
-        if !std.f64.is_finite(f) { return 0u32 }
-        return clamp_ms(f)
-    }
-    0u32
+/// YouTube sends times as numbers and as strings.
+priv fn read_milliseconds(mut p: std.json.Pull) -> u32 fails { std.json.Bad } {
+    if p.peek_kind()? == .Number { return clamp_ms(p.read_f64() catch { std.json.Bad { .. } => 0.0 }) }
+    let text = read_string(mut p)?
+    clamp_ms(std.num.parse_f64(text.trim()) catch { std.Malformed { .. } => 0.0 })
 }
 
-priv fn sort_lyric_lines(lines: Vec<ytm.model.LyricLine>) -> Vec<ytm.model.LyricLine> {
-    let out: Vec<ytm.model.LyricLine> = []
-    let n = lines.len()
-    let used: Vec<bool> = []
-    for i in 0..n {
-        used.push(false)
-    }
-    let pass = 0u64
-    while pass < n {
-        let have = false
-        let best: u64 = 0
-        for i in 0..n {
-            if used[i] { continue }
-            if !have {
-                have = true
-                best = i
-            } else if lines[i].start_ms < lines[best].start_ms {
-                best = i
-            }
-        }
-        if !have { break }
-        used[best] = true
-        out.push(ytm.model.LyricLine { start_ms: lines[best].start_ms, text: lines[best].text.clone() })
-        pass += 1
-    }
-    out
-}
+priv const TIMED_LYRICS_DATA: [str; 8] = [
+    "contents", "elementRenderer", "newElement", "type", "componentType", "model", "timedLyricsModel", "lyricsData",
+]
 
-pub fn parse_timed_lyrics(text: str) -> Option<ytm.model.Lyrics> fails { Error } {
-    let root = parse_json(text)?
-    let .Some(contents) = field(root, "contents") else { return .None }
-    let .Some(el) = field(contents, "elementRenderer") else { return .None }
-    let .Some(ne) = field(el, "newElement") else { return .None }
-    let .Some(ty) = field(ne, "type") else { return .None }
-    let .Some(ct) = field(ty, "componentType") else { return .None }
-    let .Some(model) = field(ct, "model") else { return .None }
-    let .Some(tlm) = field(model, "timedLyricsModel") else { return .None }
-    let .Some(data) = field(tlm, "lyricsData") else { return .None }
-    let .Some(raw_lines) = field(data, "timedLyricsData") else { return .None }
+priv fn read_timed_lyrics(root: std.json.Pull) -> Option<ytm.model.Lyrics> fails { std.json.Bad } {
+    let .Some(data) = path_in(root, TIMED_LYRICS_DATA)? else { return .None }
+    let .Some(entries) = field(data, "timedLyricsData")? else { return .None }
     let lines: Vec<ytm.model.LyricLine> = []
-    for i in 0..std.json.Value.len(raw_lines) {
-        let .Some(entry) = element(raw_lines, i) else { continue }
-        let .Some(line_v) = field(entry, "lyricLine") else { continue }
-        let .Some(text_s) = std.json.Value.as_str(line_v) else { continue }
-        let start_ms: u32 = 0
-        if field(entry, "cueRange") is .Some(cue) {
-            if field(cue, "startTimeMilliseconds") is .Some(ms) {
-                start_ms = milliseconds(ms)
-            }
-        }
-        lines.push(ytm.model.LyricLine { start_ms: start_ms, text: text_s.trim_end() })
+    let inside = false
+    while next_item(mut entries, mut inside)? {
+        let .Some(text) = string_in(entries, "lyricLine")? else { continue }
+        let start_ms = if path_in(entries, ["cueRange", "startTimeMilliseconds"])? is .Some(time) { read_milliseconds(mut time)? } else { 0u32 }
+        lines.push(ytm.model.LyricLine { start_ms: start_ms, text: text.trim_end() })
     }
-    let any_text = for i in 0..lines.len() {
-        if lines[i].text.trim().len() > 0 { break true }
-    } else {
-        false
-    }
-    if !any_text { return .None }
-    let sorted = sort_lyric_lines(lines)
-    let source = if field(data, "sourceMessage") is .Some(sv) {
-        if std.json.Value.as_str(sv) is .Some(s) { s.trim() } else { "" }
-    } else {
-        ""
-    }
-    .Some(ytm.model.Lyrics { lines: sorted, synced: true, source: source })
+    if !has_text(lines) { return .None }
+    lines.sort_by_key(|line| line.start_ms)
+    let source = string_in(data, "sourceMessage")? ?? ""
+    .Some(ytm.model.Lyrics { lines: lines, synced: true, source: source.trim() })
+}
+
+priv fn parse_timed_lyrics(text: str) -> Option<ytm.model.Lyrics> fails { Error } {
+    read_timed_lyrics(open_json(text)?) catch { _ => fail bad_json() }
 }
 
 priv fn android_context_json() -> str {
     "{\"client\":{\"clientName\":\"ANDROID_MUSIC\",\"clientVersion\":\"${ANDROID_MUSIC_VERSION}\",\"androidSdkVersion\":33,\"osName\":\"Android\",\"osVersion\":\"13\",\"platform\":\"MOBILE\",\"clientFormFactor\":\"SMALL_FORM_FACTOR\",\"hl\":\"en\",\"gl\":\"US\"}}"
 }
 
-priv fn timed_lyrics_request(lyrics_id: str) -> Option<str> needs { http.Client } {
-    let body = "{\"context\":"
-    body.push(android_context_json())
-    body.push(",\"browseId\":")
-    body.push(std.json.encode(lyrics_id))
-    body.push("}")
+/// Only the Android app gets lyrics with times.
+priv fn timed_lyrics(lyrics_id: str) -> Option<ytm.model.Lyrics> needs { http.Client } fails { Error } {
+    let body = "{\"context\":${android_context_json()},\"browseId\":${std.json.encode(lyrics_id)}}"
     let req = http.ClientRequest.post("https://music.youtube.com/youtubei/v1/browse?alt=json&prettyPrint=false")
-    let req2: http.ClientRequest = try {
-        add_header(move req, "content-type", "application/json")?
-    } catch {
-        Error.Transport { .. } => return .None,
-        Error.Status { .. } => return .None,
-        Error.Parse { .. } => return .None,
-        Error.Io { .. } => return .None,
-        Error.Process { .. } => return .None,
-        Error.Challenge { .. } => return .None,
-        Error.NotPlayable { .. } => return .None,
-        Error.NoStream { .. } => return .None,
-        Error.Action { .. } => return .None,
-    }
-    let req3: http.ClientRequest = try {
-        add_header(move req2, "user-agent", ANDROID_MUSIC_UA)?
-    } catch {
-        Error.Transport { .. } => return .None,
-        Error.Status { .. } => return .None,
-        Error.Parse { .. } => return .None,
-        Error.Io { .. } => return .None,
-        Error.Process { .. } => return .None,
-        Error.Challenge { .. } => return .None,
-        Error.NotPlayable { .. } => return .None,
-        Error.NoStream { .. } => return .None,
-        Error.Action { .. } => return .None,
-    }
-    let timeout: http.ClientTimeout = http.ClientTimeout {
-        connect_ms: 5000,
-        headers_ms: 10000,
-        total_ms: 10000,
-        idle_ms: 10000,
-    }
-    let req4 = req3.with_timeout(timeout).with_json_body(body)
-    let res = try {
-        http.Client.execute(req4)?
-    } catch {
-        http.ClientError.Request { .. } => return .None,
-        http.ClientError.Response { .. } => return .None,
-    }
-    if !res.is_ok() { return .None }
-    let text: Option<str> = try {
-        Option.Some(res.text()?)
-    } catch {
-        http.ClientError.Request { .. } => Option.None,
-        http.ClientError.Response { .. } => Option.None,
-    }
-    text
+    req = add_header(move req, "content-type", "application/json")?
+    req = add_header(move req, "user-agent", ANDROID_MUSIC_UA)?
+    req = req.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 10000, total_ms: 10000, idle_ms: 10000 }).with_json_body(body)
+    let res = http.Client.execute(req) catch { err => fail Error.Transport { detail: transport_detail(err) } }
+    if !res.is_ok() { fail Error.Status { status: res.status } }
+    let text = res.text() catch { _ => fail Error.Transport { detail: "response body" } }
+    parse_timed_lyrics(text)?
 }
 
-priv fn plain_body(lyrics_id: str) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"browseId\":")
-    body.push(std.json.encode(lyrics_id))
-    body.push("}")
-    body
-}
-
-priv fn lyrics_by_id_full(
-    lyrics_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (Option<ytm.model.Lyrics>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    if timed_lyrics_request(lyrics_id) is .Some(timed_text) {
-        prof_mark(mut prof, "timed")
-        let timed: Option<ytm.model.Lyrics> = try {
-            parse_timed_lyrics(timed_text)?
-        } catch {
-            Error.Transport { .. } => Option.None,
-        Error.Status { .. } => Option.None,
-        Error.Parse { .. } => Option.None,
-        Error.Io { .. } => Option.None,
-        Error.Process { .. } => Option.None,
-        Error.Challenge { .. } => Option.None,
-        Error.NotPlayable { .. } => Option.None,
-        Error.NoStream { .. } => Option.None,
-        Error.Action { .. } => Option.None,
-        }
-        if timed is .Some(found) {
-            return (Option.Some(found), SignedInMeta { set_cookies: [], logged_in: .None })
-        }
-    }
-    let reply = request_full("browse", plain_body(lyrics_id), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network_plain")
-    let plain = parse_plain_lyrics(reply.text)?
-    prof_mark(mut prof, "parse_plain")
-    (plain, meta)
-}
-
-priv fn lyrics_full(
+priv fn lyrics_with(
     video_id: str,
     session: Option<ytm.auth.Session>,
-    mut prof: Prof,
 ) -> (Option<ytm.model.Lyrics>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let (details, next_meta) = next_full(video_id, .None, session, mut prof)?
-    let meta = SignedInMeta { set_cookies: next_meta.set_cookies.clone(), logged_in: next_meta.logged_in }
-    let .Some(lyrics_id) = details.lyrics_id else { return (Option.None, meta) }
-    let (lyrics, more_meta) = lyrics_by_id_full(lyrics_id, session, mut prof)?
-    meta_absorb(mut meta, more_meta)
-    (lyrics, meta)
-}
-
-priv fn lyrics_impl(
-    video_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> Option<ytm.model.Lyrics> needs { http.Client, std.sys.Clock } fails { Error } {
-    lyrics_full(video_id, session, mut prof)?.0
+    let next = send("next", next_body(video_id), session)?
+    let meta = next.meta
+    let .Some(lyrics_id) = parse_next_response(next.text)?.lyrics_id else { return (.None, meta) }
+    let timed = timed_lyrics(lyrics_id) catch {
+        Error.Transport { .. } | Error.Status { .. } | Error.Parse { .. } => .None,
+        err => fail err,
+    }
+    if timed is .Some(found) { return (.Some(found), meta) }
+    let reply = browse(lyrics_id, session)?
+    absorb_meta(mut meta, reply.meta)
+    (parse_plain_lyrics(reply.text)?, meta)
 }
 
 pub fn lyrics(video_id: str) -> Option<ytm.model.Lyrics> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    lyrics_impl(video_id, .None, mut prof)?
+    lyrics_with(video_id, .None)?.0
 }
 
 pub fn lyrics_signed_in_meta(
     session: ytm.auth.Session,
     video_id: str,
 ) -> (Option<ytm.model.Lyrics>, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    lyrics_full(video_id, .Some(session.clone()), mut prof)?
+    lyrics_with(video_id, .Some(session.clone()))?
 }

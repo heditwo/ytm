@@ -1,0 +1,64 @@
+/// The two `player` requests that give audio formats: signed out as a Vision Pro, signed in as the web app.
+namespace ytm.innertube
+
+priv fn player_options(sts: u32) -> str {
+    ",\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":$sts,\"html5Preference\":\"HTML5_PREF_WANTS\"}},\"contentCheckOk\":true,\"racyCheckOk\":true}"
+}
+
+priv fn post_player(url: str, body: str, headers: [(str, str)]) -> Reply needs { http.Client } fails { Error } {
+    let req = add_header(http.ClientRequest.post(url), "content-type", "application/json")?
+    for (name, value) in headers { req = add_header(move req, name, value)? }
+    let res = execute_read(req.with_json_body(body))?
+    if !res.is_ok() { fail Error.Status { status: res.status } }
+    let set_cookies: Vec<str> = []
+    for cookie in res.headers.get_all("set-cookie") { if cookie.len() > 0 { set_cookies.push(cookie.clone()) } }
+    let text = res.text() catch { _ => fail Error.Transport { detail: "response body" } }
+    let signed_in = logged_in(text)
+    Reply { text: text, meta: SignedInMeta { set_cookies: set_cookies, logged_in: signed_in } }
+}
+
+priv fn player_visionos(video_id: str, sts: u32, visitor: str, new_connection: bool) -> Reply needs { http.Client } fails { Error } {
+    let body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"$VISIONOS_VERSION\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":"
+    body.push(std.json.encode(VISIONOS_UA))
+    body.push(",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\",\"visitorData\":")
+    body.push(std.json.encode(visitor))
+    body.push("}},\"videoId\":")
+    body.push(std.json.encode(video_id))
+    body.push(player_options(sts))
+    let headers: Vec<(str, str)> = [
+        ("user-agent", VISIONOS_UA),
+        ("accept", "*/*"),
+        ("accept-language", "en-US,en;q=0.9"),
+        ("accept-encoding", "identity"),
+        ("origin", "https://www.youtube.com"),
+        ("x-youtube-client-name", "101"),
+        ("x-youtube-client-version", VISIONOS_VERSION),
+        ("x-goog-visitor-id", visitor.clone()),
+    ]
+    if new_connection { headers.push(("connection", "close")) }
+    post_player("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers)?
+}
+
+priv fn player_web(
+    session: ytm.auth.Session,
+    video_id: str,
+    sts: u32,
+    visitor: str,
+) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = open_body(.Some(visitor.clone()), [("videoId", video_id.clone())])
+    body.push(player_options(sts))
+    let headers: Vec<(str, str)> = [
+        ("user-agent", BROWSER_UA),
+        ("origin", ORIGIN),
+        ("referer", "https://music.youtube.com/"),
+        ("x-youtube-client-name", "67"),
+        ("x-youtube-client-version", CLIENT_VERSION),
+        ("cookie", session.cookie_header.clone()),
+        ("x-origin", ORIGIN),
+        ("x-goog-visitor-id", visitor.clone()),
+    ]
+    if session.auth_user is .Some(user) { headers.push(("x-goog-authuser", user.clone())) }
+    if session.page_id is .Some(page) { headers.push(("x-goog-pageid", page.clone())) }
+    if ytm.auth.authorization(session, ORIGIN, ytm.platform.unix_secs()) is .Some(auth) { headers.push(("authorization", auth)) }
+    post_player("https://music.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers)?
+}

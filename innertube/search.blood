@@ -10,7 +10,7 @@ pub enum SearchFilter {
     CommunityPlaylists,
 }
 
-pub fn filter_params(f: SearchFilter) -> Option<str> {
+priv fn filter_params(f: SearchFilter) -> Option<str> {
     match f {
         .Top => Option.None,
         .Songs => Option.Some("EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),
@@ -27,515 +27,262 @@ pub struct SearchPage {
     pub continuation: Option<str> = .None
 }
 
-priv fn suggestions_body(query: str) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"input\":")
-    body.push(std.json.encode(query))
-    body.push("}")
-    body
-}
+/// Below this many songs, the first page of a search is filled up with the songs filter.
+priv const TOP_SONGS: u64 = 5
 
-pub fn parse_suggestions(text: str) -> Vec<str> fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<str> = []
-    let .Some(contents) = field(root, "contents") else { return out }
-    for si in 0..std.json.Value.len(contents) {
-        let .Some(section) = element(contents, si) else { continue }
-        let .Some(ssr) = field(section, "searchSuggestionsSectionRenderer") else { continue }
-        let .Some(items) = field(ssr, "contents") else { continue }
-        for ii in 0..std.json.Value.len(items) {
-            let .Some(item) = element(items, ii) else { continue }
-            if field(item, "searchSuggestionRenderer") is .Some(sugg) {
-                if field(sugg, "suggestion") is .Some(sv) {
-                    let term = text_runs(sv).trim()
-                    if term.len() > 0 { push_suggestion(mut out, term) }
-                }
-            } else if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
-                let cols = flex_texts(ri)
-                let name = if cols.len() > 0 { cols[0].trim() } else { "" }
-                if name.len() > 0 { push_suggestion(mut out, name) }
-            }
-            if out.len() >= 8 { break }
-        }
-        if out.len() >= 8 { break }
-    }
-    out
-}
-
-priv fn push_suggestion(mut out: Vec<str>, name: str) {
-    if out.len() >= 8 { return }
-    let lower = std.text.lower(name)
-    for existing in out {
-        if std.text.lower(existing) == lower { return }
-    }
-    out.push(name.clone())
-}
-
-priv fn suggestions_full(query: str, mut prof: Prof) -> Vec<str> needs { http.Client, std.sys.Clock } fails { Error } {
-    let text = request("music/get_search_suggestions", suggestions_body(query), .None)?
-    prof_mark(mut prof, "network")
-    let out = parse_suggestions(text)?
-    prof_mark(mut prof, "parse")
-    out
-}
-
-pub fn suggestions(query: str) -> Vec<str> needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    suggestions_full(query, mut prof)?
-}
-
-priv fn search_filter_body(query: str, filter: SearchFilter, continuation: Option<str>) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    if continuation is .Some(token) {
-        body.push(",\"continuation\":")
-        body.push(std.json.encode(token))
-    } else {
-        body.push(",\"query\":")
-        body.push(std.json.encode(query))
-        if filter_params(filter) is .Some(params) {
-            body.push(",\"params\":")
-            body.push(std.json.encode(params))
-        }
-    }
-    body.push("}")
-    body
-}
-
-priv fn search_continuation_from_root(root: std.json.Value) -> Option<str> {
-    if field(root, "continuationContents") is .Some(cont) {
-        if field(cont, "musicShelfContinuation") is .Some(shelf) {
-            return container_continuation(shelf)
-        }
-        if field(cont, "sectionListContinuation") is .Some(sl) {
-            if field(sl, "continuations") is .Some(conts) {
-                if continuation_from_list(conts) is .Some(t) {
-                    return .Some(t)
-                }
-            }
-            if field(sl, "contents") is .Some(sections) {
-                for i in 0..std.json.Value.len(sections) {
-                    let .Some(section) = element(sections, i) else { continue }
-                    if field(section, "musicShelfRenderer") is .Some(shelf) {
-                        if container_continuation(shelf) is .Some(t) {
-                            return .Some(t)
-                        }
-                    }
-                }
-            }
-            return .None
-        }
-    }
-    if field(root, "contents") is .Some(contents) {
-        if field(contents, "tabbedSearchResultsRenderer") is .Some(tabbed) {
-            if field(tabbed, "tabs") is .Some(tabs) {
-                if element(tabs, 0) is .Some(tab) {
-                    if field(tab, "tabRenderer") is .Some(tr) {
-                        if field(tr, "content") is .Some(content) {
-                            if field(content, "sectionListRenderer") is .Some(sl) {
-                                if field(sl, "continuations") is .Some(conts) {
-                                    if continuation_from_list(conts) is .Some(t) {
-                                        return .Some(t)
-                                    }
-                                }
-                                if field(sl, "contents") is .Some(sections) {
-                                    for i in 0..std.json.Value.len(sections) {
-                                        let .Some(section) = element(sections, i) else { continue }
-                                        if field(section, "musicShelfRenderer") is .Some(shelf) {
-                                            if container_continuation(shelf) is .Some(t) {
-                                                return .Some(t)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn filtered_collection_from_responsive(ri: std.json.Value, filter: SearchFilter, mut results: ytm.model.SearchResults) -> bool {
-    let columns = flex_texts(ri)
-    if columns.len() == 0 { return false }
-    let title = columns[0].trim()
-    if title.len() == 0 { return false }
-    let meta = if columns.len() > 1 { columns[1].clone() } else { "" }
-    let .Some(ne) = field(ri, "navigationEndpoint") else { return false }
-    let .Some(be) = field(ne, "browseEndpoint") else { return false }
-    let browse_id = field_str(be, "browseId") ?? ""
-    if browse_id.len() == 0 { return false }
-    let id = strip_vl(browse_id)
-    let page_type = page_type_of_browse(be)
-    let cover = cover_from_item(ri)
-    match filter {
-        .Artists => {
-            let artist = ytm.model.ArtistSummary {
-                id: id,
-                name: title,
-                subscribers: artist_subscribers(meta),
-                cover: cover,
-            }
-            push_unique_artist(mut results.artists, artist)
-            true
-        }
-        .Albums => {
-            let coll = ytm.model.Collection {
-                id: id,
-                kind: .Album,
-                title: title,
-                subtitle: album_subtitle(meta),
-                cover: cover,
-            }
-            push_unique_collection(mut results.albums, coll)
-            true
-        }
-        .CommunityPlaylists => {
-            let .Some(kind) = collection_kind_of(page_type, id) else { return false }
-            let coll = ytm.model.Collection {
-                id: id,
-                kind: kind,
-                title: title,
-                subtitle: playlist_subtitle(meta),
-                cover: cover,
-            }
-            push_unique_collection(mut results.playlists, coll)
-            true
-        }
-        _ => false,
-    }
-}
-
-priv fn route_collection_into(move coll: ytm.model.Collection, filter: SearchFilter, mut results: ytm.model.SearchResults) {
-    match filter {
-        .Albums => push_unique_collection(mut results.albums, move coll),
-        .Artists => {
-            let artist = ytm.model.ArtistSummary {
-                id: coll.id,
-                name: coll.title,
-                subscribers: if coll.subtitle.len() > 0 { Option.Some(coll.subtitle.clone()) } else { Option.None },
-                cover: coll.cover,
-            }
-            push_unique_artist(mut results.artists, artist)
-        }
-        .CommunityPlaylists => push_unique_collection(mut results.playlists, move coll),
-        .Videos => push_unique_collection(mut results.playlists, move coll),
-        .Songs => push_unique_collection(mut results.playlists, move coll),
-        .Top => {
-            match coll.kind {
-                .Album => push_unique_collection(mut results.albums, move coll),
-                .Artist => {
-                    let artist = ytm.model.ArtistSummary {
-                        id: coll.id.clone(),
-                        name: coll.title.clone(),
-                        subscribers: if coll.subtitle.len() > 0 { Option.Some(coll.subtitle.clone()) } else { Option.None },
-                        cover: coll.cover.clone(),
-                    }
-                    push_unique_artist(mut results.artists, move artist)
-                }
-                .Playlist | .Mix => push_unique_collection(mut results.playlists, move coll),
-            }
-        }
-    }
-}
-
-priv fn parse_filtered_item(item: std.json.Value, filter: SearchFilter, mut results: ytm.model.SearchResults) {
-    if field(item, "musicResponsiveListItemRenderer") is .Some(ri) {
-        match filter {
-            .Songs => {
-                if parse_responsive_track(ri) is .Some(track) {
-                    push_unique_track(mut results.songs, track)
-                }
-            }
-            .Videos => {
-                if parse_responsive_track(ri) is .Some(track) {
-                    push_unique_track(mut results.videos, track)
-                }
-            }
-            .Albums => {
-                if !filtered_collection_from_responsive(ri, filter, mut results) {
-                    parse_responsive_into(mut results, ri)
-                }
-            }
-            .Artists => {
-                if !filtered_collection_from_responsive(ri, filter, mut results) {
-                    parse_responsive_into(mut results, ri)
-                }
-            }
-            .CommunityPlaylists => {
-                if !filtered_collection_from_responsive(ri, filter, mut results) {
-                    parse_responsive_into(mut results, ri)
-                }
-            }
-            .Top => parse_responsive_into(mut results, ri),
-        }
+/// Files a row under the kind that it shows.
+priv fn add_row(mut results: ytm.model.SearchResults, row: Row) {
+    let meta = row_meta(row)
+    if row.video_id.len() > 0 {
+        let parts = metadata_parts(meta)
+        let label = if parts.len() > 0 { parts[0].clone() } else { "" }
+        if label == "Episode" || label == "Podcast" { return }
+        let .Some(track) = row_track(row) else { return }
+        if label == "Video" { push_unique_track(mut results.videos, move track) } else { push_unique_track(mut results.songs, move track) }
         return
     }
-    if field(item, "musicTwoRowItemRenderer") is .Some(_) {
-        if parse_shelf_item(item) is .Some(parsed) {
-            match parsed {
-                .Song { track } => {
-                    if filter == .Videos {
-                        push_unique_track(mut results.videos, track)
-                    } else {
-                        push_unique_track(mut results.songs, track)
-                    }
-                }
-                .Coll { collection } => route_collection_into(collection, filter, mut results),
+    let title = row_title(row)
+    if title.len() == 0 { return }
+    let id = strip_vl(row.to.browse_id)
+    let .Some(kind) = collection_kind_of(row.to.page_type, id) else { return }
+    if kind == .Artist {
+        push_unique_artist(mut results.artists, make_artist(id, title, meta, row.cover))
+    } else {
+        add_collection(mut results, make_collection(id, kind, title, meta, row.cover))
+    }
+}
+
+priv fn add_collection(mut results: ytm.model.SearchResults, move found: ytm.model.Collection) {
+    match found.kind {
+        .Album => push_unique_collection(mut results.albums, move found),
+        .Artist => {
+            let subscribers: Option<str> = if found.subtitle.len() > 0 { .Some(found.subtitle.clone()) } else { .None }
+            push_unique_artist(mut results.artists, ytm.model.ArtistSummary { id: found.id, name: found.title, subscribers: subscribers, cover: found.cover })
+        }
+        .Playlist | .Mix => push_unique_collection(mut results.playlists, move found),
+    }
+}
+
+/// Files a row of a filtered search, where the filter says the kind.
+priv fn add_filtered_row(mut results: ytm.model.SearchResults, row: Row, filter: SearchFilter) {
+    let title = row_title(row)
+    let opens_page = title.len() > 0 && row.to.browse_id.len() > 0
+    let id = strip_vl(row.to.browse_id)
+    match filter {
+        .Songs => if row_track(row) is .Some(track) { push_unique_track(mut results.songs, move track) },
+        .Videos => if row_track(row) is .Some(track) { push_unique_track(mut results.videos, move track) },
+        .Albums => if opens_page {
+            push_unique_collection(mut results.albums, make_collection(id, .Album, title, row_meta(row), row.cover))
+        } else {
+            add_row(mut results, row)
+        },
+        .Artists => if opens_page {
+            push_unique_artist(mut results.artists, make_artist(id, title, row_meta(row), row.cover))
+        } else {
+            add_row(mut results, row)
+        },
+        .CommunityPlaylists => if opens_page && collection_kind_of(row.to.page_type, id) is .Some(kind) {
+            let found = make_collection(id, kind, title, row_meta(row), row.cover)
+            found.subtitle = playlist_subtitle(row_meta(row))
+            push_unique_collection(mut results.playlists, move found)
+        } else {
+            add_row(mut results, row)
+        },
+        .Top => add_row(mut results, row),
+    }
+}
+
+priv fn add_card(mut results: ytm.model.SearchResults, card: Card, filter: SearchFilter) {
+    match card_item_or_episode(card) {
+        .Some(.Song { track }) => if filter == .Videos {
+            push_unique_track(mut results.videos, track.clone())
+        } else {
+            push_unique_track(mut results.songs, track.clone())
+        },
+        .Some(.Coll { collection }) => add_collection(mut results, collection.clone()),
+        .None => (),
+    }
+}
+
+/// The large result on top of an unfiltered search.
+priv fn top_result(card: Card) -> Option<ytm.model.TopResult> {
+    if card_track(card, card.to.video_id) is .Some(track) { return .Some(.Song { track: track }) }
+    let title = card.title.text
+    if title.len() == 0 { return .None }
+    let id = strip_vl(card.to.browse_id)
+    let .Some(kind) = collection_kind_of(card.to.page_type, id) else { return .None }
+    let found = make_collection(id, kind, title, card.subtitle.text, card.cover)
+    match kind {
+        .Artist => .Some(.Artist { artist: make_artist(id, title, card.subtitle.text, card.cover) }),
+        .Album => .Some(.Album { collection: found }),
+        .Playlist | .Mix => .Some(.Playlist { collection: found }),
+    }
+}
+
+priv fn read_search_list(mut p: std.json.Pull, mut page: SearchPage, filter: SearchFilter) fails { std.json.Bad } {
+    let inside = false
+    while next_item(mut p, mut inside)? {
+        let in_item = false
+        while next_key(mut p, mut in_item)? is .Some(key) {
+            if std.json.key_eq(key, "musicResponsiveListItemRenderer") {
+                add_filtered_row(mut page.results, read_row(mut p)?, filter)
+            } else if std.json.key_eq(key, "musicTwoRowItemRenderer") {
+                add_card(mut page.results, read_card(mut p)?, filter)
+            } else if std.json.key_eq(key, "musicShelfRenderer") {
+                read_search_shelf(mut p, mut page, filter)?
+            } else if std.json.key_eq(key, "showingResultsForRenderer") {
+                let corrected = text_in(p, "correctedQuery")?
+                if corrected.len() > 0 { page.results.corrected_query = .Some(corrected) }
+            } else if std.json.key_eq(key, "continuationItemRenderer") {
+                if read_item_token(mut p)? is .Some(token) { page.continuation = .Some(token) }
             }
         }
     }
 }
 
-priv fn process_search_section(section: std.json.Value, filter: SearchFilter, mut results: ytm.model.SearchResults) -> Option<str> {
-    let token: Option<str> = .None
-    if field(section, "musicShelfRenderer") is .Some(shelf) {
-        if field(shelf, "contents") is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                let .Some(item) = element(items, i) else { continue }
-                parse_filtered_item(item, filter, mut results)
-            }
-        }
-        token = container_continuation(shelf)
-        return token
-    }
-    if field(section, "itemSectionRenderer") is .Some(it) {
-        if field(it, "contents") is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                let .Some(item) = element(items, i) else { continue }
-                if field(item, "showingResultsForRenderer") is .Some(showing) {
-                    if field(showing, "correctedQuery") is .Some(cq) {
-                        let corrected = text_runs(cq)
-                        if corrected.len() > 0 { results.corrected_query = .Some(corrected) }
-                    }
-                    continue
-                }
-                if field(item, "musicShelfRenderer") is .Some(shelf) {
-                    if process_search_section(item, filter, mut results) is .Some(t) {
-                        token = .Some(t)
-                    }
-                    continue
-                }
-                parse_filtered_item(item, filter, mut results)
-            }
-        }
-        return token
-    }
-    if field(section, "musicCardShelfRenderer") is .Some(card) {
-        if results.top_result.is_none() {
-            if parse_top_card(card) is .Some(top) {
-                results.top_result = .Some(top)
-            }
+priv fn read_search_shelf(mut p: std.json.Pull, mut page: SearchPage, filter: SearchFilter) fails { std.json.Bad } {
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "contents") {
+            read_search_list(mut p, mut page, filter)?
+        } else if std.json.key_eq(key, "continuations") {
+            if read_list_token(mut p)? is .Some(token) { page.continuation = .Some(token) }
         }
     }
-    token
 }
 
-pub fn parse_search_filtered(query: str, filter: SearchFilter, text: str) -> SearchPage fails { Error } {
-    let root = parse_json(text)?
-    let page = parse_search_filtered_root(root, query, filter)
+priv fn read_search_sections(mut p: std.json.Pull, mut page: SearchPage, filter: SearchFilter) fails { std.json.Bad } {
+    let list_token: Option<str> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "contents") {
+            let in_contents = false
+            while next_item(mut p, mut in_contents)? {
+                let in_section = false
+                while next_key(mut p, mut in_section)? is .Some(name) {
+                    if std.json.key_eq(name, "musicShelfRenderer") || std.json.key_eq(name, "itemSectionRenderer") {
+                        read_search_shelf(mut p, mut page, filter)?
+                    } else if std.json.key_eq(name, "musicCardShelfRenderer") && page.results.top_result is .None {
+                        page.results.top_result = top_result(read_card(mut p)?)
+                    }
+                }
+            }
+        } else if std.json.key_eq(key, "continuations") {
+            list_token = read_list_token(mut p)?
+        }
+    }
+    if page.continuation is .None { page.continuation = list_token }
+}
+
+priv fn read_first_search_page(root: std.json.Pull, mut page: SearchPage, filter: SearchFilter) -> bool fails { std.json.Bad } {
+    let sections = root
+    if !seek_path(mut sections, ["contents", "tabbedSearchResultsRenderer"])? { return false }
+    if seek_first_tab(mut sections)? { read_search_sections(mut sections, mut page, filter)? }
+    true
+}
+
+priv fn read_more_search(root: std.json.Pull, mut page: SearchPage, filter: SearchFilter) fails { std.json.Bad } {
+    if path_in(root, ["continuationContents", "musicShelfContinuation"])? is .Some(shelf) {
+        read_search_shelf(mut shelf, mut page, filter)?
+    } else if path_in(root, MORE_SECTIONS)? is .Some(sections) {
+        read_search_sections(mut sections, mut page, filter)?
+    } else if appended_list(root)? is .Some(list) && field(list, "continuationItems")? is .Some(items) {
+        read_search_list(mut items, mut page, filter)?
+    }
+}
+
+pub fn parse_search_response(query: str, text: str) -> ytm.model.SearchResults fails { Error } {
+    let page = SearchPage { results: ytm.model.SearchResults { query: query.clone() } }
+    let _ = read_first_search_page(open_json(text)?, mut page, .Top) catch { _ => fail bad_json() }
+    page.results
+}
+
+priv fn parse_search_filtered(query: str, filter: SearchFilter, text: str) -> SearchPage fails { Error } {
+    let page = SearchPage { results: ytm.model.SearchResults { query: query.clone() } }
+    let root = open_json(text)?
+    try {
+        if !read_first_search_page(root, mut page, filter)? { read_more_search(root, mut page, filter)? }
+    } catch {
+        std.json.Bad { .. } => fail bad_json(),
+    }
     page
 }
 
-priv fn parse_search_filtered_root(root: std.json.Value, query: str, filter: SearchFilter) -> SearchPage {
-    let results = ytm.model.SearchResults { query: query.clone() }
-    let page = SearchPage { results: results }
-    if field(root, "continuationContents") is .Some(cont) {
-        if field(cont, "musicShelfContinuation") is .Some(shelf) {
-            if field(shelf, "contents") is .Some(items) {
-                for i in 0..std.json.Value.len(items) {
-                    let .Some(item) = element(items, i) else { continue }
-                    parse_filtered_item(item, filter, mut page.results)
-                }
-            }
-            page.continuation = container_continuation(shelf)
-            return page
-        }
-        if field(cont, "sectionListContinuation") is .Some(sl) {
-            if field(sl, "contents") is .Some(sections) {
-                for i in 0..std.json.Value.len(sections) {
-                    let .Some(section) = element(sections, i) else { continue }
-                    if process_search_section(section, filter, mut page.results) is .Some(t) {
-                        page.continuation = .Some(t)
-                    }
-                }
-            }
-            if page.continuation.is_none() {
-                if field(sl, "continuations") is .Some(conts) {
-                    page.continuation = continuation_from_list(conts)
-                }
-            }
-            return page
-        }
+priv fn filtered_search_body(query: str, filter: SearchFilter) -> str {
+    if filter_params(filter) is .Some(params) {
+        request_body(.None, [("query", query.clone()), ("params", params)])
+    } else {
+        request_body(.None, [("query", query.clone())])
     }
-    if field(root, "onResponseReceivedActions") is .Some(actions) {
-        for i in 0..std.json.Value.len(actions) {
-            let .Some(action) = element(actions, i) else { continue }
-            let .Some(append) = field(action, "appendContinuationItemsAction") else { continue }
-            let .Some(items) = field(append, "continuationItems") else { continue }
-            for j in 0..std.json.Value.len(items) {
-                let .Some(item) = element(items, j) else { continue }
-                parse_filtered_item(item, filter, mut page.results)
-            }
-            if trailing_continuation(items) is .Some(t) {
-                page.continuation = .Some(t)
-            }
-        }
-        return page
-    }
-    if field(root, "contents") is .Some(contents) {
-        if field(contents, "tabbedSearchResultsRenderer") is .Some(tabbed) {
-            if field(tabbed, "tabs") is .Some(tabs) {
-                if element(tabs, 0) is .Some(tab) {
-                    if field(tab, "tabRenderer") is .Some(tr) {
-                        if field(tr, "content") is .Some(content) {
-                            if field(content, "sectionListRenderer") is .Some(sl) {
-                                if field(sl, "contents") is .Some(sections) {
-                                    for i in 0..std.json.Value.len(sections) {
-                                        let .Some(section) = element(sections, i) else { continue }
-                                        if process_search_section(section, filter, mut page.results) is .Some(t) {
-                                            page.continuation = .Some(t)
-                                        }
-                                    }
-                                }
-                                if page.continuation.is_none() {
-                                    if field(sl, "continuations") is .Some(conts) {
-                                        page.continuation = continuation_from_list(conts)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    page
 }
 
-priv fn fetch_filtered_full(
+priv fn search_with(session: Option<ytm.auth.Session>, query: str) -> (ytm.model.SearchResults, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let reply = send("search", filtered_search_body(query, .Top), session)?
+    let meta = reply.meta
+    let results = parse_search_response(query, reply.text)?
+    let songs: Vec<ytm.model.Track> = try {
+        let more = send("search", filtered_search_body(query, .Songs), session)?
+        absorb_meta(mut meta, more.meta)
+        parse_search_response(query, more.text)?.songs
+    } catch {
+        Error.Transport { .. } | Error.Status { .. } | Error.Parse { .. } => [],
+        err => fail err,
+    }
+    if songs.len() > 0 { results.songs = songs }
+    (results, meta)
+}
+
+pub fn search(query: str) -> ytm.model.SearchResults needs { http.Client, std.sys.Clock } fails { Error } {
+    search_with(.None, query)?.0
+}
+
+pub fn search_signed_in_meta(
+    session: ytm.auth.Session,
     query: str,
-    filter: SearchFilter,
-    continuation: Option<str>,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (SearchPage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("search", search_filter_body(query, filter, continuation), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let page = parse_search_filtered(query, filter, reply.text)?
-    prof_mark(mut prof, "parse")
-    (page, meta)
+) -> (ytm.model.SearchResults, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    search_with(.Some(session.clone()), query)?
 }
 
-priv fn append_filtered(
+/// Adds what a filtered search finds to a first page that shows none or few of that kind.
+priv fn fill_up(
     mut results: ytm.model.SearchResults,
     filter: SearchFilter,
-    query: str,
     session: Option<ytm.auth.Session>,
-    mut meta: SignedInMeta,
-    mut prof: Prof,
-) needs { http.Client, std.sys.Clock } {
-    let fetched: Option<(SearchPage, SignedInMeta)> = try {
-        Option.Some(fetch_filtered_full(query, filter, .None, session, mut prof)?)
+) needs { http.Client, std.sys.Clock } fails { Error } {
+    let found = try {
+        let reply = send("search", filtered_search_body(results.query, filter), session)?
+        parse_search_filtered(results.query, filter, reply.text)?.results
     } catch {
-        Error.Transport { .. } => Option.None,
-        Error.Status { .. } => Option.None,
-        Error.Parse { .. } => Option.None,
-        Error.Io { .. } => Option.None,
-        Error.Process { .. } => Option.None,
-        Error.Challenge { .. } => Option.None,
-        Error.NotPlayable { .. } => Option.None,
-        Error.NoStream { .. } => Option.None,
-        Error.Action { .. } => Option.None,
+        Error.Transport { .. } | Error.Status { .. } | Error.Parse { .. } => return,
+        err => fail err,
     }
-    if fetched is .Some(pair) {
-        let (page, more_meta) = pair
-        meta_absorb(mut meta, more_meta)
-        match filter {
-            .Songs => {
-                for track in page.results.songs {
-                    if results.songs.len() < 5 {
-                        push_unique_track(mut results.songs, track.clone())
-                    }
-                }
-            }
-            .Albums => {
-                for coll in page.results.albums {
-                    push_unique_collection(mut results.albums, coll.clone())
-                }
-            }
-            .Artists => {
-                for artist in page.results.artists {
-                    push_unique_artist(mut results.artists, artist.clone())
-                }
-            }
-            .CommunityPlaylists => {
-                for coll in page.results.playlists {
-                    push_unique_collection(mut results.playlists, coll.clone())
-                }
-            }
-            _ => (),
-        }
-    }
+    for track in found.songs { if results.songs.len() < TOP_SONGS { push_unique_track(mut results.songs, track.clone()) } }
+    for album in found.albums { push_unique_collection(mut results.albums, album.clone()) }
+    for artist in found.artists { push_unique_artist(mut results.artists, artist.clone()) }
+    for playlist in found.playlists { push_unique_collection(mut results.playlists, playlist.clone()) }
 }
 
-priv fn search_filter_full(
+priv fn search_page(
     session: Option<ytm.auth.Session>,
     query: str,
     filter: SearchFilter,
     continuation: Option<str>,
-    mut prof: Prof,
-) -> (SearchPage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    if continuation is .Some(_) {
-        return fetch_filtered_full(query, filter, continuation, session, mut prof)?
-    }
-    if filter != .Top {
-        return fetch_filtered_full(query, filter, .None, session, mut prof)?
-    }
-    let reply = request_full("search", search_body(query), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let results = parse_search_response(query, reply.text)?
-    prof_mark(mut prof, "parse")
-    let root = parse_json(reply.text)?
-    let page = SearchPage { results: results, continuation: search_continuation_from_root(root) }
-    let need_tracks = page.results.songs.len() < 5
-    let need_albums = page.results.albums.len() == 0
-    let need_artists = page.results.artists.len() == 0
-    let need_playlists = page.results.playlists.len() == 0
-    if need_tracks {
-        append_filtered(mut page.results, .Songs, query, session, mut meta, mut prof)
-    }
-    if need_albums {
-        append_filtered(mut page.results, .Albums, query, session, mut meta, mut prof)
-    }
-    if need_artists {
-        append_filtered(mut page.results, .Artists, query, session, mut meta, mut prof)
-    }
-    if need_playlists {
-        append_filtered(mut page.results, .CommunityPlaylists, query, session, mut meta, mut prof)
-    }
-    (page, meta)
-}
-
-priv fn search_filter_impl(
-    session: Option<ytm.auth.Session>,
-    query: str,
-    filter: SearchFilter,
-    continuation: Option<str>,
-    mut prof: Prof,
 ) -> SearchPage needs { http.Client, std.sys.Clock } fails { Error } {
-    search_filter_full(session, query, filter, continuation, mut prof)?.0
+    if continuation is .Some(token) {
+        return parse_search_filtered(query, filter, send("search", request_body(.None, [("continuation", token.clone())]), session)?.text)?
+    }
+    let page = parse_search_filtered(query, filter, send("search", filtered_search_body(query, filter), session)?.text)?
+    if filter == .Top {
+        if page.results.songs.len() < TOP_SONGS { fill_up(mut page.results, .Songs, session)? }
+        if page.results.albums.len() == 0 { fill_up(mut page.results, .Albums, session)? }
+        if page.results.artists.len() == 0 { fill_up(mut page.results, .Artists, session)? }
+        if page.results.playlists.len() == 0 { fill_up(mut page.results, .CommunityPlaylists, session)? }
+    }
+    page
 }
 
 pub fn search_filter(query: str, filter: SearchFilter, continuation: Option<str>) -> SearchPage needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    search_filter_impl(.None, query, filter, continuation, mut prof)?
+    search_page(.None, query, filter, continuation)?
 }
 
 pub fn search_filter_signed_in(
@@ -544,6 +291,5 @@ pub fn search_filter_signed_in(
     filter: SearchFilter,
     continuation: Option<str>,
 ) -> SearchPage needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    search_filter_impl(.Some(session.clone()), query, filter, continuation, mut prof)?
+    search_page(.Some(session.clone()), query, filter, continuation)?
 }

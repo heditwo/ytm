@@ -1,3 +1,4 @@
+/// Finds the audio URL of a track.
 namespace ytm.innertube
 
 @derive(Eq, Show, Copy)
@@ -14,154 +15,10 @@ pub struct StreamResult {
     pub logged_in: Option<bool> = .None
 }
 
-priv const EXPIRY_MARGIN_SECS: u64 = 300
 priv const DEFAULT_LIFETIME_SECS: u64 = 6 * 60 * 60
-/// Caps an absurd server expiresInSeconds before adding it to the clock.
-priv const MAX_LIFETIME_SECS: u64 = 7 * 24 * 60 * 60
-priv const YTDLP_LIFETIME_SECS: u64 = 60 * 60
-priv const PROBE_RANGE: str = "bytes=1048576-1114111"
-priv const PLAYER_CHECK_INTERVAL_SECS: u64 = 30 * 60
-/// A prepared player keeps working after YouTube releases the next one, so tracks use it while
-/// `warm_player` prepares the new one.
-priv const PLAYER_MAX_AGE_SECS: u64 = 2 * 24 * 60 * 60
-priv const VISITOR_MAX_AGE_SECS: u64 = 24 * 60 * 60
-priv const KEEP_PLAYERS: u64 = 3
 priv const VISITOR_ATTEMPTS: u64 = 6
 
-priv struct Player {
-    id: str,
-    sts: u32,
-}
-
-priv struct Format {
-    url: str,
-    sig_challenge: Option<str>,
-    sig_param: str,
-}
-
-priv fn players_dir() -> str needs { std.sys.Env } {
-    let d = ytm.platform.cache_dir()
-    "$d/players"
-}
-
-@derive(std.Json, std.Default)
-priv struct VisitorState {
-    pub visitor: str = ""
-    /// Kept for old visitor.json files; range limits are per track and checked by validate().
-    pub range_ok: bool = false
-    pub saved_at: u64 = 0
-    /// Until then, player requests must not use a kept connection.
-    pub avoid_kept_until: u64 = 0
-}
-
-priv fn visitor_fresh(s: VisitorState, now: u64) -> bool {
-    s.visitor.len() > 0 && now >= s.saved_at && now - s.saved_at < VISITOR_MAX_AGE_SECS
-}
-
-priv fn visitor_path(kind: str) -> str needs { std.sys.Env } {
-    let d = ytm.platform.cache_dir()
-    if kind == "web" { "$d/web_visitor.json" } else { "$d/visitor.json" }
-}
-
-priv fn set_visitor(kind: str, s: VisitorState) needs { std.sys.Fs, std.sys.Env } {
-    let path = visitor_path(kind)
-    let text = std.json.encode(s)
-    let _ = ytm.platform.try_write_private(path, text)
-}
-
-priv fn get_visitor(kind: str) -> VisitorState needs { std.sys.Fs, std.sys.Env } {
-    let path = visitor_path(kind)
-    let text: Option<str> = try {
-        Option.Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } => Option.None,
-        std.Malformed { .. } => Option.None,
-    }
-    if text is .Some(t) {
-        let parsed: Option<VisitorState> = try {
-            Option.Some(std.json.decode<VisitorState>(t)?)
-        } catch {
-            std.json.Bad { .. } => Option.None,
-        }
-        if parsed is .Some(s) {
-            return s
-        }
-    }
-    VisitorState { visitor: "", range_ok: false, saved_at: 0 }
-}
-
-priv fn player_current_path() -> str needs { std.sys.Env } {
-    let d = ytm.platform.cache_dir()
-    "$d/player_current"
-}
-
-priv fn set_player_current(id: str, checked_at: u64) needs { std.sys.Fs, std.sys.Env } {
-    let path = player_current_path()
-    let text = "$id\n$checked_at\n"
-    let _ = ytm.platform.try_write_private(path, text)
-}
-
-/// The last player version, unless it was checked more than `max_age` seconds ago.
-priv fn fresh_player_current(now: u64, max_age: u64) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    let path = player_current_path()
-    let text: Option<str> = try {
-        Option.Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } => Option.None,
-        std.Malformed { .. } => Option.None,
-    }
-    if text is .Some(t) {
-        if t.len() > 256u64 { return Option.None }
-        let lines = t.lines()
-        if lines.len() >= 2 {
-            let id = lines[0].trim()
-            if valid_player_id(id) {
-                if parse_u64_opt(lines[1].trim()) is .Some(checked) {
-                    if now >= checked && now - checked < max_age {
-                        return Option.Some(id.clone())
-                    }
-                }
-            }
-        }
-    }
-    Option.None
-}
-
-priv fn find_opt(s: str, needle: str) -> Option<u64> {
-    try {
-        .Some(s.find(needle)?)
-    } catch {
-        NotFound {} => .None,
-    }
-}
-
-priv fn parse_digits_u32(s: str, start: u64) -> Option<u32> {
-    let out = ""
-    let i = start
-    while i < s.len() {
-        let b = s.byte(i)
-        if !std.text.is_ascii_digit(b) { break }
-        out.push_byte(b & 127)
-        i += 1
-    }
-    if out.len() == 0 { return .None }
-    let .Some(n) = parse_u64_opt(out) else { return .None }
-    if n > 4294967295 { return .None }
-    .Some(n.to_u32())
-}
-
-priv fn valid_player_id(id: str) -> bool {
-    if id.len() != 8u64 { return false }
-    let i = 0u64
-    while i < id.len() {
-        let b = id.byte(i)
-        if !std.text.is_ascii_alnum(b) { return false }
-        i += 1
-    }
-    true
-}
-
-pub fn valid_video_id(id: str) -> bool {
+priv fn valid_video_id(id: str) -> bool {
     if id.len() == 0u64 || id.len() > 64u64 { return false }
     let i = 0u64
     while i < id.len() {
@@ -173,618 +30,33 @@ pub fn valid_video_id(id: str) -> bool {
     true
 }
 
-pub fn parse_player_id(iframe_api: str) -> Option<str> {
-    let marker = "\\/s\\/player\\/"
-    let .Some(idx) = find_opt(iframe_api, marker) else { return .None }
-    let start = idx + marker.len()
-    let out = ""
-    let i = start
-    while i < iframe_api.len() && out.len() < 8 {
-        let b = iframe_api.byte(i)
-        if !std.text.is_ascii_alnum(b) { break }
-        out.push_byte(b & 127)
-        i += 1
-    }
-    if out.len() == 8 { .Some(out) } else { .None }
+/// A stream from YouTube itself.
+priv struct Resolved {
+    stream: ytm.model.Stream
+    challenged: bool
+    meta: SignedInMeta = SignedInMeta {}
 }
 
-pub fn signature_timestamp(player: str) -> Option<u32> {
-    if find_opt(player, "signatureTimestamp:") is .Some(idx) {
-        return parse_digits_u32(player, idx + "signatureTimestamp:".len())
-    }
-    if find_opt(player, "signatureTimestamp=") is .Some(idx) {
-        return parse_digits_u32(player, idx + "signatureTimestamp=".len())
-    }
-    .None
-}
-
-priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-}
-
-priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
-    if st.kind == .Dir { return false }
-    st.mode & 0o111 != 0
-}
-
-priv fn helper_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    if std.os.target() is .Windows {
-        return ytm.platform.find_windows_program(ytm.platform.exe_dir(), name)
-    }
-    if ytm.platform.exe_dir() is .Some(dir) {
-        let bundled = "$dir/$name"
-        if is_executable(bundled) { return .Some(bundled) }
-    }
-    let path_env = std.sys.Env.var("PATH") ?? ""
-    for part in path_env.split(":") {
-        let d = part.trim()
-        if d.len() == 0 || !d.starts_with("/") { continue }
-        let candidate = "$d/$name"
-        if is_executable(candidate) { return .Some(candidate) }
-    }
-    .None
-}
-
-priv fn prune_players(dir: str, keep_id: str) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
-    let files: Vec<(i64, str)> = []
-    for e in entries {
-        if e.kind != .File { continue }
-        if e.name == "solve.js" || e.name.starts_with("preprocess-") {
-            let stale = "$dir/${e.name}"
-            let _ = try { std.sys.Fs.remove(stale)?; true } catch { std.sys.IoError { .. } => false }
-            continue
-        }
-        if e.name.ends_with(".js") {
-            let path = "$dir/${e.name}"
-            let ns: i64 = try {
-                let st = std.sys.Fs.stat(path)?
-                st.modified.ns
-            } catch {
-                std.sys.IoError { .. } => 0i64,
-            }
-            files.push((ns, e.name.clone()))
-        }
-    }
-    for i in 0..files.len() {
-        for j in i + 1..files.len() {
-            if files[j].0 > files[i].0 {
-                let a = files[i].clone()
-                files[i] = files[j].clone()
-                files[j] = a
-            }
-        }
-    }
-    for i in 0..files.len() {
-        if i < KEEP_PLAYERS { continue }
-        let name = files[i].1.clone()
-        if name.len() <= 3u64 { continue }
-        let stem = name[0..name.len() - 3u64].clone()
-        if stem == keep_id { continue }
-        let js = "$dir/$name"
-        let sts = "$dir/$stem.sts"
-        let _ = try { std.sys.Fs.remove(js)?; true } catch { std.sys.IoError { .. } => false }
-        let _ = try { std.sys.Fs.remove(sts)?; true } catch { std.sys.IoError { .. } => false }
-    }
-}
-
-/// A known player version. Its solver code can still be missing.
-priv fn cached_player(dir: str, id: str) -> Option<Player> needs { std.sys.Fs } {
-    let text = try {
-        std.sys.Fs.read_text("$dir/$id.sts")?
-    } catch {
-        std.sys.IoError { .. } => return .None,
-        std.Malformed { .. } => return .None,
-    }
-    let sts = parse_u64_opt(text.trim()) ?? return .None
-    if sts > 4294967295u64 { return .None }
-    .Some(Player { id: id.clone(), sts: sts.to_u32() })
-}
-
-/// Prepares everything a first track needs: the current player, its loaded solver and a visitor ID.
-/// The app calls this at startup and then every half hour, because a new player version takes 4 to 40 s
-/// to prepare. Tracks keep using the previous version until the new one is ready.
-pub fn warm_player() needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
-    let prof = prof_start()
-    let _ = try {
-        let now = ytm.platform.unix_secs()
-        let id = fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) ?? latest_player_id()?
-        let player = known_player(id)?
-        prof_mark(mut prof, "player")
-        prepare_solver(player)?
-        prof_mark(mut prof, "preprocess")
-        if fresh_player_current(now, PLAYER_CHECK_INTERVAL_SECS) is .None { set_player_current(id, now) }
-        let _ = ytm.js.Solver.warm(player.id, solver_path(player.id))
-        prof_mark(mut prof, "solver")
-        if !visitor_fresh(get_visitor("visionos"), ytm.platform.unix_secs()) {
-            set_visitor("visionos", VisitorState { visitor: fresh_visitor()?, range_ok: false, saved_at: ytm.platform.unix_secs() })
-        }
-        prof_mark(mut prof, "visitor")
-        true
-    } catch {
-        _ => false,
-    }
-    prof_trace("warm", prof)
-}
-
-priv fn latest_player_id() -> str needs { http.Client } fails { Error } {
-    let iframe = get_text("https://www.youtube.com/iframe_api", BROWSER_UA)?
-    let id = parse_player_id(iframe) ?? fail Error.Challenge { detail: "no player version" }
-    if !valid_player_id(id) { fail Error.Challenge { detail: "bad player id" } }
-    id
-}
-
-priv fn solver_path(id: str) -> str needs { std.sys.Env } { "${players_dir()}/$id.js" }
-
-/// Whether signed-in streams, which always carry challenges, can be answered without preparing first.
-priv fn solver_ready() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && file_exists(solver_path(id))
-}
-
-/// The player version for a request. Signed-out streams need nothing else from the player.
-priv fn load_player_impl(mut prof: Prof) -> Player needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
-    if fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && cached_player(players_dir(), id) is .Some(hit) {
-        prof_mark(mut prof, "player_cache")
-        return hit
-    }
-    let id = latest_player_id()?
-    let player = known_player(id)?
-    set_player_current(id, ytm.platform.unix_secs())
-    prof_mark(mut prof, "player_fetch")
-    player
-}
-
-priv fn player_script(id: str) -> str needs { http.Client } fails { Error } {
-    get_text("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js", BROWSER_UA)?
-}
-
-priv fn known_player(id: str) -> Player needs { http.Client, std.sys.Fs, std.sys.Env } fails { Error } {
-    let dir = players_dir()
-    if cached_player(dir, id) is .Some(hit) { return hit }
-    let sts = signature_timestamp(player_script(id)?) ?? fail Error.Challenge { detail: "no signature timestamp" }
-    if !ytm.platform.try_write_private("$dir/$id.sts", "$sts") { fail Error.Io { detail: "write player sts" } }
-    Player { id: id.clone(), sts: sts }
-}
-
-/// Makes the solver code of a player once; a second caller waits for the first one's result.
-priv fn prepare_solver(player: Player) needs { http.Client, std.sys.Fs, std.sys.Env, ytm.js.Solver } fails { Error } {
-    let path = solver_path(player.id)
-    if file_exists(path) { return }
-    let dir = players_dir()
-    ytm.platform.ensure_private_dir(dir) catch { std.sys.IoError { .. } => fail Error.Io { detail: "player folder" } }
-    try {
-        std.sys.Fs.with_lock("$dir/prepare.lock", .Exclusive, || {
-            if !file_exists(path) {
-                let script = player_script(player.id)?
-                let code = ytm.js.Solver.prepare(script) catch {
-                    ytm.js.JsError { message } => fail Error.Challenge { detail: message },
-                }
-                if !ytm.platform.try_write_private(path, code) { fail Error.Io { detail: "write player code" } }
-                prune_players(dir, player.id)
-            }
-        })?
-    } catch {
-        std.sys.IoError { .. } => fail Error.Io { detail: "lock player folder" },
-        err => fail err,
-    }
-}
-
-/// The current player version, without its solver.
-pub fn load_player() -> Player needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    load_player_impl(mut prof)?
-}
-
-priv fn solve_challenges(player: Player, n: Option<str>, sig: Option<str>) -> (Option<str>, Option<str>) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.js.Solver } fails { Error } {
-    if n is .None && sig is .None {
-        return (.None, .None)
-    }
-    prepare_solver(player)?
-    ytm.js.Solver.solve(player.id, solver_path(player.id), n, sig) catch {
-        ytm.js.JsError { message } => fail Error.Challenge { detail: message },
-    }
-}
-
-priv fn hex_val(b: u8) -> i32 {
-    if b >= 48 && b <= 57 { return (b - 48).to_i32() }
-    if b >= 65 && b <= 70 { return (b - 55).to_i32() }
-    if b >= 97 && b <= 102 { return (b - 87).to_i32() }
-    -1
-}
-
-priv fn percent_decode(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let i = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == 43 {
-            out.push_byte(32)
-            i += 1
-        } else if b == 37 && i + 2 < s.len() {
-            let hi = hex_val(s.byte(i + 1))
-            let lo = hex_val(s.byte(i + 2))
-            if hi >= 0 && lo >= 0 {
-                out.push_byte((hi * 16 + lo).to_u8())
-                i += 3
-            } else {
-                out.push_byte(b)
-                i += 1
-            }
-        } else {
-            out.push_byte(b)
-            i += 1
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-priv fn is_unreserved(b: u8) -> bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
-}
-
-priv fn percent_encode(s: str) -> str {
-    let hexchars = "0123456789ABCDEF"
-    let out = ""
-    let i = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        if is_unreserved(b) {
-            std.text.push_byte(mut out, b & 127)
-        } else {
-            std.text.push_byte(mut out, 37)
-            std.text.push_byte(mut out, hexchars.byte((b >> 4).to_u64()) & 127)
-            std.text.push_byte(mut out, hexchars.byte((b & 15).to_u64()) & 127)
-        }
-        i += 1
-    }
-    out
-}
-
-priv fn form_field(cipher: str, name: str) -> Option<str> {
-    for pair in cipher.split("&") {
-        let .Some(eq) = find_opt(pair, "=") else { continue }
-        let k: view str = pair[0..eq]
-        if k == name {
-            let v: view str = pair[eq + 1..pair.len()]
-            return .Some(percent_decode(v))
-        }
-    }
-    .None
-}
-
-priv fn format_from_view(fmt: std.json.Value) -> Option<Format> {
-    if field(fmt, "url") is .Some(u) {
-        let url = str_of(u)
-        if url.len() > 0 {
-            return .Some(Format { url: url, sig_challenge: .None, sig_param: "signature" })
-        }
-    }
-    let .Some(cv) = field(fmt, "signatureCipher") else { return .None }
-    let cipher = str_of(cv)
-    let .Some(url) = form_field(cipher, "url") else { return .None }
-    let .Some(s) = form_field(cipher, "s") else { return .None }
-    let sp = form_field(cipher, "sp") ?? "signature"
-    .Some(Format { url: url, sig_challenge: .Some(s), sig_param: sp })
-}
-
-priv fn find_query_param(url: str, name: str) -> Option<str> {
-    let .Some(q) = find_opt(url, "?") else { return .None }
-    let query: str = url[q + 1..url.len()].clone()
-    let stop = find_opt(query, "#") ?? query.len()
-    let q2: str = query[0..stop].clone()
-    for pair in q2.split("&") {
-        let .Some(eq) = find_opt(pair, "=") else { continue }
-        let k = pair[0..eq]
-        if k == name {
-            let v = pair[eq + 1..pair.len()]
-            return .Some(percent_decode(v))
-        }
-    }
-    .None
-}
-
-priv fn answer_url(
-    url: str,
-    n_answer: Option<str>,
-    sig_param: Option<str>,
-    sig_answer: Option<str>,
-) -> str {
-    let .Some(q) = find_opt(url, "?") else {
-        if sig_param is .Some(sp) && sig_answer is .Some(sa) {
-            return "$url?$sp=${percent_encode(sa)}"
-        }
-        return url.clone()
-    }
-    let base: str = url[0..q].clone()
-    let query: str = url[q + 1..url.len()].clone()
-    let out = ""
-    out.push(base)
-    out.push("?")
-    let added = false
-    for pair in query.split("&") {
-        if pair.len() == 0 { continue }
-        let eq = find_opt(pair, "=")
-        let key = if eq is .Some(e) { pair[0..e] } else { pair[0..pair.len()] }
-        let replaced = false
-        if key == "n" && n_answer is .Some(na) {
-            if added { out.push("&") }
-            out.push("n=")
-            out.push(percent_encode(na))
-            replaced = true
-        } else {
-            if added { out.push("&") }
-            out.push(pair)
-        }
-        if replaced || pair.len() > 0 { added = true }
-    }
-    if sig_param is .Some(sp) && sig_answer is .Some(sa) {
-        if added { out.push("&") }
-        out.push(sp)
-        out.push("=")
-        out.push(percent_encode(sa))
-    }
-    out
-}
-
-priv fn format_challenged(fmt: Format) -> bool {
-    find_query_param(fmt.url, "n") is .Some(_) || fmt.sig_challenge is .Some(_)
-}
-
-priv fn answer_format(player: Player, fmt: Format, mut prof: Prof) -> str needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    let n_ch = find_query_param(fmt.url, "n")
-    let sig_ch = fmt.sig_challenge
-    if n_ch is .None && sig_ch is .None {
-        return fmt.url.clone()
-    }
-    let (n_ans, sig_ans) = solve_challenges(player, n_ch, sig_ch)?
-    prof_mark(mut prof, "solve")
-    let sig_param: Option<str> = if sig_ch is .Some(_) { .Some(fmt.sig_param.clone()) } else { .None }
-    answer_url(fmt.url, n_ans, sig_param, sig_ans)
-}
-
-priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
-    if b > 18446744073709551615u64 - a { 18446744073709551615u64 } else { a + b }
-}
-
-priv fn stream_from_response(url: str, response: std.json.Value, user_agent: str, valid_secs: u64) -> ytm.model.Stream needs { std.sys.Clock } {
-    let loudness: f64 = 0.0
-    if field(response, "playerConfig") is .Some(pc) {
-        if field(pc, "audioConfig") is .Some(ac) {
-            if field(ac, "loudnessDb") is .Some(lv) {
-                let v = std.json.Value.as_f64(lv) ?? 0.0
-                if std.f64.is_finite(v) && v > 0.0 { loudness = v }
-            }
-        }
-    }
-    let lifetime = valid_secs
-    if field(response, "streamingData") is .Some(sd) {
-        if field_str(sd, "expiresInSeconds") is .Some(es) {
-            if parse_u64_opt(es.trim()) is .Some(v) { lifetime = v }
-        }
-    }
-    let adjusted = if lifetime > EXPIRY_MARGIN_SECS { lifetime - EXPIRY_MARGIN_SECS } else { 0u64 }
-    let capped = if adjusted > MAX_LIFETIME_SECS { MAX_LIFETIME_SECS } else { adjusted }
-    let expires_at = saturating_add_u64(ytm.platform.unix_secs(), capped)
-    ytm.model.Stream {
-        url: url.clone(),
-        user_agent: .Some(user_agent.clone()),
-        gain_db: -loudness,
-        expires_at: expires_at,
-    }
-}
-
-priv fn preferred_audio_rank(itag: u64, quality: ytm.model.AudioQuality) -> Option<u64> {
-    match quality {
-        .High => if itag == 774u64 { .Some(0u64) } else if itag == 141u64 { .Some(1u64) } else { .None },
-        .Normal => if itag == 251u64 { .Some(0u64) } else if itag == 140u64 { .Some(1u64) } else { .None },
-        .DataSaver => if itag == 249u64 { .Some(0u64) } else if itag == 250u64 { .Some(1u64) } else { .None },
-        .Auto => .None,
-    }
-}
-
-priv fn pick_audio_format(streaming: std.json.Value, quality: ytm.model.AudioQuality) -> Option<Format> {
-    let .Some(formats) = field(streaming, "adaptiveFormats") else { return .None }
-    let has_pref = false
-    let pref_rank: u64 = 0
-    let pref = Format { url: "", sig_challenge: .None, sig_param: "signature" }
-    let has_best = false
-    let best = Format { url: "", sig_challenge: .None, sig_param: "signature" }
-    let best_bitrate: u64 = if quality is .DataSaver { std.u64.MAX } else { 0u64 }
-    for i in 0..std.json.Value.len(formats) {
-        let .Some(fmt) = element(formats, i) else { continue }
-        let mime = field_str(fmt, "mimeType") ?? ""
-        if !mime.starts_with("audio/") { continue }
-        let bitrate = field_u64(fmt, "bitrate") ?? if quality is .DataSaver { std.u64.MAX } else { 0u64 }
-        let itag = field_u64(fmt, "itag") ?? 0
-        let .Some(parsed) = format_from_view(fmt) else { continue }
-        if preferred_audio_rank(itag, quality) is .Some(rank) {
-            if !has_pref || rank < pref_rank {
-                has_pref = true
-                pref_rank = rank
-                pref = parsed.clone()
-            }
-        }
-        let better = if quality is .DataSaver { bitrate < best_bitrate } else { bitrate > best_bitrate }
-        if !has_best || better {
-            has_best = true
-            best = parsed
-            best_bitrate = bitrate
-        }
-    }
-    if has_pref { .Some(pref) }
-    else if has_best { .Some(best) }
-    else { .None }
-}
-
-priv fn playable_format(response: std.json.Value, video_id: str, quality: ytm.model.AudioQuality) -> Format fails { Error } {
-    let .Some(status) = field(response, "playabilityStatus") else {
-        fail Error.NotPlayable { reason: "missing playability status" }
-    }
-    let status_code = field_str(status, "status") ?? ""
-    if status_code != "OK" {
-        let reason = field_str(status, "reason") ?? status_code
-        fail Error.NotPlayable { reason: reason }
-    }
-    let .Some(streaming) = field(response, "streamingData") else {
-        fail Error.NoStream { id: video_id.clone(), reason: "no streaming data" }
-    }
-    let .Some(fmt) = pick_audio_format(streaming, quality) else {
-        fail Error.NoStream { id: video_id.clone(), reason: "no audio formats" }
-    }
-    fmt
-}
-
-priv fn last_byte_range(url: str) -> str {
-    if find_query_param(url, "clen") is .Some(raw) {
-        if parse_u64_opt(raw.trim()) is .Some(total) {
-            if total > 1u64 {
-                let last = total - 1u64
-                return "bytes=$last-$last"
-            }
-        }
-    }
-    PROBE_RANGE.clone()
-}
-
-priv fn probe_status_checked(url: str, ua: str, range: str) -> u16 needs { http.Client } fails { Error } {
-    let res = get_response(url, ua, .Some(range.clone()))?
-    res.status
-}
-
-priv fn probe_status(url: str, ua: str, range: str) -> Option<u16> needs { http.Client } {
-    let status: Option<u16> = try {
-        .Some(probe_status_checked(url, ua, range)?)
-    } catch {
-        err => {
-            let detail = std.text.show(err)
-            if detail.len() == 0 { Option.None } else { Option.None }
-        },
-    }
-    status
-}
-
-/// Checks that a stream URL serves a range at its end. Meant for background use, not resolve.
-pub fn validate(stream: ytm.model.Stream) -> bool needs { http.Client } {
-    let ua = match stream.user_agent {
-        Option.Some(v) => v,
-        Option.None => BROWSER_UA.clone(),
-    }
-    let range = last_byte_range(stream.url)
-    let first = probe_status(stream.url, ua, range)
-    if first == Option.Some(206u16) { return true }
-    if first == Option.Some(416u16) && range != PROBE_RANGE {
-        return probe_status(stream.url, ua, PROBE_RANGE) == Option.Some(206u16)
-    }
-    false
-}
-
-priv fn fresh_visitor() -> str needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("browse", browse_body_id("FEmusic_liked_playlists"), .None)?
-    let root = parse_json(reply.text)?
-    let .Some(rc) = field(root, "responseContext") else {
-        fail Error.Challenge { detail: "no response context for visitor" }
-    }
-    let .Some(vd) = field_str(rc, "visitorData") else {
-        fail Error.Challenge { detail: "no visitor data in response" }
-    }
-    if vd.len() == 0 {
-        fail Error.Challenge { detail: "empty visitor data" }
-    }
-    vd
-}
-
-priv fn response_visitor(response: std.json.Value) -> str {
-    if field(response, "responseContext") is .Some(rc) {
-        if field_str(rc, "visitorData") is .Some(v) {
-            return v
-        }
-    }
-    ""
-}
-
-priv fn post_json(url: str, body: str, headers: Vec<(str, str)>) -> (std.json.Value, SignedInMeta) needs { http.Client } fails { Error } {
-    let req = http.ClientRequest.post(url)
-    req = add_header(move req, "content-type", "application/json")?
-    for h in headers {
-        req = add_header(move req, h.0, h.1)?
-    }
-    req = req.with_json_body(body)
-    let res = execute_read(req)?
-    if !res.is_ok() {
-        fail Error.Status { status: res.status }
-    }
-    let set_cookies: Vec<str> = []
-    for h in res.headers.get_all("set-cookie") {
-        if h.len() > 0 { set_cookies.push(h.clone()) }
-    }
-    let text = try { res.text()? } catch { _ => fail Error.Transport { detail: "response body" } }
-    let meta = SignedInMeta { set_cookies: set_cookies.clone(), logged_in: sp_logged_in(text) }
-    let value = try {
-        std.json.Value.parse(text)?
-    } catch {
-        _ => fail Error.Parse { detail: "invalid player JSON" },
-    }
-    (value, meta)
-}
-
-priv fn player_visionos(video_id: str, sts: u32, visitor: str, new_connection: bool) -> std.json.Value needs { http.Client } fails { Error } {
-    let body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"$VISIONOS_VERSION\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":"
-    body.push(std.json.encode(VISIONOS_UA))
-    body.push(",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\",\"visitorData\":")
-    body.push(std.json.encode(visitor))
-    body.push("}},\"videoId\":")
-    body.push(std.json.encode(video_id))
-    body.push(",\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":")
-    body.push("$sts")
-    body.push(",\"html5Preference\":\"HTML5_PREF_WANTS\"}},\"contentCheckOk\":true,\"racyCheckOk\":true}")
-    let headers: Vec<(str, str)> = [
-        ("user-agent", VISIONOS_UA),
-        ("accept", "*/*"),
-        ("accept-language", "en-US,en;q=0.9"),
-        ("accept-encoding", "identity"),
-        ("origin", "https://www.youtube.com"),
-        ("x-youtube-client-name", "101"),
-        ("x-youtube-client-version", VISIONOS_VERSION),
-        ("x-goog-visitor-id", visitor.clone()),
-    ]
-    if new_connection { headers.push(("connection", "close")) }
-    let (value, _) = post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers)?
-    value
-}
-
-priv fn player_web(
-    session: ytm.auth.Session,
+/// Makes the stream of a player reply and keeps the visitor id for the next track.
+priv fn use_player_reply(
+    reply: Reply,
+    player: Player,
     video_id: str,
-    sts: u32,
-    visitor: str,
-) -> (std.json.Value, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let body = "{\"context\":"
-    body.push(context_json(.Some(visitor.clone())))
-    body.push(",\"videoId\":")
-    body.push(std.json.encode(video_id))
-    body.push(",\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":")
-    body.push("$sts")
-    body.push(",\"html5Preference\":\"HTML5_PREF_WANTS\"}},\"contentCheckOk\":true,\"racyCheckOk\":true}")
-    let headers: Vec<(str, str)> = [
-        ("user-agent", BROWSER_UA),
-        ("origin", ORIGIN),
-        ("referer", "https://music.youtube.com/"),
-        ("x-youtube-client-name", "67"),
-        ("x-youtube-client-version", CLIENT_VERSION),
-        ("cookie", session.cookie_header.clone()),
-        ("x-origin", ORIGIN),
-        ("x-goog-visitor-id", visitor.clone()),
-    ]
-    if session.auth_user is .Some(user) { headers.push(("x-goog-authuser", user.clone())) }
-    if session.page_id is .Some(page) { headers.push(("x-goog-pageid", page.clone())) }
-    let maybe_auth = ytm.auth.authorization(session, ORIGIN, ytm.platform.unix_secs())
-    if maybe_auth is .Some(auth) {
-        let all = headers.clone()
-        all.push(("authorization", auth))
-        return post_json("https://music.youtube.com/youtubei/v1/player?prettyPrint=false", body, all)?
-    }
-    post_json("https://music.youtube.com/youtubei/v1/player?prettyPrint=false", body, headers)?
+    quality: ytm.model.AudioQuality,
+    user_agent: str,
+    visitor_kind: str,
+    move state: VisitorState,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let answered = root_visitor(open_json(reply.text)?) catch { _ => fail bad_json() }
+    let format = playable_format(reply.text, video_id, quality)?
+    let url = answer_format(player, format, mut prof)?
+    if answered is .Some(visitor) { state.visitor = visitor }
+    state.saved_at = ytm.platform.unix_secs()
+    set_visitor(visitor_kind, state)
+    let stream = stream_from_response(url, reply.text, user_agent, DEFAULT_LIFETIME_SECS)?
+    prof_mark(mut prof, "resolved")
+    Resolved { stream: stream, challenged: format_challenged(format), meta: reply.meta.clone() }
 }
 
 priv fn resolve_visionos(
@@ -793,32 +65,43 @@ priv fn resolve_visionos(
     fresh: bool,
     new_connection: bool,
     mut prof: Prof,
-) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let player = load_player_impl(mut prof)?
     let now = ytm.platform.unix_secs()
     let state = get_visitor("visionos")
-    let visitor = ""
     if !fresh && visitor_fresh(state, now) {
-        visitor = state.visitor
         prof_mark(mut prof, "visitor_cache")
     } else {
-        visitor = fresh_visitor()?
-        state.visitor = visitor.clone()
+        state.visitor = fresh_visitor()?
         state.saved_at = now
         set_visitor("visionos", state)
         prof_mark(mut prof, "visitor_fetch")
     }
-    let response = player_visionos(video_id, player.sts, visitor, new_connection)?
+    let reply = player_visionos(video_id, player.sts, state.visitor, new_connection)?
     prof_mark(mut prof, "player_request")
-    let resp_vd = response_visitor(response)
-    let saved = if resp_vd.len() > 0 && resp_vd != visitor { resp_vd } else { visitor }
-    let fmt = playable_format(response, video_id, quality)?
-    let challenged = format_challenged(fmt)
-    let url = answer_format(player, fmt, mut prof)?
-    set_visitor("visionos", VisitorState { visitor: saved, range_ok: false, saved_at: ytm.platform.unix_secs(), avoid_kept_until: state.avoid_kept_until })
-    let stream = stream_from_response(url, response, VISIONOS_UA, DEFAULT_LIFETIME_SECS)
-    prof_mark(mut prof, "resolved")
-    (stream, challenged)
+    // A signed-out reply says nothing about the session.
+    reply.meta = SignedInMeta {}
+    use_player_reply(reply, player, video_id, quality, VISIONOS_UA, "visionos", move state, mut prof)?
+}
+
+priv fn resolve_web(
+    session: ytm.auth.Session,
+    video_id: str,
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+    let player = load_player_impl(mut prof)?
+    let state = get_visitor("web")
+    if !fresh && visitor_fresh(state, ytm.platform.unix_secs()) {
+        prof_mark(mut prof, "web_visitor_cache")
+    } else {
+        state.visitor = fresh_visitor()?
+        prof_mark(mut prof, "visitor_fetch")
+    }
+    let reply = player_web(session, video_id, player.sts, state.visitor)?
+    prof_mark(mut prof, "player_request")
+    use_player_reply(reply, player, video_id, quality, BROWSER_UA, "web", move state, mut prof)?
 }
 
 priv fn visitor_blocked(err: Error) -> bool {
@@ -840,13 +123,13 @@ priv fn resolve_signed_out(
     fresh: bool,
     must_validate: bool,
     mut prof: Prof,
-) -> (ytm.model.Stream, bool) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     let attempt: u64 = 1
     let fresh_visitor_next = fresh
     let new_connection = get_visitor("visionos").avoid_kept_until > ytm.platform.unix_secs()
     loop {
-        let found: Option<(ytm.model.Stream, bool)> = try {
-            Option.Some(resolve_visionos(video_id, quality, fresh_visitor_next, new_connection, mut prof)?)
+        let found: Option<Resolved> = try {
+            .Some(resolve_visionos(video_id, quality, fresh_visitor_next, new_connection, mut prof)?)
         } catch {
             err => {
                 if attempt >= VISITOR_ATTEMPTS || !visitor_blocked(err) { fail err }
@@ -861,7 +144,7 @@ priv fn resolve_signed_out(
             },
         }
         if found is .Some(r) {
-            if !must_validate || validate(r.0) { return r }
+            if !must_validate || validate(r.stream) { return r }
             set_visitor("visionos", VisitorState {})
             fresh_visitor_next = true
             if attempt >= VISITOR_ATTEMPTS {
@@ -872,146 +155,39 @@ priv fn resolve_signed_out(
     }
 }
 
-priv fn resolve_web(
-    session: ytm.auth.Session,
-    video_id: str,
-    quality: ytm.model.AudioQuality,
-    fresh: bool,
-    mut prof: Prof,
-) -> (ytm.model.Stream, bool, SignedInMeta) needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    let player = load_player_impl(mut prof)?
-    let now = ytm.platform.unix_secs()
-    let state = get_visitor("web")
-    let visitor = ""
-    if !fresh && visitor_fresh(state, now) {
-        visitor = state.visitor
-        prof_mark(mut prof, "web_visitor_cache")
-    } else {
-        visitor = fresh_visitor()?
-        prof_mark(mut prof, "visitor_fetch")
-    }
-    let (response, meta) = player_web(session, video_id, player.sts, visitor)?
-    prof_mark(mut prof, "player_request")
-    let resp_vd = response_visitor(response)
-    let saved = if resp_vd.len() > 0 && resp_vd != visitor { resp_vd } else { visitor }
-    let fmt = playable_format(response, video_id, quality)?
-    let challenged = format_challenged(fmt)
-    let url = answer_format(player, fmt, mut prof)?
-    set_visitor("web", VisitorState { visitor: saved, range_ok: false, saved_at: ytm.platform.unix_secs() })
-    let stream = stream_from_response(url, response, BROWSER_UA, DEFAULT_LIFETIME_SECS)
-    prof_mark(mut prof, "resolved")
-    (stream, challenged, meta)
+priv struct Unresolved {
+    detail: str
 }
 
-priv fn js_runtime_specs() -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let specs: Vec<str> = []
-    if helper_path("deno") is .Some(p) { specs.push("deno:$p") }
-    if helper_path("node") is .Some(p) { specs.push("node:$p") }
-    if helper_path("bun") is .Some(p) { specs.push("bun:$p") }
-    if std.os.target() is .Windows && helper_path("qjs") is .Some(p) { specs.push("quickjs:$p") }
-    specs
-}
-
-priv fn ytdlp_args(video_id: str, cookies: Option<str>, specs: Vec<str>) -> Vec<str> {
-    let args: Vec<str> = ["--format", "bestaudio", "--get-url", "--no-warnings", "--no-playlist"]
-    if specs.len() > 0 {
-        args.push("--no-js-runtimes")
-        for spec in specs {
-            args.push("--js-runtimes")
-            args.push(spec.clone())
-        }
-    }
-    if cookies is .Some(path) {
-        if path.len() > 0 {
-            args.push("--cookies")
-            args.push(path.clone())
-        }
-    }
-    args.push("https://music.youtube.com/watch?v=$video_id")
-    args
-}
-
-priv fn ytdlp_stream(
+/// Asks YouTube, as the session if there is one and else signed out.
+priv fn resolve_direct(
     video_id: str,
     session: Option<ytm.auth.Session>,
-) -> ytm.model.Stream needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
-    let .Some(program) = helper_path("yt-dlp") else {
-        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp not found" }
+    quality: ytm.model.AudioQuality,
+    fresh: bool,
+    must_validate: bool,
+    mut prof: Prof,
+) -> Resolved needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Unresolved } {
+    let .Some(s) = session else {
+        return resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch { err => fail Unresolved { detail: std.text.show(err) } }
     }
-    let cookies: Option<str> = if session is .Some(_) {
-        let path = ytm.auth.cookies_path()
-        if file_exists(path) { Option.Some(path) } else { Option.None }
-    } else { Option.None }
-    let args = ytdlp_args(video_id, cookies, js_runtime_specs())
-    let cmd = std.sys.command(program)
-    for a in args { std.sys.arg(mut cmd, a) }
-    std.sys.timeout(mut cmd, 30_000_000_000)
-    let out = try {
-        std.sys.run_bytes(cmd, 1_048_576)?
+    // Until the solver is prepared, a signed-out stream now beats a signed-in one in up to 40 s.
+    let ready = solver_ready()
+    if !ready {
+        let early: Option<Resolved> = try { .Some(resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?) } catch { _ => .None }
+        if early is .Some(hit) { return hit }
+    }
+    let web_error = try {
+        let hit = resolve_web(s, video_id, quality, fresh, mut prof)?
+        if !must_validate || validate(hit.stream) { return hit }
+        fail Error.NoStream { id: video_id.clone(), reason: "web stream failed validation" }
     } catch {
-        std.sys.IoError { .. } => fail Error.Process { detail: "could not run yt-dlp" },
+        err => std.text.show(err),
     }
-    let ok = match out.status {
-        .Code { code } => code == 0,
-        _ => false,
+    if !ready { fail Unresolved { detail: web_error } }
+    resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch {
+        err => fail Unresolved { detail: "web failed: $web_error; anon failed: ${std.text.show(err)}" },
     }
-    if !ok {
-        let stderr = std.text.from_utf8_lossy(out.stderr.view_of())
-        let note = stderr.trim()
-        if note.len() > 0 {
-            fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp failed: $note" }
-        }
-        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp failed" }
-    }
-    let text = try { std.text.from_utf8_slice(out.stdout.view_of())? } catch { _ => fail Error.Process { detail: "yt-dlp output" } }
-    let url = ""
-    for line in text.lines() {
-        let t = line.trim()
-        if t.len() > 0 {
-            url = t.clone()
-            break
-        }
-    }
-    if url.len() == 0 {
-        fail Error.NoStream { id: video_id.clone(), reason: "yt-dlp returned no URL" }
-    }
-    ytm.model.Stream {
-        url: url,
-        user_agent: .None,
-        gain_db: 0.0,
-        expires_at: saturating_add_u64(ytm.platform.unix_secs(), YTDLP_LIFETIME_SECS),
-    }
-}
-
-/// Saves a resolved URL for the next start. Callers do this after they hand the stream on: the write
-/// waits for the disk, which can take most of a second.
-pub fn cache_stream(video_id: str, s: ytm.model.Stream) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let path = url_cache_path()
-    let entry = UrlEntry {
-        url: s.url.clone(),
-        user_agent: s.user_agent.clone(),
-        gain_db: s.gain_db,
-        expires_at: s.expires_at,
-    }
-    let _ = try {
-        save_url(path, video_id, entry, ytm.platform.unix_secs())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
-priv fn cached_stream(video_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let path = url_cache_path()
-    if load_url(path, video_id, ytm.platform.unix_secs()) is .Some(entry) {
-        return Option.Some(ytm.model.Stream {
-            url: entry.url,
-            user_agent: entry.user_agent,
-            gain_db: entry.gain_db,
-            expires_at: entry.expires_at,
-        })
-    }
-    Option.None
 }
 
 priv fn stream_detailed_impl(
@@ -1022,79 +198,27 @@ priv fn stream_detailed_impl(
     must_validate: bool,
     mut prof: Prof,
 ) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
-    if !valid_video_id(video_id) {
-        fail Error.NoStream { id: video_id.clone(), reason: "invalid video id" }
-    }
+    if !valid_video_id(video_id) { fail Error.NoStream { id: video_id.clone(), reason: "invalid video id" } }
     if !fresh && cached_stream(video_id) is .Some(hit) {
         prof_mark(mut prof, "url_cache")
-        return StreamResult { stream: hit, path: .Cache, direct_error: .None, set_cookies: [] }
+        return StreamResult { stream: hit, path: .Cache }
     }
-    let direct_err = ""
-    let direct: Option<(ytm.model.Stream, bool, SignedInMeta)> = .None
-    if session is .Some(s) {
-        // Until the solver is prepared, a signed-out stream now beats a signed-in one in up to 40 s.
-        let ready = solver_ready()
-        if !ready {
-            direct = try {
-                let r = resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?
-                Option.Some((r.0, r.1, SignedInMeta { set_cookies: [], logged_in: .None }))
-            } catch { _ => Option.None }
+    let direct_error = try {
+        let hit = resolve_direct(video_id, session, quality, fresh, must_validate, mut prof)?
+        return StreamResult {
+            stream: hit.stream,
+            path: if hit.challenged { .Challenge } else { .Direct },
+            set_cookies: hit.meta.set_cookies,
+            logged_in: hit.meta.logged_in,
         }
-        let web: Option<(ytm.model.Stream, bool, SignedInMeta)> = if direct is .Some(_) { direct } else { try {
-            let r = resolve_web(s, video_id, quality, fresh, mut prof)?
-            if must_validate {
-                if !validate(r.0) {
-                    fail Error.NoStream { id: video_id.clone(), reason: "web stream failed validation" }
-                }
-            }
-            Option.Some(r)
-        } catch {
-            err => {
-                direct_err = std.text.show(err)
-                Option.None
-            },
-        } }
-        if web is .Some(r) {
-            direct = .Some(r)
-        } else if ready {
-            let anon: Option<(ytm.model.Stream, bool)> = try {
-                Option.Some(resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?)
-            } catch {
-                err => {
-                    let anon_err = std.text.show(err)
-                    direct_err = "web failed: $direct_err; anon failed: $anon_err"
-                    Option.None
-                },
-            }
-            if anon is .Some(r) {
-                direct = .Some((r.0, r.1, SignedInMeta { set_cookies: [], logged_in: .None }))
-            }
-        }
-    } else {
-        let anon: Option<(ytm.model.Stream, bool)> = try {
-            Option.Some(resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?)
-        } catch {
-            err => {
-                direct_err = std.text.show(err)
-                Option.None
-            },
-        }
-        if anon is .Some(r) {
-            direct = .Some((r.0, r.1, SignedInMeta { set_cookies: [], logged_in: .None }))
-        }
-    }
-    if direct is .Some(hit) {
-        let (stream, challenged, meta) = hit
-        let path: ResolvePath = if challenged { .Challenge } else { .Direct }
-        return StreamResult { stream: stream, path: path, direct_error: .None, set_cookies: meta.set_cookies, logged_in: meta.logged_in }
-    }
-    let fallback = try {
-        ytdlp_stream(video_id, session)?
     } catch {
-        err => fail Error.NoStream { id: video_id.clone(), reason: "direct failed: $direct_err; yt-dlp failed: ${std.text.show(err)}" },
+        Unresolved { detail } => detail,
+    }
+    let fallback = ytdlp_stream(video_id, session) catch {
+        err => fail Error.NoStream { id: video_id.clone(), reason: "direct failed: $direct_error; yt-dlp failed: ${std.text.show(err)}" },
     }
     prof_mark(mut prof, "ytdlp")
-    StreamResult { stream: fallback, path: .YtDlp, direct_error: .Some(direct_err), set_cookies: [] }
+    StreamResult { stream: fallback, path: .YtDlp, direct_error: .Some(direct_error) }
 }
 
 pub fn stream_detailed_with_quality(

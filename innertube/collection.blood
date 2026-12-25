@@ -1,3 +1,4 @@
+/// Playlists, albums and mixes, page by page.
 namespace ytm.innertube
 
 @derive(Eq)
@@ -17,22 +18,14 @@ pub struct CollectionPage {
     pub saved: bool = false
 }
 
-priv fn browse_body_id(browse_id: str) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"browseId\":")
-    body.push(std.json.encode(browse_id))
-    body.push("}")
-    body
+@derive(Eq)
+pub struct CollectionResult {
+    pub page: CollectionPage
+    pub continuation: Option<str> = .None
 }
 
-priv fn browse_body_continuation(token: str) -> str {
-    let body = "{\"context\":"
-    body.push(context_json(.None))
-    body.push(",\"continuation\":")
-    body.push(std.json.encode(token))
-    body.push("}")
-    body
+priv fn empty_page() -> CollectionPage {
+    CollectionPage { title: "", subtitle: "", cover: .None, tracks: [] }
 }
 
 priv fn normalize_browse_id(browse_id: str) -> str {
@@ -44,277 +37,129 @@ priv fn normalize_browse_id(browse_id: str) -> str {
     "VL$show"
 }
 
-priv fn section_list_from_tabs(tabs: std.json.Value) -> Option<view std.json.Value> {
-    if element(tabs, 0) is .Some(tab) {
-        if field(tab, "tabRenderer") is .Some(tr) {
-            if field(tr, "content") is .Some(content) {
-                return field(content, "sectionListRenderer")
+/// Adds the songs of a list, and returns the token of the next page if it is among them.
+priv fn read_tracks(mut items: std.json.Pull, mut page: CollectionPage) -> Option<str> fails { std.json.Bad } {
+    let token: Option<str> = .None
+    let inside = false
+    while next_item(mut items, mut inside)? {
+        let in_item = false
+        while next_key(mut items, mut in_item)? is .Some(key) {
+            if std.json.key_eq(key, "musicResponsiveListItemRenderer") {
+                let row = read_row(mut items)?
+                if row_track(row) is .Some(track) {
+                    page.tracks.push(track)
+                    page.set_ids.push(row.set_id)
+                }
+            } else if std.json.key_eq(key, "continuationItemRenderer") {
+                token = read_item_token(mut items)?
             }
         }
     }
-    .None
+    token
 }
 
-priv fn root_section_list(root: std.json.Value) -> Option<view std.json.Value> {
-    if field(root, "contents") is .Some(contents) {
-        if field(contents, "twoColumnBrowseResultsRenderer") is .Some(tc) {
-            if field(tc, "tabs") is .Some(tabs) {
-                if section_list_from_tabs(tabs) is .Some(sl) {
-                    return .Some(sl)
-                }
-            }
-            if field(tc, "secondaryContents") is .Some(sec) {
-                if field(sec, "sectionListRenderer") is .Some(sl) {
-                    return .Some(sl)
-                }
-            }
-        }
-        if field(contents, "singleColumnBrowseResultsRenderer") is .Some(sc) {
-            if field(sc, "tabs") is .Some(tabs) {
-                if section_list_from_tabs(tabs) is .Some(sl) {
-                    return .Some(sl)
-                }
-            }
+priv fn read_track_shelf(mut shelf: std.json.Pull, mut page: CollectionPage) -> Option<str> fails { std.json.Bad } {
+    let token: Option<str> = .None
+    let item_token: Option<str> = .None
+    let inside = false
+    while next_key(mut shelf, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "contents") || std.json.key_eq(key, "continuationItems") {
+            item_token = read_tracks(mut shelf, mut page)?
+        } else if std.json.key_eq(key, "continuations") {
+            token = read_list_token(mut shelf)?
         }
     }
-    if field(root, "continuationContents") is .Some(cc) {
-        return field(cc, "sectionListContinuation")
-    }
-    .None
+    if token is .Some(_) { token } else { item_token }
 }
 
-priv fn header_from_section_list(sl: std.json.Value) -> Option<view std.json.Value> {
-    let .Some(contents) = field(sl, "contents") else { return .None }
-    for i in 0..std.json.Value.len(contents) {
-        let .Some(sec) = element(contents, i) else { continue }
-        if field(sec, "musicResponsiveHeaderRenderer") is .Some(h) {
-            return .Some(h)
-        }
-        if field(sec, "musicDetailHeaderRenderer") is .Some(h) {
-            return .Some(h)
-        }
-        if field(sec, "musicEditablePlaylistDetailHeaderRenderer") is .Some(h) {
-            if field(h, "header") is .Some(inner) {
-                if field(inner, "musicResponsiveHeaderRenderer") is .Some(hh) {
-                    return .Some(hh)
-                }
-                if field(inner, "musicDetailHeaderRenderer") is .Some(hh) {
-                    return .Some(hh)
-                }
-                return .Some(inner)
-            }
-            return .Some(h)
-        }
+priv fn read_collection(root: std.json.Pull) -> Option<CollectionResult> fails { std.json.Bad } {
+    let .Some(header) = page_header(root)? else { return .None }
+    let page = empty_page()
+    page.title = text_in(header, "title")?.trim().clone()
+    page.subtitle = text_in(header, "subtitle")?.trim().clone()
+    if page.subtitle.len() == 0 { page.subtitle = text_in(header, "straplineTextOne")?.trim().clone() }
+    page.cover = cover_in(header, COVER_PX)?
+    let token: Option<str> = if track_shelf(root)? is .Some(shelf) { read_track_shelf(mut shelf, mut page)? } else { .None }
+    for i in 0..page.tracks.len() {
+        if page.tracks[i].cover is .None { page.tracks[i].cover = page.cover.clone() }
     }
-    .None
+    .Some(CollectionResult { page: page, continuation: token })
 }
 
-priv fn root_header(root: std.json.Value) -> Option<view std.json.Value> {
-    if field(root, "header") is .Some(top) {
-        if field(top, "musicResponsiveHeaderRenderer") is .Some(h) {
-            return .Some(h)
-        }
-        if field(top, "musicDetailHeaderRenderer") is .Some(h) {
-            return .Some(h)
-        }
-        if field(top, "musicEditablePlaylistDetailHeaderRenderer") is .Some(h) {
-            if field(h, "header") is .Some(inner) {
-                if field(inner, "musicResponsiveHeaderRenderer") is .Some(hh) {
-                    return .Some(hh)
-                }
-                if field(inner, "musicDetailHeaderRenderer") is .Some(hh) {
-                    return .Some(hh)
-                }
-                return .Some(inner)
-            }
-            return .Some(h)
-        }
-    }
-    if root_section_list(root) is .Some(sl) {
-        return header_from_section_list(sl)
-    }
-    .None
+priv fn parse_collection_page(text: str) -> CollectionResult fails { Error } {
+    let found = read_collection(open_json(text)?) catch { _ => fail bad_json() }
+    found ?? fail Error.Parse { detail: "no collection header" }
 }
 
-priv fn shelf_from_section(section: std.json.Value) -> Option<view std.json.Value> {
-    if field(section, "musicPlaylistShelfRenderer") is .Some(s) {
-        return .Some(s)
-    }
-    if field(section, "musicShelfRenderer") is .Some(s) {
-        return .Some(s)
-    }
-    if field(section, "itemSectionRenderer") is .Some(it) {
-        if field(it, "contents") is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                let .Some(item) = element(items, i) else { continue }
-                if field(item, "musicPlaylistShelfRenderer") is .Some(s) {
-                    return .Some(s)
-                }
-                if field(item, "musicShelfRenderer") is .Some(s) {
-                    return .Some(s)
-                }
-            }
-        }
-    }
-    .None
+priv fn read_more_tracks(root: std.json.Pull) -> CollectionResult fails { std.json.Bad } {
+    let page = empty_page()
+    let shelf = continued_shelf(root)?
+    if shelf is .None { shelf = appended_list(root)? }
+    let token: Option<str> = if shelf is .Some(list) { read_track_shelf(mut list, mut page)? } else { .None }
+    CollectionResult { page: page, continuation: token }
 }
 
-priv fn shelf_from_section_list(sl: std.json.Value) -> Option<view std.json.Value> {
-    let .Some(contents) = field(sl, "contents") else { return .None }
-    for i in 0..std.json.Value.len(contents) {
-        let .Some(sec) = element(contents, i) else { continue }
-        if shelf_from_section(sec) is .Some(s) {
-            return .Some(s)
-        }
-    }
-    .None
+priv fn parse_collection_more(text: str) -> CollectionResult fails { Error } {
+    read_more_tracks(open_json(text)?) catch { _ => fail bad_json() }
 }
 
-priv fn find_track_shelf(root: std.json.Value) -> Option<view std.json.Value> {
-    if field(root, "continuationContents") is .Some(cc) {
-        if field(cc, "musicPlaylistShelfContinuation") is .Some(s) {
-            return .Some(s)
-        }
-        if field(cc, "musicShelfContinuation") is .Some(s) {
-            return .Some(s)
-        }
-        if field(cc, "sectionListContinuation") is .Some(sl) {
-            if shelf_from_section_list(sl) is .Some(s) {
-                return .Some(s)
-            }
-        }
+/// Reads what the account can do with a page: edit it, or save it to the library.
+priv fn read_page_controls(mut page: CollectionPage, root: std.json.Pull) fails { std.json.Bad } {
+    page.owned = playlist_is_owned(root)?
+    let .Some(header) = page_header(root)? else { return }
+    let .Some(buttons) = field(header, "buttons")? else { return }
+    let inside = false
+    while next_item(mut buttons, mut inside)? {
+        let .Some(toggle) = field(buttons, "toggleButtonRenderer")? else { continue }
+        let .Some(id) = path_in(toggle, ["defaultServiceEndpoint", "likeEndpoint", "target", "playlistId"])? else { continue }
+        page.save_id = string_at(id)?
+        page.saved = is_true(toggle, "isToggled")?
+        return
     }
-    if field(root, "contents") is .Some(contents) {
-        if field(contents, "twoColumnBrowseResultsRenderer") is .Some(tc) {
-            if field(tc, "secondaryContents") is .Some(sec) {
-                if field(sec, "sectionListRenderer") is .Some(sl) {
-                    if shelf_from_section_list(sl) is .Some(s) {
-                        return .Some(s)
-                    }
-                }
-            }
-            if field(tc, "tabs") is .Some(tabs) {
-                if section_list_from_tabs(tabs) is .Some(sl) {
-                    if shelf_from_section_list(sl) is .Some(s) {
-                        return .Some(s)
-                    }
-                }
-            }
-            if field(tc, "primaryContents") is .Some(pc) {
-                if field(pc, "sectionListRenderer") is .Some(sl) {
-                    if shelf_from_section_list(sl) is .Some(s) {
-                        return .Some(s)
-                    }
-                }
-            }
-        }
-        if field(contents, "singleColumnBrowseResultsRenderer") is .Some(sc) {
-            if field(sc, "tabs") is .Some(tabs) {
-                if section_list_from_tabs(tabs) is .Some(sl) {
-                    if shelf_from_section_list(sl) is .Some(s) {
-                        return .Some(s)
-                    }
-                }
-            }
-        }
-    }
-    .None
 }
 
-@derive(Eq)
-pub struct CollectionResult {
-    pub page: CollectionPage
-    pub continuation: Option<str> = .None
-}
-
-pub fn parse_collection_page(text: str) -> CollectionResult fails { Error } {
-    let parsed = try {
-        sp_parse_collection_page(text)?
-    } catch {
-        std.json.Bad { .. } => fail Error.Parse { detail: "invalid JSON" },
+priv fn playlist_is_owned(root: std.json.Pull) -> bool fails { std.json.Bad } {
+    if path_in(root, ["header", "musicEditablePlaylistDetailHeaderRenderer"])? is .Some(_) { return true }
+    let .Some(list) = section_list(root)? else { return false }
+    let .Some(sections) = field(list, "contents")? else { return false }
+    let inside = false
+    while next_item(mut sections, mut inside)? {
+        if field(sections, "musicEditablePlaylistDetailHeaderRenderer")? is .Some(_) { return true }
     }
-    let .Some(v) = parsed else { fail Error.Parse { detail: "no collection header" } }
-    v
-}
-
-pub fn parse_collection_more(text: str) -> CollectionResult fails { Error } {
-    try {
-        sp_parse_collection_more(text)?
-    } catch {
-        std.json.Bad { .. } => fail Error.Parse { detail: "invalid JSON" },
-    }
+    false
 }
 
 pub fn collection_page_meta(
     browse_id: str,
     session: Option<ytm.auth.Session>,
 ) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    collection_page_prof(browse_id, session, mut prof)?
-}
-
-priv fn collection_page_prof(
-    browse_id: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let bid = normalize_browse_id(browse_id)
-    let reply = request_full("browse", browse_body_id(bid), session)?
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
+    let page_id = normalize_browse_id(browse_id)
+    let reply = browse(page_id, session)?
     if strip_vl(browse_id).starts_with("RD") {
-        let browsed: Option<CollectionResult> = try { .Some(parse_collection_page(reply.text)?) } catch { _ => .None }
-        prof_mark(mut prof, "parse")
-        if browsed is .Some(found) && found.page.tracks.len() > 0 { return (found, meta) }
-        return mix_radio(strip_vl(browse_id), session, meta, mut prof)?
+        let found = parse_collection_page(reply.text) catch {
+            Error.Parse { .. } => CollectionResult { page: empty_page() },
+            err => fail err,
+        }
+        if found.page.tracks.len() > 0 { return (found, reply.meta) }
+        return mix_radio(strip_vl(browse_id), session, reply.meta)?
     }
     let result = parse_collection_page(reply.text)?
-    if !bid.starts_with("VL") { complete_album(mut result, reply.text, bid, session)? }
-    if session is .Some(_) { read_page_controls(mut result.page, parse_json(reply.text)?) }
-    prof_mark(mut prof, "parse")
-    (result, meta)
-}
-
-/// Reads what the account can do with a page: edit it, or save it to the library.
-priv fn read_page_controls(mut page: CollectionPage, root: std.json.Value) {
-    page.owned = playlist_is_owned(root)
-    let .Some(header) = root_header(root) else { return }
-    let .Some(buttons) = field(header, "buttons") else { return }
-    for i in 0..std.json.Value.len(buttons) {
-        let .Some(button) = element(buttons, i) else { continue }
-        let .Some(toggle) = field(button, "toggleButtonRenderer") else { continue }
-        let .Some(id) = path_in(toggle, ["defaultServiceEndpoint", "likeEndpoint", "target", "playlistId"]) else { continue }
-        page.save_id = .Some(str_of(id))
-        page.saved = is_true(toggle, "isToggled")
-        return
+    if !page_id.starts_with("VL") { complete_album(mut result, reply.text, page_id, session)? }
+    if session is .Some(_) {
+        read_page_controls(mut result.page, open_json(reply.text)?) catch { _ => fail bad_json() }
     }
-}
-
-priv fn is_true(v: std.json.Value, key: str) -> bool {
-    if field(v, key) is .Some(.Bool { value }) { value } else { false }
-}
-
-priv fn playlist_is_owned(root: std.json.Value) -> bool {
-    if path_in(root, ["header", "musicEditablePlaylistDetailHeaderRenderer"]) is .Some(_) { return true }
-    let .Some(sections) = root_section_list(root) else { return false }
-    let .Some(contents) = field(sections, "contents") else { return false }
-    for i in 0..std.json.Value.len(contents) {
-        let .Some(section) = element(contents, i) else { continue }
-        if field(section, "musicEditablePlaylistDetailHeaderRenderer") is .Some(_) { return true }
-    }
-    false
+    (result, reply.meta)
 }
 
 /// Marks a token that continues a radio queue; those go to `next`, not `browse`. The visitor comes
 /// before the token: YouTube repeats songs when it changes between pages.
 priv const RADIO_TOKEN: str = "next:"
 
-priv fn radio_result(watch: WatchNext, visitor: str) -> CollectionResult {
-    let token: Option<str> = if watch.continuation is .Some(t) { .Some("${RADIO_TOKEN}${visitor} ${t}") } else { .None }
-    CollectionResult {
-        page: CollectionPage { title: "", subtitle: "", cover: .None, tracks: watch.tracks.clone() },
-        continuation: token,
-    }
+priv fn radio_result(queue: WatchNext, visitor: str) -> CollectionResult {
+    let token: Option<str> = if queue.continuation is .Some(t) { .Some("${RADIO_TOKEN}${visitor} ${t}") } else { .None }
+    let page = empty_page()
+    page.tracks = queue.tracks.clone()
+    CollectionResult { page: page, continuation: token }
 }
 
 /// Some mixes have no playlist page and exist only as a radio queue.
@@ -322,42 +167,25 @@ priv fn mix_radio(
     id: str,
     session: Option<ytm.auth.Session>,
     first: SignedInMeta,
-    mut prof: Prof,
 ) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let reply = request_full("next", radio_playlist_body(id), session)?
-    let meta = SignedInMeta { set_cookies: first.set_cookies.clone(), logged_in: first.logged_in }
-    meta_absorb(mut meta, SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in })
-    prof_mark(mut prof, "network_radio")
-    let visitor = root_visitor(parse_json(reply.text)?) ?? ""
-    (radio_result(parse_next_response(reply.text)?, visitor), meta)
+    let reply = send("next", radio_body(id), session)?
+    let meta = first.clone()
+    absorb_meta(mut meta, reply.meta)
+    let visitor = root_visitor(open_json(reply.text)?) catch { _ => fail bad_json() }
+    (radio_result(parse_next_response(reply.text)?, visitor ?? ""), meta)
 }
 
 pub fn collection_more_meta(
     continuation: str,
     session: Option<ytm.auth.Session>,
 ) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let prof = prof_start()
-    collection_more_prof(continuation, session, mut prof)?
-}
-
-priv fn collection_more_prof(
-    continuation: str,
-    session: Option<ytm.auth.Session>,
-    mut prof: Prof,
-) -> (CollectionResult, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
-    let radio = std.text.strip_prefix(continuation, RADIO_TOKEN) catch { NotFound {} => "" }
-    let is_radio = radio.len() > 0
-    let parts = std.text.split_once(radio, " ") catch { NotFound {} => std.text.Pair { before: "", after: radio } }
-    let visitor = parts.before.clone()
-    let reply = if is_radio {
-        let sent: Option<str> = if visitor.is_empty() { .None } else { .Some(visitor.clone()) }
-        request_with_visitor_full("next", next_more_body(parts.after, sent), session, sent)?
-    } else {
-        request_full("browse", browse_body_continuation(continuation), session)?
+    if !continuation.starts_with(RADIO_TOKEN) {
+        let reply = browse_more(continuation, session)?
+        return (parse_collection_more(reply.text)?, reply.meta)
     }
-    let meta = SignedInMeta { set_cookies: reply.set_cookies.clone(), logged_in: reply.logged_in }
-    prof_mark(mut prof, "network")
-    let result = if is_radio { radio_result(parse_next_response(reply.text)?, visitor) } else { parse_collection_more(reply.text)? }
-    prof_mark(mut prof, "parse")
-    (result, meta)
+    let radio = continuation[RADIO_TOKEN.len()..continuation.len()]
+    let parts = std.text.split_once(radio, " ") catch { NotFound {} => std.text.Pair { before: "", after: radio.clone() } }
+    let visitor: Option<str> = if parts.before.is_empty() { .None } else { .Some(parts.before.clone()) }
+    let reply = request_as_visitor("next", request_body(visitor, [("continuation", parts.after.clone())]), session, visitor)?
+    (radio_result(parse_next_response(reply.text)?, parts.before), reply.meta)
 }

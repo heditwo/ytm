@@ -1,0 +1,23 @@
+namespace ytm.innertube
+
+test "private data dirs and files are owner only" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-private-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Env.Test.set("XDG_CACHE_HOME", root)
+        let nested = "$root/a/b"
+        ytm.platform.ensure_private_dir(nested)?
+        let st = std.sys.Fs.stat(nested)?
+        assert st.mode & 0o777 == 0o700
+        let file = "$nested/visitor.json"
+        assert ytm.platform.try_write_private(file, "x")
+        let fst = std.sys.Fs.stat(file)?
+        assert fst.mode & 0o777 == 0o600
+        assert visitor_path("web") != visitor_path("visionos")
+        set_visitor("web", VisitorState { visitor: "wv", range_ok: false, saved_at: 5 })
+        set_visitor("visionos", VisitorState { visitor: "vv", range_ok: false, saved_at: 6 })
+        assert get_visitor("web").visitor == "wv"
+        assert get_visitor("visionos").visitor == "vv"
+    }
+}
