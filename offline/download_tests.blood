@@ -10,7 +10,7 @@ fn dl_collection(id: str, title: str) -> ytm.model.Collection {
 
 fn dl_metric(name: str, text: str) needs { std.sys.Fs } {
     let path = "/tmp/opencode/offline-metric-$name.txt"
-    let _ = ytm.platform.write_private(path, text) catch { _ => () }
+    let _ = ytm.platform.try_write_private(path, text)
 }
 
 fn dl_contains(v: Vec<u64>, x: u64) -> bool {
@@ -29,14 +29,14 @@ fn dl_verify_bytes(data: Vec<u8>, offset: u64, len: u64, seed: u8) {
 }
 
 fn dl_write_prefix(path: str, n: u64, seed: u8) -> bool needs { std.sys.Fs } {
-    let f0 = std.sys.Fs.open(path.clone(), std.sys.OpenHow.Truncate) catch { std.sys.IoError { .. } => return false }
+    let f0 = std.sys.Fs.open(path, std.sys.OpenHow.Truncate) catch { std.sys.IoError { .. } => return false }
     std.sys.Fs.close_quiet(f0)
     let data = Vec.with_capacity<u8>(n)
     for i in 0..n {
         data.push(((i + seed.to_u64()) % 251u64).to_u8())
     }
     let ok = try {
-        let f = std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)?
+        let f = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
         defer std.sys.Fs.close_quiet(move f)
         std.sys.Fs.write_all(f, data.view_of())?
         true
@@ -58,7 +58,7 @@ test "downloads track writes audio, record, progress snapshot and offline lookup
         let size = 1200000u64
         let seed = 3u8
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0)?
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -72,11 +72,11 @@ test "downloads track writes audio, record, progress snapshot and offline lookup
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl = Downloads.open(root.clone())
+            let dl = Downloads.open(root)
             defer Downloads.close(move dl)
             let track = dl_track("dlTrack0001", "Song One")
-            assert Downloads.download_track(dl, track.clone())
-            assert !Downloads.download_track(dl, track.clone())
+            assert Downloads.download_track(dl, track)
+            assert !Downloads.download_track(dl, track)
             assert Downloads.track_status(dl, "dlTrack0001") is DownloadStatus.Queued
             let t0 = std.sys.Clock.now()
             Downloads.run_all(dl)
@@ -93,13 +93,13 @@ test "downloads track writes audio, record, progress snapshot and offline lookup
             assert snap.active.len() == 0u64
             let path = Downloads.local_file(dl, "dlTrack0001") ?? ""
             assert path.ends_with("dlTrack0001.webm")
-            assert is_file(path.clone())
-            let got = (std.sys.Fs.read(path.clone()) ?? Vec.with_capacity<u8>(0u64))
+            assert ytm.platform.is_file(path)
+            let got = (std.sys.Fs.read(path) ?? Vec.with_capacity<u8>(0u64))
             assert got.len() == size
             for i in 0..size {
                 if got[i] != ((i + seed.to_u64()) % 251u64).to_u8() { assert false }
             }
-            let offline = offline_stream(root.clone(), "dlTrack0001")
+            let offline = offline_stream(root, "dlTrack0001")
             assert offline is .Some(_)
             match offline {
                 .Some(s) => {
@@ -110,10 +110,10 @@ test "downloads track writes audio, record, progress snapshot and offline lookup
                 },
                 .None => assert false,
             }
-            assert offline_stream(root.clone(), "missingTrck") is .None
-            let manifest = record_path(root.clone(), "dlTrack0001")
-            assert is_file(manifest.clone())
-            let text = (std.sys.Fs.read_text(manifest.clone()) ?? "")
+            assert offline_stream(root, "missingTrck") is .None
+            let manifest = record_path(root, "dlTrack0001")
+            assert ytm.platform.is_file(manifest)
+            let text = (std.sys.Fs.read_text(manifest) ?? "")
             assert text.contains("dlTrack0001")
             assert text.contains("Song One")
             assert text.contains("\"ext\":\"webm\"")
@@ -140,7 +140,7 @@ test "downloads that a Rust version made are listed, played and stay in its form
         ytm.platform.write_private("$root/queue.json", r#"{"queue":[{"collection_ids":[],"individual":true,"track":{"album":null,"album_id":null,"artist_links":[],"artists":"Q","cover":null,"duration":3,"id":"rustQueued1","title":"Later"}}]}"#)?
         assert offline_stream(root, "rustTrack02") is .Some(s) && s.gain_db == -3.5 && s.url.ends_with("rustTrack02.webm")
         assert offline_stream(root, "rustTrack03") is .None
-        let dl = Downloads.open(root.clone())
+        let dl = Downloads.open(root)
         let snap = Downloads.snapshot(dl)
         assert snap.tracks.len() == 2u64 && snap.tracks[0].track.title == "One" && snap.tracks[1].track.title == "Two"
         assert snap.tracks[0].track.artist_links.len() == 2u64 && snap.tracks[0].track.artist_links[1].id is .None
@@ -150,12 +150,12 @@ test "downloads that a Rust version made are listed, played and stay in its form
         assert Downloads.remove_collection(dl, "MPREb_1")
         assert Downloads.cancel(dl, "rustQueued1")
         Downloads.close(move dl)
-        assert !is_file(record_path(root, "rustTrack02")) && !is_file(audio_path(root, "rustTrack02", "webm"))
+        assert !ytm.platform.is_file(record_path(root, "rustTrack02")) && !ytm.platform.is_file(audio_path(root, "rustTrack02", "webm"))
         let left = std.json.Value.parse(std.sys.Fs.read_text(record_path(root, "rustTrack01"))?)?
         assert std.json.encode(left).contains("\"collection_ids\":[]") && std.json.encode(left).contains("\"added_at\":1760000001000")
         assert std.sys.Fs.read_text(collections_path(root))? == "{\"collections\":[]}"
         assert std.sys.Fs.read_text(queue_path(root))? == "{\"queue\":[]}"
-        assert !is_file(std.path.join(root, "manifest.json"))
+        assert !ytm.platform.is_file(std.path.join(root, "manifest.json"))
     }
 }
 
@@ -176,7 +176,7 @@ test "downloads report progress and cancel an in-flight download" {
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let size = 20000000u64
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0)?
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -190,15 +190,15 @@ test "downloads report progress and cancel an in-flight download" {
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl = Downloads.open(root.clone())
+            let dl = Downloads.open(root)
             defer Downloads.close(move dl)
             let queued_cancel = dl_track("dlQueued001", "Queued")
-            assert Downloads.download_track(dl, queued_cancel.clone())
+            assert Downloads.download_track(dl, queued_cancel)
             assert Downloads.cancel(dl, "dlQueued001")
             let snap0 = Downloads.snapshot(dl)
             assert snap0.active.len() == 0u64
             let track = dl_track("dlCancel001", "Long")
-            assert Downloads.download_track(dl, track.clone())
+            assert Downloads.download_track(dl, track)
             let worker = fork {
                 Downloads.run_all(dl)
             }
@@ -228,8 +228,8 @@ test "downloads report progress and cancel an in-flight download" {
             assert snap.active.len() == 0u64
             assert snap.total_bytes == 0u64
             assert Downloads.track_status(dl, "dlCancel001") is DownloadStatus.NotDownloaded
-            assert !is_file(std.path.join(root.clone(), "tracks/dlCancel001.webm"))
-            assert !is_file(std.path.join(root.clone(), "tracks/dlCancel001.webm.part"))
+            assert !ytm.platform.is_file(std.path.join(root, "tracks/dlCancel001.webm"))
+            assert !ytm.platform.is_file(std.path.join(root, "tracks/dlCancel001.webm.part"))
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)
         }
@@ -248,7 +248,7 @@ test "downloads resume from a part file and after an early EOF" {
         let size = 1500000u64
         let seed = 8u8
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0)?
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -262,17 +262,17 @@ test "downloads resume from a part file and after an early EOF" {
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl = Downloads.open(root.clone())
+            let dl = Downloads.open(root)
             defer Downloads.close(move dl)
             let prefix = 100000u64
-            let part = std.path.join(root.clone(), "tracks/dlResume001.webm.part")
-            assert dl_write_prefix(part.clone(), prefix, seed)
+            let part = std.path.join(root, "tracks/dlResume001.webm.part")
+            assert dl_write_prefix(part, prefix, seed)
             let track = dl_track("dlResume001", "Resume")
-            assert Downloads.download_track(dl, track.clone())
+            assert Downloads.download_track(dl, track)
             Downloads.run_all(dl)
             assert Downloads.track_status(dl, "dlResume001") is DownloadStatus.Downloaded
             let path = Downloads.local_file(dl, "dlResume001") ?? ""
-            let got = (std.sys.Fs.read(path.clone()) ?? Vec.with_capacity<u8>(0u64))
+            let got = (std.sys.Fs.read(path) ?? Vec.with_capacity<u8>(0u64))
             assert got.len() == size
             dl_verify_bytes(got, 0u64, size, seed)
             let starts = fake_starts(fstate)
@@ -290,7 +290,7 @@ test "downloads resume from a part file and after an early EOF" {
         let size2 = 1200000u64
         let seed2 = 13u8
         let url2 = "http://127.0.0.1:$fake_port2/audio?mime=audio%2Fwebm&clen=$size2"
-        ytm.platform.write_private(url_file, url2.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url2)?
         let stop2 = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop2)
         let fstate2 = fake_state()
@@ -304,14 +304,14 @@ test "downloads resume from a part file and after an early EOF" {
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl2 = Downloads.open(root2.clone())
+            let dl2 = Downloads.open(root2)
             defer Downloads.close(move dl2)
             let t2 = dl_track("dlEof000001", "Eof")
-            assert Downloads.download_track(dl2, t2.clone())
+            assert Downloads.download_track(dl2, t2)
             Downloads.run_all(dl2)
             assert Downloads.track_status(dl2, "dlEof000001") is DownloadStatus.Downloaded
             let path2 = Downloads.local_file(dl2, "dlEof000001") ?? ""
-            let got2 = (std.sys.Fs.read(path2.clone()) ?? Vec.with_capacity<u8>(0u64))
+            let got2 = (std.sys.Fs.read(path2) ?? Vec.with_capacity<u8>(0u64))
             assert got2.len() == size2
             dl_verify_bytes(got2, 0u64, size2, seed2)
             let starts2 = fake_starts(fstate2)
@@ -333,7 +333,7 @@ test "downloads collections add membership and delete semantics persist" {
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let size = 300000u64
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0)?
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -347,19 +347,19 @@ test "downloads collections add membership and delete semantics persist" {
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl = Downloads.open(root.clone())
+            let dl = Downloads.open(root)
             defer Downloads.close(move dl)
             let t1 = dl_track("dlCollTrk01", "One")
             let t2 = dl_track("dlCollTrk02", "Two")
             let t3 = dl_track("dlCollTrk03", "Three")
             let col = dl_collection("MPREb_testcoll", "Album")
-            assert Downloads.download_track(dl, t1.clone())
+            assert Downloads.download_track(dl, t1)
             Downloads.run_all(dl)
             assert Downloads.track_status(dl, "dlCollTrk01") is DownloadStatus.Downloaded
             let mut_tracks = Vec.new<ytm.model.Track>()
             mut_tracks.push(t1.clone())
             mut_tracks.push(t2.clone())
-            assert Downloads.download_collection(dl, col.clone(), mut_tracks)
+            assert Downloads.download_collection(dl, col, mut_tracks)
             let snap_after_enqueue = Downloads.snapshot(dl)
             assert snap_after_enqueue.tracks.len() == 1u64
             assert snap_after_enqueue.collections.len() == 1u64
@@ -378,8 +378,8 @@ test "downloads collections add membership and delete semantics persist" {
             assert snap2.tracks[0].individual == true
             assert snap2.tracks[1].individual == false
             assert Downloads.remove_track(dl, "dlCollTrk01")
-            assert !is_file(std.path.join(root.clone(), "tracks/dlCollTrk01.webm"))
-            assert is_file(std.path.join(root.clone(), "tracks/dlCollTrk02.webm"))
+            assert !ytm.platform.is_file(std.path.join(root, "tracks/dlCollTrk01.webm"))
+            assert ytm.platform.is_file(std.path.join(root, "tracks/dlCollTrk02.webm"))
             let snap3 = Downloads.snapshot(dl)
             assert snap3.tracks.len() == 1u64
             assert snap3.collections.len() == 1u64
@@ -391,17 +391,17 @@ test "downloads collections add membership and delete semantics persist" {
             assert snap4.tracks.len() == 0u64
             assert snap4.collections.len() == 0u64
             assert snap4.total_bytes == 0u64
-            assert !is_file(std.path.join(root.clone(), "tracks/dlCollTrk02.webm"))
-            assert Downloads.download_track(dl, t3.clone())
+            assert !ytm.platform.is_file(std.path.join(root, "tracks/dlCollTrk02.webm"))
+            assert Downloads.download_track(dl, t3)
             Downloads.run_all(dl)
-            assert is_file(std.path.join(root.clone(), "tracks/dlCollTrk03.webm"))
+            assert ytm.platform.is_file(std.path.join(root, "tracks/dlCollTrk03.webm"))
             assert Downloads.remove_track(dl, "dlCollTrk03")
             assert Downloads.snapshot(dl).tracks.len() == 0u64
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)
         }
         // Reopen from disk: the files reflect deleted state.
-        let dl2 = Downloads.open(root.clone())
+        let dl2 = Downloads.open(root)
         defer Downloads.close(move dl2)
         assert Downloads.snapshot(dl2).tracks.len() == 0u64
         assert Downloads.snapshot(dl2).collections.len() == 0u64
@@ -418,7 +418,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
         defer std.sys.Net.close_quiet(move listener)
         let fake_port = std.sys.Net.local_port(listener) ?? 0u16
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=1000"
-        ytm.platform.write_private(url_file, url0.clone()) catch { _ => () }
+        ytm.platform.write_private(url_file, url0)?
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
@@ -432,21 +432,21 @@ test "downloads validate ids and enforce per-track and store size caps" {
                 std.sync.Shared.release_mutex(move sp)
                 std.sync.Shared.release_mutex(move st)
             }
-            let dl = Downloads.open(root.clone())
+            let dl = Downloads.open(root)
             defer Downloads.close(move dl)
             assert !Downloads.download_track(dl, dl_track("../escape01", "Bad"))
             assert !Downloads.download_track(dl, dl_track("short", "Bad"))
             assert !Downloads.download_track(dl, dl_track("12chars12345", "Bad"))
             assert Downloads.track_status(dl, "../escape01") is DownloadStatus.NotDownloaded
             assert Downloads.local_file(dl, "../escape01") is .None
-            assert offline_stream(root.clone(), "../escape01") is .None
-            assert !is_file(std.path.join(td.path().clone(), "escape01.webm"))
+            assert offline_stream(root, "../escape01") is .None
+            assert !ytm.platform.is_file(std.path.join(td.path().clone(), "escape01.webm"))
             // Invalid collection members are skipped.
             let col = dl_collection("MPREb_badcoll", "Bad")
             let bad = Vec.new<ytm.model.Track>()
             bad.push(dl_track("../escape02", "Bad"))
             bad.push(dl_track("validAbsent", "Ok"))
-            assert Downloads.download_collection(dl, col.clone(), bad)
+            assert Downloads.download_collection(dl, col, bad)
             let snap_b = Downloads.snapshot(dl)
             assert snap_b.active.len() == 1u64
             assert snap_b.active[0].track.id == "validAbsent"
@@ -454,7 +454,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
             Downloads.remove_collection(dl, "MPREb_badcoll")
             // Per-track cap: declared size above MAX_DOWNLOAD_TRACK_BYTES fails before fetch.
             let big_url = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=536870913"
-            ytm.platform.write_private(url_file, big_url) catch { _ => () }
+            assert ytm.platform.try_write_private(url_file, big_url)
             assert Downloads.download_track(dl, dl_track("dlBig000001", "Big"))
             Downloads.run_all(dl)
             match Downloads.track_status(dl, "dlBig000001") {
@@ -468,12 +468,12 @@ test "downloads validate ids and enforce per-track and store size caps" {
                 ytm.model.ActiveDownloadState.Failed { reason } => assert reason.contains("cap"),
                 _ => assert false,
             }
-            assert !is_file(std.path.join(root.clone(), "tracks/dlBig000001.webm"))
+            assert !ytm.platform.is_file(std.path.join(root, "tracks/dlBig000001.webm"))
             // Store cap: a 600-byte track does not fit in a 500-byte store.
             let root2 = std.path.join(td.path().clone(), "downloads-small")
             let url2 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=600"
-            ytm.platform.write_private(url_file, url2) catch { _ => () }
-            let dl2 = Downloads.open_with_limit(root2.clone(), 500u64)
+            assert ytm.platform.try_write_private(url_file, url2)
+            let dl2 = Downloads.open_with_limit(root2, 500u64)
             defer Downloads.close(move dl2)
             assert Downloads.download_track(dl2, dl_track("dlSmall0001", "Small"))
             Downloads.run_all(dl2)
@@ -482,8 +482,8 @@ test "downloads validate ids and enforce per-track and store size caps" {
                 _ => assert false,
             }
             assert Downloads.snapshot(dl2).tracks.len() == 0u64
-            assert !is_file(std.path.join(root2.clone(), "tracks/dlSmall0001.webm"))
-            assert !is_file(std.path.join(root2.clone(), "tracks/dlSmall0001.webm.part"))
+            assert !ytm.platform.is_file(std.path.join(root2, "tracks/dlSmall0001.webm"))
+            assert !ytm.platform.is_file(std.path.join(root2, "tracks/dlSmall0001.webm.part"))
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)
         }
@@ -491,7 +491,7 @@ test "downloads validate ids and enforce per-track and store size caps" {
 }
 
 pub fn Downloads.local_file(p: Downloads, track_id: str) -> Option<str> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id.clone()) { return .None }
+    if !is_valid_video_id(track_id) { return .None }
     let info = std.sync.Shared.with_mutex<DownloadState, Option<(str, str)>>(p.state, { st =>
         match track_index(st, track_id.clone()) {
             .Some(ti) => .Some((st.root.clone(), st.tracks[ti].ext.clone())),
@@ -501,7 +501,7 @@ pub fn Downloads.local_file(p: Downloads, track_id: str) -> Option<str> needs { 
     match info {
         .Some((root, ext)) => {
             let path = audio_path(root, track_id, ext)
-            if is_file(path.clone()) { .Some(path) } else { .None }
+            if ytm.platform.is_file(path) { .Some(path) } else { .None }
         },
         .None => .None,
     }

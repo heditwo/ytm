@@ -3,85 +3,49 @@ namespace ytm.offline
 
 /// Small, so mpv gets its first bytes soon; the next chunks grow.
 pub const PROXY_FIRST_CHUNK: u64 = 65536u64
-
+pub const PROXY_MAX_CHUNK: u64 = 10485760u64
 /// mpv opens a second connection for the end of a file while the first one is still busy.
 const PROXY_SERVERS: u64 = 8u64
-
-pub const PROXY_MAX_CHUNK: u64 = 10485760u64
 const BODY_SLICE: u64 = 65536u64
+/// Failed or empty fetches in a row before a connection gives up.
+const MAX_STALLS: u64 = 8u64
 
-/// Ends `Proxy.serve`: closing a listener does not wake a blocked accept, so each server gets a connection.
-pub fn Proxy.stop(p: Proxy) needs { std.sys.Net } {
-    let port = std.sync.Shared.with_mutex<ProxyState, u16>(p.state, { mut st =>
-        st.stopping = true
-        st.port
-    })
-    for _i in 0u64..PROXY_SERVERS {
-        let wake = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), Option.None) catch {
-            std.sys.IoError { .. } => return,
-        }
-        std.sys.Net.close_quiet(move wake)
+/// Sends `body`, whose first byte is at `offset`, and keeps a copy. Returns whether mpv took all and how much it got.
+priv fn deliver(raw: i32, mut writer: AudioWriter, offset: u64, body: [u8]) -> (bool, u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let sent = 0u64
+    while sent < body.len() {
+        let piece = body[sent..std.num.min(sent + BODY_SLICE, body.len())]
+        if !send_bytes(raw, piece) { return (false, sent) }
+        let _ = keep_bytes(mut writer, offset + sent, piece)
+        sent += piece.len()
     }
+    (true, sent)
 }
 
-fn tee_slice(mut writer: AudioWriter, offset: u64, data: [u8]) needs { std.sys.Fs, std.sys.Clock } {
-    if !writer.active { return }
-    if writer_write(mut writer, offset, data) { return }
-    writer_fail(mut writer)
+/// Writes to the cache file, and gives the file up when that fails.
+priv fn keep_bytes(mut writer: AudioWriter, offset: u64, body: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if AudioWriter.write(mut writer, offset, body) { return true }
+    AudioWriter.abort(mut writer)
+    false
 }
 
-fn deliver_bytes(
-    raw: i32,
-    mut writer: AudioWriter,
-    body: [u8],
-    start_pos: u64,
-    max_len: u64,
-) -> (bool, u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    let off = 0u64
-    while off < max_len {
-        let take = umin(BODY_SLICE, max_len - off)
-        let piece = body[off..off + take]
-        if !net_send_raw(raw, piece) {
-            return (false, off)
-        }
-        tee_slice(mut writer, start_pos + off, piece)
-        off += take
-    }
-    (true, off)
-}
-
-fn serve_cached(
-    raw: i32,
-    path: str,
-    mime: str,
-    method: str,
-    range: Option<str>,
-) needs { std.sys.Net, std.sys.Fs } {
-    let total = file_len(path) ?? 0u64
+priv fn serve_cached(raw: i32, path: str, method: str, range: Option<str>) needs { std.sys.Net, std.sys.Fs } {
+    let total = ytm.platform.file_len(path) ?? 0u64
     let .Some(plan) = resolve_requested_range(range, total) else {
-        let _ = send_range_416(raw, true, total)
+        send_unsatisfiable(raw, .Some(total))
         return
     }
-    let headers = response_headers(plan, mime, total)
-    if !send_text(raw, headers) { return }
+    if !send_text(raw, response_headers(plan, mime_for_path(path), total)) { return }
     if method == "HEAD" || total == 0u64 { return }
-    let f = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch {
-        std.sys.IoError { .. } => return,
-    }
+    let f = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return }
     defer std.sys.Fs.close_quiet(move f)
     let pos = plan.start
-    let remaining = plan.end - plan.start + 1u64
     let buf = std.bytes.Bytes.with_capacity(BODY_SLICE)
-    while remaining > 0u64 {
+    while pos <= plan.end {
         buf.clear()
-        let want = umin(remaining, BODY_SLICE)
-        let got = std.sys.Fs.read_at(f, pos, want, mut buf) catch {
-            std.sys.IoError { .. } => 0u64,
-        }
-        if got == 0u64 { break }
-        if !net_send_raw(raw, buf.view_of()) { break }
+        let got = std.sys.Fs.read_at(f, pos, std.num.min(plan.end - pos + 1u64, BODY_SLICE), mut buf) catch { std.sys.IoError { .. } => 0u64 }
+        if got == 0u64 || !send_bytes(raw, buf.view_of()) { return }
         pos += got
-        remaining -= got
     }
 }
 
@@ -90,263 +54,201 @@ fn next_chunk(size: u64) -> u64 {
     if size == PROXY_FIRST_CHUNK { return 3u64 * PROXY_FIRST_CHUNK }
     if size == 3u64 * PROXY_FIRST_CHUNK { return 12u64 * PROXY_FIRST_CHUNK }
     if size == 12u64 * PROXY_FIRST_CHUNK { return 16u64 * PROXY_FIRST_CHUNK }
-    umin(size * 2u64, PROXY_MAX_CHUNK)
+    std.num.min(size * 2u64, PROXY_MAX_CHUNK)
 }
 
-fn serve_track(
+/// The size of a track, and the bytes that came with the answer when they are of use.
+struct Opening {
+    total: u64
+    fetched: Option<FetchedRange> = .None
+}
+
+/// Asks YouTube for the size of a track whose URL does not have it. None after an error reply to mpv.
+priv fn open_unsized(
+    p: Proxy,
+    mut up: Upstream,
+    raw: i32,
+    range: Option<str>,
+) -> Option<Opening> needs { std.sys.Net, http.Client, std.tasks.Tasks, StreamRefresher } {
+    let start = 0u64
+    let end = PROXY_FIRST_CHUNK - 1u64
+    let from_the_end = false
+    if range is .Some(header) {
+        match parse_range_header(header) {
+            .Some((first, .Some(last))) => {
+                start = first
+                end = std.num.min(last, first.saturating_add(PROXY_FIRST_CHUNK - 1u64))
+            },
+            .Some((_, .None)) => {
+                end = 0u64
+                from_the_end = true
+            },
+            .None => {
+                send_unsatisfiable(raw, .None)
+                return .None
+            },
+        }
+    }
+    let reply = Upstream.fetch(mut up, p, start, end)
+    if reply is .Err(code) && code == FETCH_PAST_END {
+        send_unsatisfiable(raw, .None)
+        return .None
+    }
+    let .Ok(fetched) = move reply else {
+        send_error(raw, "502 Bad Gateway")
+        return .None
+    }
+    let total = fetched.total
+    if total == 0u64 && (!from_the_end || fetched.status == 200u16) { total = fetched.body.len() }
+    if total == 0u64 {
+        send_error(raw, "502 Bad Gateway")
+        return .None
+    }
+    if from_the_end { return .Some(Opening { total }) }
+    .Some(Opening { total, fetched: .Some(move fetched) })
+}
+
+priv fn serve_track(
     p: Proxy,
     raw: i32,
     id: str,
     method: str,
     range: Option<str>,
 ) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let root = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.root.clone() })
+    let (root, limit) = proxy_cache(p)
     if cached_path(root, id) is .Some(path) {
-        serve_cached(raw, path, mime_for_path(path), method, range)
+        serve_cached(raw, path, method, range)
         return
     }
-    let limit = std.sync.Shared.with_mutex<ProxyState, u64>(p.state, { st => st.limit })
-    let maybe_src = get_source(p, id)
-    let src = match maybe_src {
-        .Some(v) => v,
-        .None => {
-            let _ = send_status_error(raw, "404 Not Found")
-            return
-        },
+    let .Some(source) = get_source(p, id) else {
+        send_error(raw, "404 Not Found")
+        return
     }
-    let total = src.total
-    let have_pre = false
-    let pre = dummy_range()
-    let refreshes = 0u64
-
-    if total == 0u64 {
-        let need_probe = false
-        let fetch_a = 0u64
-        let fetch_b = PROXY_FIRST_CHUNK - 1u64
-        match range {
-            .Some(rv) => {
-                match parse_range_header(rv) {
-                    .Some((a, maybe_b)) => {
-                        match maybe_b {
-                            .None => { need_probe = true },
-                            .Some(b) => {
-                                fetch_a = a
-                                fetch_b = umin(b, a + PROXY_FIRST_CHUNK - 1u64)
-                            },
-                        }
-                    },
-                    .None => {
-                        let _ = send_range_416(raw, false, 0u64)
-                        return
-                    },
-                }
-            },
-            .None => {},
-        }
-        if need_probe {
-            let outcome = fetch_resilient(p, id, 0u64, 0u64, refreshes)
-            refreshes = outcome.refreshes
-            if !outcome.ok {
-                if outcome.last_code == 7u64 {
-                    let _ = send_range_416(raw, false, 0u64)
-                } else {
-                    let _ = send_status_error(raw, "502 Bad Gateway")
-                }
-                return
-            }
-            if outcome.fr.total > 0u64 {
-                total = outcome.fr.total
-            } else if outcome.fr.status == 200u16 {
-                total = outcome.fr.body.len()
-            }
-        } else {
-            let outcome = fetch_resilient(p, id, fetch_a, fetch_b, refreshes)
-            refreshes = outcome.refreshes
-            if !outcome.ok {
-                if outcome.last_code == 7u64 {
-                    let _ = send_range_416(raw, false, 0u64)
-                } else {
-                    let _ = send_status_error(raw, "502 Bad Gateway")
-                }
-                return
-            }
-            if outcome.fr.total > 0u64 {
-                total = outcome.fr.total
-            } else {
-                total = outcome.fr.body.len()
-            }
-            pre = outcome.fr
-            have_pre = true
-        }
-        if total == 0u64 {
-            let _ = send_status_error(raw, "502 Bad Gateway")
-            return
-        }
-    }
-
+    let up = Upstream { track_id: id.clone() }
+    let opening = Opening { total: source.total }
+    if source.total == 0u64 { opening = open_unsized(p, mut up, raw, range) ?? return }
+    let Opening { total, fetched: ready } = move opening
     let .Some(plan) = resolve_requested_range(range, total) else {
-        let _ = send_range_416(raw, true, total)
+        send_unsatisfiable(raw, .Some(total))
         return
     }
-    let headers = response_headers(plan, src.mime, total)
-    if !send_text(raw, headers) { return }
-    if method == "HEAD" || total == 0u64 { return }
+    if !send_text(raw, response_headers(plan, source.mime, total)) { return }
+    if method == "HEAD" { return }
 
-    let maybe_writer: Option<AudioWriter> = if plan.start == 0u64 {
-        begin_write(root, id, src.ext, src.gain_db, total, limit)
-    } else {
-        Option.None
+    let started: Option<AudioWriter> = if plan.start == 0u64 { AudioWriter.begin(root, id, source.ext, source.gain_db, total, limit) } else { .None }
+    let writer = started ?? AudioWriter.inactive(root, limit)
+    let chunk = PROXY_FIRST_CHUNK
+    if ready is .None && plan.start == 0u64 && get_head(p, id, total) is .Some(head) {
+        ready = .Some(FetchedRange { body: head, start: 0u64, end: 0u64, total, url: "", status: 206u16 })
+        chunk = next_chunk(chunk)
     }
-    let writer = match maybe_writer {
-        .Some(v) => v,
-        .None => inactive_writer(root, limit),
-    }
+    send_range(p, mut up, raw, mut writer, plan, move ready, chunk)
+    AudioWriter.abort(mut writer)
+}
+
+/// Sends the bytes of `plan` in growing chunks, first those that are `ready`.
+priv fn send_range(
+    p: Proxy,
+    mut up: Upstream,
+    raw: i32,
+    mut writer: AudioWriter,
+    plan: RangePlan,
+    move ready: Option<FetchedRange>,
+    first_chunk: u64,
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
     let pos = plan.start
-    let chunk_size = PROXY_FIRST_CHUNK
-    if !have_pre && pos == 0u64 && get_head(p, id, total) is .Some(head) {
-        pre = FetchedRange { body: head, start: 0u64, end: 0u64, total, url: "", status: 206u16 }
-        have_pre = true
-        chunk_size = 3u64 * PROXY_FIRST_CHUNK
+    let chunk = first_chunk
+    if ready is .Some(fetched) && fetched.start == pos && !fetched.body.is_empty() {
+        if client_gone(raw) { return }
+        let len = std.num.min(fetched.body.len(), plan.end - pos + 1u64)
+        let (ok, sent) = deliver(raw, mut writer, pos, fetched.body.view_of()[0u64..len])
+        if !ok { return }
+        pos += sent
+        chunk = next_chunk(chunk)
     }
-    let use_pre = have_pre
     let stalls = 0u64
     while pos <= plan.end {
-        if client_gone(raw) { break }
-        if use_pre {
-            use_pre = false
-            if pre.start == pos {
-                let avail = umin(pre.body.len(), plan.end - pos + 1u64)
-                if avail > 0u64 {
-                    let (ok, sent) = deliver_bytes(raw, mut writer, pre.body.view_of(), pos, avail)
-                    pos += sent
-                    if !ok { break }
-                    chunk_size = next_chunk(chunk_size)
-                }
-                continue
-            }
-        }
-        let chunk_end = umin(pos + chunk_size - 1u64, plan.end)
-        let outcome = fetch_resilient(p, id, pos, chunk_end, refreshes)
-        refreshes = outcome.refreshes
-        if !outcome.ok {
+        if client_gone(raw) { return }
+        let fetched = Upstream.fetch(mut up, p, pos, std.num.min(pos + chunk - 1u64, plan.end))
+        if fetched is .Ok(got) && got.start != pos { return }
+        if fetched is .Ok(got) && !got.body.is_empty() {
+            let len = std.num.min(got.body.len(), plan.end - pos + 1u64)
+            let (ok, sent) = deliver(raw, mut writer, pos, got.body.view_of()[0u64..len])
+            if !ok { return }
+            pos += sent
+            stalls = 0u64
+            chunk = next_chunk(chunk)
+        } else {
             stalls += 1u64
-            if stalls > 8u64 { break }
-            std.tasks.sleep(std.time.millis(100i64)) catch { _ => () }
-            continue
+            if stalls > MAX_STALLS { return }
+            pause(100i64)
         }
-        let fr = outcome.fr
-        if fr.start != pos { break }
-        if fr.body.len() == 0u64 {
-            stalls += 1u64
-            if stalls > 8u64 { break }
-            std.tasks.sleep(std.time.millis(100i64)) catch { _ => () }
-            continue
-        }
-        let send_len = umin(fr.body.len(), plan.end - pos + 1u64)
-        let (ok, sent) = deliver_bytes(raw, mut writer, fr.body.view_of(), pos, send_len)
-        pos += sent
-        if !ok { break }
-        stalls = 0u64
-        if pos > plan.end { break }
-        chunk_size = next_chunk(chunk_size)
     }
-    writer_abort(move writer)
 }
 
-fn handle_connection(
+/// The track that a request path `/TOKEN/ID` names; None for any other path or token.
+priv fn requested_track(p: Proxy, target: str) -> Option<str> {
+    let end = target.find("?") catch { std.NotFound { .. } => target.len() }
+    let path: str = target[0u64..end].clone()
+    let parts = [part.clone() for part in path.split("/") if !part.is_empty()]
+    if parts.len() != 2u64 || !is_valid_video_id(parts[1]) || parts[0] != proxy_token(p) { return .None }
+    .Some(parts[1].clone())
+}
+
+/// Answers one request and closes the connection.
+priv fn handle_connection(
     p: Proxy,
     raw: i32,
-) -> bool needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let maybe_head = read_request_head(raw)
-    let head = match maybe_head {
-        .Some(v) => v,
-        .None => {
-            let _ = send_status_error(raw, "400 Bad Request")
-            return false
-        },
+) needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let request: Option<ParsedRequest> = match read_request_head(raw) {
+        .Some(head) => parse_request_head(head),
+        .None => .None,
     }
-    let maybe_req = parse_request_head(head)
-    let req = match maybe_req {
-        .Some(v) => v,
-        .None => {
-            let _ = send_status_error(raw, "400 Bad Request")
-            return false
-        },
-    }
-    let ParsedRequest { method, target, range } = req
-    if method != "GET" && method != "HEAD" {
-        let _ = send_status_error(raw, "405 Method Not Allowed")
-        return false
-    }
-    let t_end = target.find("?") catch { std.NotFound { .. } => target.len() }
-    let path = substr(target, 0u64, t_end)
-    let segs = Vec.new<str>()
-    for part in path.split("/") {
-        if part.len() > 0u64 {
-            segs.push(part.clone())
-        }
-    }
-    if segs.len() != 2u64 {
-        let _ = send_status_error(raw, "404 Not Found")
-        return false
-    }
-    let token = segs[0].clone()
-    let track_id = segs[1].clone()
-    if !is_valid_video_id(track_id.clone()) {
-        let _ = send_status_error(raw, "404 Not Found")
-        return false
-    }
-    let want_token = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.token.clone() })
-    if token != want_token {
-        let _ = send_status_error(raw, "404 Not Found")
-        return false
-    }
-    let need_validate = claim_validation(p, track_id)
-    if need_validate {
-        let vid = track_id.clone()
-        scope {
-            let probe_task = fork {
-                validate_source(p, vid)
+    let refusal = ""
+    if request is .Some(req) {
+        if req.method != "GET" && req.method != "HEAD" {
+            refusal = "405 Method Not Allowed"
+        } else if requested_track(p, req.target) is .Some(track_id) {
+            if claim_validation(p, track_id) {
+                scope {
+                    let check = fork { validate_source(p, track_id) }
+                    serve_track(p, raw, track_id, req.method, req.range)
+                    // The check can take seconds; mpv must not wait for it.
+                    close_raw(raw)
+                    let _ = std.tasks.Task.join_ok<()>(move check)
+                }
+                return
             }
-            serve_track(p, raw, track_id, method, range)
-            // Finish the client response before waiting for the background probe.
-            let cfd = std.os.from_raw(raw)
-            std.sys.Net.close_quiet(move cfd)
-            let _ = std.tasks.Task.join_ok<()>(move probe_task)
+            serve_track(p, raw, track_id, req.method, req.range)
+        } else {
+            refusal = "404 Not Found"
         }
-        true
     } else {
-        serve_track(p, raw, track_id, method, range)
-        false
+        refusal = "400 Bad Request"
     }
+    if !refusal.is_empty() { send_error(raw, refusal) }
+    close_raw(raw)
 }
 
+/// Accepts and answers one connection; false when the proxy stops.
 fn serve_one(
     p: Proxy,
 ) -> bool needs { std.sys.Net, http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let lraw = std.sync.Shared.with_mutex<ProxyState, i32>(p.state, { st => st.listener_raw })
-    if lraw < 0i32 { return false }
-    let lfd = std.os.from_raw(lraw)
-    let accepted: Option<std.os.Fd> = try {
-        Option.Some(std.sys.Net.accept(lfd)?)
+    let listener_raw = std.sync.Shared.with_mutex<ProxyState, i32>(p.state, { st => st.listener_raw })
+    if listener_raw < 0i32 { return false }
+    let listener = std.os.from_raw(listener_raw)
+    let accepted: Option<i32> = try {
+        .Some(std.os.into_raw(std.sys.Net.accept(listener)?))
     } catch {
-        std.sys.IoError { .. } => Option.None,
+        std.sys.IoError { .. } => .None,
     }
-    let _ = std.os.into_raw(move lfd)
-    let craw = match accepted {
-        .Some(client) => std.os.into_raw(move client),
-        .None => return false,
-    }
+    let _ = std.os.into_raw(move listener)
+    let raw = accepted ?? return false
     if std.sync.Shared.with_mutex<ProxyState, bool>(p.state, { st => st.stopping }) {
-        let wake = std.os.from_raw(craw)
-        std.sys.Net.close_quiet(move wake)
+        close_raw(raw)
         return false
     }
-    let closed = handle_connection(p, craw)
-    if !closed {
-        let cfd = std.os.from_raw(craw)
-        std.sys.Net.close_quiet(move cfd)
-    }
+    handle_connection(p, raw)
     true
 }
 
@@ -366,10 +268,18 @@ pub fn Proxy.serve(
     }
 }
 
-fn cache_write_body(mut writer: AudioWriter, body: [u8], offset: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if writer_write(mut writer, offset, body) { return true }
-    writer_fail(mut writer)
-    false
+/// Ends `Proxy.serve`: closing a listener does not wake a blocked accept, so each server gets a connection.
+pub fn Proxy.stop(p: Proxy) needs { std.sys.Net } {
+    let port = std.sync.Shared.with_mutex<ProxyState, u16>(p.state, { mut st =>
+        st.stopping = true
+        st.port
+    })
+    for _i in 0u64..PROXY_SERVERS {
+        let wake = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), Option.None) catch {
+            std.sys.IoError { .. } => return,
+        }
+        std.sys.Net.close_quiet(move wake)
+    }
 }
 
 /// Fetches the whole track into the audio cache now (blocking); `true` when cached.
@@ -377,81 +287,31 @@ pub fn Proxy.keep(
     p: Proxy,
     id: str,
 ) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let root = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.root.clone() })
+    let (root, limit) = proxy_cache(p)
     if is_cached(root, id) { return true }
-    let limit = std.sync.Shared.with_mutex<ProxyState, u64>(p.state, { st => st.limit })
-    let maybe_src = get_source(p, id)
-    let src = match maybe_src {
-        .Some(v) => v,
-        .None => return false,
-    }
-    let total = src.total
-    let have_pre = false
-    let pre = dummy_range()
-    let refreshes = 0u64
+    let source = get_source(p, id) ?? return false
+    let up = Upstream { track_id: id.clone() }
+    let total = source.total
+    let ready: Option<FetchedRange> = .None
     if total == 0u64 {
-        let outcome = fetch_resilient(p, id, 0u64, PROXY_FIRST_CHUNK - 1u64, refreshes)
-        refreshes = outcome.refreshes
-        if !outcome.ok { return false }
-        if outcome.fr.total > 0u64 {
-            total = outcome.fr.total
-        } else {
-            total = outcome.fr.body.len()
-        }
-        if total == 0u64 { return false }
-        pre = outcome.fr
-        have_pre = true
+        let .Ok(first) = Upstream.fetch(mut up, p, 0u64, PROXY_FIRST_CHUNK - 1u64) else { return false }
+        total = if first.total > 0u64 { first.total } else { first.body.len() }
+        ready = .Some(first)
     }
-    let maybe_writer = begin_write(root, id, src.ext, src.gain_db, total, limit)
-    let writer = match maybe_writer {
-        .Some(v) => v,
-        .None => return is_cached(root, id),
-    }
+    let .Some(writer) = AudioWriter.begin(root, id, source.ext, source.gain_db, total, limit) else { return is_cached(root, id) }
     let pos = 0u64
-    let ok = true
-    let use_pre = have_pre
     while pos < total {
-        if use_pre {
-            use_pre = false
-            if pre.start == pos && pre.body.len() > 0u64 {
-                let avail = umin(pre.body.len(), total - pos)
-                let pbody = pre.body.view_of()
-                if !cache_write_body(mut writer, pbody[0u64..avail], pos) {
-                    ok = false
-                    break
-                }
-                pos += avail
-                continue
-            }
+        let next: std.Result<FetchedRange, u64> = match std.mem.replace(mut ready, Option<FetchedRange>.None) {
+            .Some(first) => .Ok(first),
+            .None => Upstream.fetch(mut up, p, pos, std.num.min(pos + PROXY_MAX_CHUNK, total) - 1u64),
         }
-        let chunk_end = umin(pos + PROXY_MAX_CHUNK - 1u64, total - 1u64)
-        let outcome = fetch_resilient(p, id, pos, chunk_end, refreshes)
-        refreshes = outcome.refreshes
-        if !outcome.ok {
-            ok = false
-            break
-        }
-        let fr = outcome.fr
-        if fr.start != pos || fr.body.len() == 0u64 {
-            ok = false
-            break
-        }
-        if fr.total > 0u64 && fr.total != total {
-            total = fr.total
-        }
-        let send_len = umin(fr.body.len(), total - pos)
-        let fbody = fr.body.view_of()
-        if !cache_write_body(mut writer, fbody[0u64..send_len], pos) {
-            ok = false
-            break
-        }
-        pos += send_len
+        let .Ok(fetched) = next else { break }
+        if fetched.start != pos || fetched.body.is_empty() { break }
+        if fetched.total > 0u64 { total = fetched.total }
+        let len = std.num.min(fetched.body.len(), total - pos)
+        if !keep_bytes(mut writer, pos, fetched.body.view_of()[0u64..len]) { break }
+        pos += len
     }
-    if !ok || pos < total {
-        writer_fail(mut writer)
-        writer_abort(move writer)
-        return false
-    }
-    writer_abort(move writer)
-    is_cached(root, id)
+    AudioWriter.abort(mut writer)
+    pos >= total && is_cached(root, id)
 }

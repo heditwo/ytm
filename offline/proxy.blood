@@ -3,10 +3,8 @@ namespace ytm.offline
 
 /// How much of a prefetched track stays in memory.
 const HEAD_BYTES: u64 = 262144u64
-
 /// Tracks whose first chunk stays in memory after a prefetch.
 const MAX_HEADS: u64 = 16u64
-
 const TOKEN_LEN: u64 = 32u64
 
 /// First bytes of a prefetched track.
@@ -32,20 +30,20 @@ pub struct Proxy {
     state: std.sync.Shared<std.sync.Mutex<ProxyState>>
 }
 
+/// The secret part of the proxy's URLs, so other programs cannot use it.
 @overflow(wrap)
 fn make_token(port: u16, seed_ns: i64) -> str {
-    let ALPHABET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
     let state = seed_ns.to_u64() ^ (port.to_u64() * 1099511628211u64) ^ 0x9e3779b97f4a7c15u64
     if state == 0u64 { state = 0xabcdef123456789u64 }
-    let out = std.bytes.Bytes.with_capacity(TOKEN_LEN)
-    for i in 0..TOKEN_LEN {
+    let out = std.text.with_capacity(TOKEN_LEN)
+    for _i in 0u64..TOKEN_LEN {
         state = state ^ (state << 13u64)
         state = state ^ (state >> 7u64)
         state = state ^ (state << 17u64)
-        let idx = state % 64u64
-        out.push_byte(ALPHABET.byte(idx))
+        out.push_byte(alphabet.byte(state % 64u64) & 127u8)
     }
-    std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "" }
+    out
 }
 
 @derive(Eq, Show, Copy)
@@ -65,15 +63,13 @@ pub fn Proxy.open(root: str, limit: u64) -> std.Result<Proxy, OpenError> needs {
             return .Err(OpenError.Port)
         },
     }
-    let raw = std.os.into_raw(move listener)
-    let token = make_token(port, std.time.wall_ns())
     let state = ProxyState {
-        listener_raw: raw,
+        listener_raw: std.os.into_raw(move listener),
         port,
-        token,
+        token: make_token(port, std.time.wall_ns()),
         root: root.clone(),
         limit,
-        sources: Vec.new<TrackSource>(),
+        sources: [],
     }
     .Ok(Proxy { state: std.sync.Shared.new_mutex<ProxyState>(state) })
 }
@@ -87,18 +83,25 @@ pub fn Proxy.port(p: Proxy) -> u16 {
     std.sync.Shared.with_mutex<ProxyState, u16>(p.state, { st => st.port })
 }
 
+fn proxy_token(p: Proxy) -> str {
+    std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.token.clone() })
+}
+
+/// The folder of the audio cache and its size limit.
+fn proxy_cache(p: Proxy) -> (str, u64) {
+    std.sync.Shared.with_mutex<ProxyState, (str, u64)>(p.state, { st => (st.root.clone(), st.limit) })
+}
+
 /// Loopback URL mpv opens for `track_id`; registers the stream as its upstream source.
 pub fn Proxy.url_for(p: Proxy, track_id: str, stream: ytm.model.Stream) -> str {
-    if !is_valid_video_id(track_id.clone()) { return "" }
+    if !is_valid_video_id(track_id) { return "" }
     let _ = Proxy.ensure_source(p, track_id, stream)
-    let port = Proxy.port(p)
-    let token = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.token.clone() })
-    "http://127.0.0.1:$port/$token/$track_id"
+    "http://127.0.0.1:${Proxy.port(p)}/${proxy_token(p)}/$track_id"
 }
 
 /// A playable stream pointing at the proxy, keeping gain and expiry.
 pub fn Proxy.proxied_stream(p: Proxy, track_id: str, stream: ytm.model.Stream) -> ytm.model.Stream {
-    let url = Proxy.url_for(p, track_id, stream.clone())
+    let url = Proxy.url_for(p, track_id, stream)
     ytm.model.Stream {
         url,
         user_agent: Option.None,
@@ -107,49 +110,42 @@ pub fn Proxy.proxied_stream(p: Proxy, track_id: str, stream: ytm.model.Stream) -
     }
 }
 
+/// Another handle to the same proxy, for another thread.
+pub fn Proxy.shared(p: Proxy) -> Proxy {
+    Proxy { state: p.state.share() }
+}
+
 /// Closes the loopback listener and releases the shared state.
 pub fn Proxy.close(move p: Proxy) needs { std.sys.Net } {
     let Proxy { state } = move p
     std.sync.Shared.with_mutex<ProxyState, ()>(state, { mut st =>
         let raw = std.mem.replace(mut st.listener_raw, -1i32)
-        if raw >= 0i32 {
-            let f = std.os.from_raw(raw)
-            std.sys.Net.close_quiet(move f)
-        }
+        if raw >= 0i32 { close_raw(raw) }
     })
     std.sync.Shared.release_mutex(move state)
 }
 
 fn get_head(p: Proxy, track_id: str, total: u64) -> Option<Vec<u8>> {
     std.sync.Shared.with_mutex<ProxyState, Option<Vec<u8>>>(p.state, { st =>
-        let found: Option<Vec<u8>> = .None
-        for i in 0..st.heads.len() {
-            if st.heads[i].id == track_id && st.heads[i].total == total { found = .Some(st.heads[i].body.clone()) }
+        for head in st.heads {
+            if head.id == track_id && head.total == total { return .Some(head.body.clone()) }
         }
-        found
+        .None
     })
 }
 
 /// Fetches a track's first chunk into memory, so its playback starts without a request.
 pub fn Proxy.preload(p: Proxy, track_id: str) needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
-    let root = std.sync.Shared.with_mutex<ProxyState, str>(p.state, { st => st.root.clone() })
+    let (root, _) = proxy_cache(p)
     if is_cached(root, track_id) { return }
-    let .Some(src) = get_source(p, track_id) else { return }
-    if src.total == 0u64 || get_head(p, track_id, src.total) is .Some(_) { return }
-    let last = umin(HEAD_BYTES, src.total) - 1u64
-    if fetch_range_hedged(src.url, src.user_agent, 0u64, last) is .Ok(fr) && fr.start == 0u64 && fr.body.len() == last + 1u64 {
-        std.sync.Shared.with_mutex<ProxyState, ()>(p.state, { mut st =>
-            let kept: Vec<TrackHead> = []
-            let from = if st.heads.len() >= MAX_HEADS { st.heads.len() - MAX_HEADS + 1u64 } else { 0u64 }
-            for i in from..st.heads.len() {
-                if st.heads[i].id != track_id { kept.push(st.heads[i].clone()) }
-            }
-            kept.push(TrackHead { id: track_id.clone(), total: src.total, body: fr.body.clone() })
-            st.heads = move kept
-        })
-    }
-}
-
-pub fn Proxy.shared(p: Proxy) -> Proxy {
-    Proxy { state: p.state.share() }
+    let source = get_source(p, track_id) ?? return
+    if source.total == 0u64 || get_head(p, track_id, source.total) is .Some(_) { return }
+    let len = std.num.min(HEAD_BYTES, source.total)
+    let .Ok(fetched) = fetch_range_hedged(source.url, source.user_agent, 0u64, len - 1u64) else { return }
+    if fetched.start != 0u64 || fetched.body.len() != len { return }
+    std.sync.Shared.with_mutex<ProxyState, ()>(p.state, { mut st =>
+        if st.heads.len() >= MAX_HEADS { st.heads.drop_front(st.heads.len() - MAX_HEADS + 1u64) }
+        st.heads.retain(|head| head.id != track_id)
+        st.heads.push(TrackHead { id: track_id.clone(), total: source.total, body: fetched.body.clone() })
+    })
 }

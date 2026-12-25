@@ -1,96 +1,62 @@
 /// Names and types of audio files, from video IDs and stream URLs.
 namespace ytm.offline
 
-pub fn unix_ms() -> u64 needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    if ns > 0i64 { (ns / 1_000_000i64).to_u64() } else { 0u64 }
+priv const VIDEO_ID_LEN: u64 = 11u64
+
+priv fn is_id_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_'
 }
 
 /// YouTube video IDs are exactly 11 characters from [A-Za-z0-9_-]; reject anything else before using it in a file name.
 pub fn is_valid_video_id(id: str) -> bool {
-    if id.len() != 11u64 { return false }
-    let i = 0u64
-    while i < 11u64 {
-        let b = id.byte(i)
-        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8
-        if !ok { return false }
-        i += 1u64
+    if id.len() != VIDEO_ID_LEN { return false }
+    for i in 0u64..VIDEO_ID_LEN {
+        if !is_id_byte(id.byte(i)) { return false }
     }
     true
 }
 
+/// A file name for a track; characters that no video ID has become `_`.
 pub fn safe_name(track_id: str) -> str {
+    if track_id.is_empty() { return "_" }
     let out = std.text.with_capacity(track_id.len())
-    for i in 0..track_id.len() {
+    for i in 0u64..track_id.len() {
         let b = track_id.byte(i)
-        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 {
-            out.push_byte(b)
-        } else {
-            out.push_byte(95u8)
-        }
-    }
-    if out.len() == 0u64 {
-        out.push("_")
+        out.push_byte(if is_id_byte(b) { b & 127u8 } else { 95u8 })
     }
     out
 }
 
+/// The text after `key`, such as `mime=`, up to the next parameter.
+priv fn url_param(url: str, key: str) -> Option<str> {
+    let at = url.find(key) catch { std.NotFound { .. } => return .None }
+    let start = at + key.len()
+    let end = start
+    while end < url.len() && url.byte(end) != '&' && url.byte(end) != '#' { end += 1u64 }
+    .Some(url[start..end].clone())
+}
+
 /// Audio extension from a stream URL's `mime=` query parameter.
 pub fn ext_from_url(url: str) -> str {
-    let mime = ""
-    let at = url.find("mime=") catch {
-        std.NotFound { .. } => 0u64,
-    }
-    if at > 0u64 || (url.len() >= 5u64 && url.starts_with("mime=")) {
-        let start = at + 5u64
-        let end = loop (i: u64 = start) {
-            if i >= url.len() { break i }
-            let b = url.byte(i)
-            if b == 38u8 || b == 35u8 { break i }
-            continue(i + 1u64)
-        }
-        mime = url[start..end]
-    }
-    ext_from_mime(mime)
+    ext_from_mime(url_param(url, "mime=") ?? "")
 }
 
 pub fn ext_from_mime(mime: str) -> str {
-    if mime.contains("webm") {
-        "webm"
-    } else if mime.contains("mp4") || mime.contains("m4a") {
-        "m4a"
-    } else {
-        "webm"
-    }
+    if !mime.contains("webm") && (mime.contains("mp4") || mime.contains("m4a")) { "m4a" } else { "webm" }
+}
+
+pub fn mime_for_ext(ext: str) -> str {
+    if ext == "m4a" { "audio/mp4" } else { "audio/webm" }
 }
 
 pub fn mime_for_path(path: str) -> str {
-    if path.ends_with(".m4a") { "audio/mp4" } else { "audio/webm" }
+    mime_for_ext(if path.ends_with(".m4a") { "m4a" } else { "webm" })
 }
 
-pub fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch {
-        std.sys.IoError { .. } => return .None,
-    }
-    .Some(st.len)
-}
-
-pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch {
-        std.sys.IoError { .. } => return false,
-    }
-    st.kind is .File
-}
-
+/// The bytes `from..to` of `s`, or what of them exists. Both ends must be next to ASCII characters.
 pub fn substr(s: str, from: u64, to: u64) -> str {
-    let n = if to > from { to - from } else { 0u64 }
-    let out = std.bytes.Bytes.with_capacity(n)
-    let i = from
-    while i < to && i < s.len() {
-        out.push_byte(s.byte(i))
-        i += 1u64
-    }
-    std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "" }
+    let end = std.num.min(to, s.len())
+    if from >= end { "" } else { s[from..end].clone() }
 }
 
 pub fn parse_u64_ascii(s: str) -> Option<u64> {
@@ -108,19 +74,23 @@ pub fn parse_u64_ascii(s: str) -> Option<u64> {
 
 /// Parses `clen=` from a googlevideo URL (the declared content length).
 pub fn clen_from_url(url: str) -> Option<u64> {
-    let at = url.find("clen=") catch {
-        std.NotFound { .. } => return .None,
-    }
-    let start = at + 5u64
-    let end = loop (i: u64 = start) {
-        if i >= url.len() { break i }
-        let b = url.byte(i)
-        if b == 38u8 || b == 35u8 { break i }
-        continue(i + 1u64)
-    }
-    parse_u64_ascii(substr(url, start, end))
+    parse_u64_ascii(url_param(url, "clen=")?)
 }
 
-pub fn umin(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+/// Makes `path` an empty file.
+fn truncate_file(path: str) -> bool needs { std.sys.Fs } {
+    let f = std.sys.Fs.open(path, std.sys.OpenHow.Truncate) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.close_quiet(move f)
+    true
+}
 
-pub fn usat_add(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
+fn append_file(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        let f = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

@@ -1,7 +1,9 @@
-/// The HTTP between mpv and the proxy.
+/// The HTTP between mpv and the proxy. A connection is a raw descriptor, which a forked task can hold.
 namespace ytm.offline
 
-fn net_send_raw(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+priv const MAX_REQUEST_HEAD: u64 = 32768u64
+
+fn send_bytes(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
     let f = std.os.from_raw(raw)
     let ok = try {
         std.sys.Net.send(f, bytes)?
@@ -13,63 +15,53 @@ fn net_send_raw(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
     ok
 }
 
-fn net_recv_raw(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } {
+/// Appends what arrives, at most `max` bytes; 0 at the end of the stream or on an error.
+priv fn receive(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } {
     let f = std.os.from_raw(raw)
-    let n = try {
-        std.sys.Net.recv_upto(f, mut into, max)?
-    } catch {
-        std.sys.IoError { .. } => 0u64,
-    }
+    let n = std.sys.Net.recv_upto(f, mut into, max) catch { std.sys.IoError { .. } => 0u64 }
     let _ = std.os.into_raw(move f)
     n
 }
 
-fn send_text(raw: i32, text: str) -> bool needs { std.sys.Net } {
-    net_send_raw(raw, std.bytes.of_str(text))
+fn close_raw(raw: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f)
 }
 
-fn send_status_error(raw: i32, line: str) -> bool needs { std.sys.Net } {
-    let text = "HTTP/1.1 $line\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    send_text(raw, text)
-}
-
-fn send_range_416(raw: i32, total_known: bool, total: u64) -> bool needs { std.sys.Net } {
-    let out = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */"
-    if total_known {
-        std.text.push_u64(mut out, total)
-    } else {
-        out.push("*")
+fn client_gone(raw: i32) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let byte = std.bytes.Bytes.with_capacity(8)
+    let gone = try {
+        std.sys.Net.set_nonblocking(f, true)?
+        std.sys.Net.recv_upto(f, mut byte, 8u64)? == 0u64
+    } catch {
+        std.sys.IoError { .. } => false,
     }
-    out.push("\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-    send_text(raw, out)
+    let _ = try { std.sys.Net.set_nonblocking(f, false)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move f)
+    gone
+}
+
+fn send_text(raw: i32, text: str) -> bool needs { std.sys.Net } {
+    send_bytes(raw, std.bytes.of_str(text))
+}
+
+fn send_error(raw: i32, status: str) needs { std.sys.Net } {
+    let _ = send_text(raw, "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+/// Refuses a range; `total` is None when the size of the track is unknown.
+fn send_unsatisfiable(raw: i32, total: Option<u64>) needs { std.sys.Net } {
+    let size = match total { .Some(n) => "$n", .None => "*" }
+    let _ = send_text(raw, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
 fn response_headers(plan: RangePlan, mime: str, total: u64) -> str {
-    let length = 0u64
-    if total > 0u64 && (plan.status == 200u16 || plan.status == 206u16) {
-        length = plan.end - plan.start + 1u64
-    }
-    let out = ""
-    if plan.status == 206u16 {
-        out.push("HTTP/1.1 206 Partial Content\r\nContent-Type: ")
-    } else {
-        out.push("HTTP/1.1 200 OK\r\nContent-Type: ")
-    }
-    out.push(mime)
-    out.push("\r\nAccept-Ranges: bytes\r\n")
-    if plan.status == 206u16 {
-        out.push("Content-Range: bytes ")
-        std.text.push_u64(mut out, plan.start)
-        out.push("-")
-        std.text.push_u64(mut out, plan.end)
-        out.push("/")
-        std.text.push_u64(mut out, total)
-        out.push("\r\n")
-    }
-    out.push("Content-Length: ")
-    std.text.push_u64(mut out, length)
-    out.push("\r\nConnection: close\r\n\r\n")
-    out
+    let length = if total > 0u64 { plan.end - plan.start + 1u64 } else { 0u64 }
+    let partial = plan.status == 206u16
+    let status = if partial { "206 Partial Content" } else { "200 OK" }
+    let range = if partial { "Content-Range: bytes ${plan.start}-${plan.end}/$total\r\n" } else { "" }
+    "HTTP/1.1 $status\r\nContent-Type: $mime\r\nAccept-Ranges: bytes\r\n${range}Content-Length: $length\r\nConnection: close\r\n\r\n"
 }
 
 struct ParsedRequest {
@@ -80,56 +72,28 @@ struct ParsedRequest {
 
 fn parse_request_head(text: str) -> Option<ParsedRequest> {
     let end = text.find("\r\n\r\n") catch { std.NotFound { .. } => text.len() }
-    let head = substr(text, 0u64, end)
+    let head: str = text[0u64..end].clone()
     let lines = head.split("\r\n")
-    if lines.len() == 0u64 { return .None }
     let first = lines[0].split(" ")
     if first.len() < 2u64 { return .None }
-    let method = first[0].clone()
-    let target = first[1].clone()
     let range: Option<str> = .None
-    for i in 1..lines.len() {
+    for i in 1u64..lines.len() {
         let line = lines[i]
-        let colon: Option<u64> = try { .Some(line.find(":")?) } catch { _ => .None }
-        match colon {
-            .Some(cu) => {
-                let name = substr(line, 0u64, cu).trim()
-                if name.eq_ignore_ascii_case("range") {
-                    let val = substr(line, cu + 1u64, line.len()).trim()
-                    range = .Some(val.clone())
-                }
-            },
-            .None => {},
-        }
+        let colon = line.find(":") catch { std.NotFound { .. } => continue }
+        if line[0u64..colon].trim().eq_ignore_ascii_case("range") { range = .Some(line[colon + 1u64..line.len()].trim()) }
     }
-    .Some(ParsedRequest { method, target, range })
+    .Some(ParsedRequest { method: first[0].clone(), target: first[1].clone(), range })
 }
 
 fn read_request_head(raw: i32) -> Option<str> needs { std.sys.Net } {
     let buf = std.bytes.Bytes.with_capacity(4096)
-    let rounds: u64 = 0u64
-    while rounds < 8u64 {
-        let n = net_recv_raw(raw, mut buf, 4096u64)
-        if n == 0u64 { break }
-        let text = std.bytes.to_str(buf.view_of()) catch { std.Malformed { .. } => "" }
-        let end_at = text.find("\r\n\r\n") catch { std.NotFound { .. } => std.u64.MAX }
-        if end_at != std.u64.MAX { break }
-        if buf.len() > 32768u64 { break }
-        rounds += 1u64
+    let end = std.bytes.of_str("\r\n\r\n")
+    for _round in 0u64..8u64 {
+        if receive(raw, mut buf, 4096u64) == 0u64 { break }
+        if std.bytes.find(buf.view_of(), 0u64, buf.len(), end.view_of()) < buf.len() { break }
+        if buf.len() > MAX_REQUEST_HEAD { break }
     }
     if buf.len() == 0u64 { return .None }
-    let text = std.bytes.to_str(buf.view_of()) catch {
-        std.Malformed { .. } => return .None,
-    }
+    let text = std.bytes.to_str(buf.view_of()) catch { std.Malformed { .. } => return .None }
     .Some(text)
-}
-
-fn client_gone(raw: i32) -> bool needs { std.sys.Net } {
-    let f = std.os.from_raw(raw)
-    let _ = std.sys.Net.set_nonblocking(f, true) catch { _ => () }
-    let tmp = std.bytes.Bytes.with_capacity(8)
-    let n = std.sys.Net.recv_upto(f, mut tmp, 8u64) catch { _ => 99u64 }
-    let _ = std.sys.Net.set_nonblocking(f, false) catch { _ => () }
-    let _ = std.os.into_raw(move f)
-    n == 0u64
 }

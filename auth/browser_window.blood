@@ -17,12 +17,11 @@ priv const CHROMIUM_EPOCH_US: i64 = 11_644_473_600_000_000i64
 pub fn history_has_visit(image: [u8], url_like: str, since_unix_us: i64) -> bool needs { std.sys.Fs } {
     let since = since_unix_us + CHROMIUM_EPOCH_US
     let pattern = url_like.replace("'", "''")
-    let db = bsqlite.Database.open_memory(image, bsqlite.Access.Reader) catch { _ => return false }
+    let opened = try bsqlite.Database.open_memory(image, bsqlite.Access.Reader)
+    let .Ok(db) = move opened else { return false }
     defer bsqlite.Database.close(move db)
-    let rows = db.query("SELECT 1 FROM visits v JOIN urls u ON u.id = v.url WHERE u.url LIKE '$pattern' AND v.visit_time > $since LIMIT 1") catch {
-        _ => return false,
-    }
-    rows.len() > 0u64
+    let visits = try db.query("SELECT 1 FROM visits v JOIN urls u ON u.id = v.url WHERE u.url LIKE '$pattern' AND v.visit_time > $since LIMIT 1")
+    visits is .Ok(rows) && rows.len() > 0u64
 }
 
 /// Reads a copy of History, because the running browser holds a lock on the file.

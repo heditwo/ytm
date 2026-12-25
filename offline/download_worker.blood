@@ -1,335 +1,199 @@
 /// Fetches the queued downloads one after the other.
 namespace ytm.offline
 
-const DL_CHUNK: u64 = 4194304u64
+pub const MAX_DOWNLOAD_TRACK_BYTES: u64 = 536870912u64
+const DOWNLOAD_CHUNK: u64 = 4194304u64
+const TOO_LARGE: str = "audio size exceeds per-track cap"
 
-fn total_track_bytes(st: DownloadState) -> u64 {
-    let total = 0u64
-    for i in 0..st.tracks.len() {
-        total = usat_add(total, st.tracks[i].size)
-    }
-    total
-}
-
-fn threshold_ok(st: DownloadState, incoming: u64) -> bool {
-    let total = total_track_bytes(st)
-    if incoming > st.limit { return false }
-    if total > st.limit - incoming { return false }
-    true
-}
-
-enum DlError {
+enum DownloadError {
     Cancelled
     Failed { reason: str }
 }
 
-struct DlDone {
+struct FinishedDownload {
     ext: str
     gain_db: f64
     size: u64
 }
 
+priv fn failed(reason: str) -> DownloadError { DownloadError.Failed { reason: reason.clone() } }
+
 fn is_cancelled(p: Downloads, track_id: str) -> bool {
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st =>
-        let c = contains_str(st.cancelled.clone(), track_id.clone())
-        if c { return true }
-        queue_index(st, track_id) is .None
+        st.cancelled.contains(track_id) || queue_index(st, track_id) is .None
     })
 }
 
-fn dl_progress(p: Downloads, track_id: str, bytes: u64, total: Option<u64>) {
+priv fn set_progress(p: Downloads, track_id: str, bytes: u64, total: Option<u64>) {
     std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
-        match running_index(st, track_id.clone()) {
-            .Some(ri) => {
-                st.running[ri].bytes = bytes
-                st.running[ri].total = total
-            },
-            .None => {},
+        if running_index(st, track_id) is .Some(i) {
+            st.running[i].bytes = bytes
+            st.running[i].total = total
         }
     })
 }
 
-fn stale_dl_code(code: u64) -> bool {
-    if code < 1000u64 { return false }
-    let s = code - 1000u64
-    s == 400u64 || s == 401u64 || s == 403u64 || s == 404u64 || s == 410u64
+/// Whether `size` more bytes stay within the limit of all downloads.
+priv fn has_room(p: Downloads, size: u64) -> bool {
+    std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st =>
+        size <= st.limit && total_track_bytes(st) <= st.limit - size
+    })
 }
 
-fn fetch_chunk_resilient(
-    url_in: str,
-    user_agent_in: Option<str>,
+/// Fetches a chunk with bounded retries, and moves `stream` to a new URL when YouTube refuses the old one.
+priv fn fetch_chunk(
+    mut stream: ytm.model.Stream,
     track_id: str,
     start: u64,
     end: u64,
 ) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks, StreamRefresher } {
-    let url = url_in.clone()
-    let ua = user_agent_in.clone()
     let refreshes = 0u64
     let attempts = 0u64
     loop {
         attempts += 1u64
-        let res = fetch_range_hedged(url.clone(), ua.clone(), start, end)
-        match res {
-            .Ok(fr) => {
-                if fr.url.len() > 0u64 { url = fr.url.clone() }
-                return .Ok(fr)
+        match fetch_range_hedged(stream.url, stream.user_agent, start, end) {
+            .Ok(fetched) => {
+                stream.url = fetched.url.clone()
+                return .Ok(fetched)
             },
             .Err(code) => {
-                if stale_dl_code(code) && refreshes < 2u64 {
+                if is_stale_code(code) && refreshes < MAX_REFRESHES {
                     refreshes += 1u64
-                    match StreamRefresher.refresh(track_id.clone()) {
-                        .Some(s) => {
-                            url = s.url.clone()
-                            ua = s.user_agent.clone()
-                            continue
-                        },
-                        .None => {},
+                    if StreamRefresher.refresh(track_id) is .Some(fresh) {
+                        stream = fresh
+                        continue
                     }
                 }
                 if attempts >= 4u64 { return .Err(code) }
-                std.tasks.sleep(std.time.millis(120i64)) catch { _ => () }
+                pause(120i64)
             },
         }
     }
 }
 
-fn truncate_file(path: str) -> bool needs { std.sys.Fs } {
-    let f = std.sys.Fs.open(path.clone(), std.sys.OpenHow.Truncate) catch { std.sys.IoError { .. } => return false }
-    std.sys.Fs.close_quiet(f)
-    true
+/// Prepares the part file and returns how much of it an earlier run left.
+priv fn open_part(root: str, track_id: str, ext: str, total: Option<u64>) -> u64 needs { std.sys.Fs } fails { DownloadError } {
+    let _ = try { std.sys.Fs.make_dir_all(tracks_dir(root))?; true } catch { std.sys.IoError { .. } => false }
+    ytm.platform.remove_quietly(audio_path(root, track_id, ext))
+    for other in AUDIO_EXTS {
+        if other != ext { ytm.platform.remove_quietly(part_path(root, track_id, other)) }
+    }
+    let part = part_path(root, track_id, ext)
+    let kept = ytm.platform.file_len(part) ?? 0u64
+    if total is .Some(size) && kept > size { kept = 0u64 }
+    if kept == 0u64 && !truncate_file(part) { fail failed("cannot create part file") }
+    kept
 }
 
-fn download_audio(
+/// Downloads a track's audio to its part file.
+priv fn download_audio(
     p: Downloads,
     root: str,
     track_id: str,
-) -> std.Result<DlDone, DlError> needs { http.Client, std.sys.Fs, std.tasks.Tasks, StreamRefresher } {
-    let .Some(stream0) = StreamRefresher.refresh(track_id.clone()) else {
-        return .Err(DlError.Failed { reason: "no stream resolved" })
-    }
-    let ext = ext_from_url(stream0.url.clone())
-    let url = stream0.url.clone()
-    let ua = stream0.user_agent.clone()
-    let gain = stream0.gain_db
-    let total: Option<u64> = clen_from_url(url.clone())
-    match total {
-        .Some(t) => {
-            if t == 0u64 || t > MAX_DOWNLOAD_TRACK_BYTES {
-                return .Err(DlError.Failed { reason: "audio size exceeds per-track cap" })
-            }
-        },
-        .None => {},
-    }
-    let part = part_path(root.clone(), track_id.clone(), ext.clone())
-    let final_path = audio_path(root.clone(), track_id.clone(), ext.clone())
-    let _ = std.sys.Fs.make_dir_all(std.path.join(root.clone(), "tracks")) catch { std.sys.IoError { .. } => () }
-    ytm.platform.remove_quietly(final_path.clone())
-    for other in ["webm", "m4a"] {
-        if other != ext {
-            ytm.platform.remove_quietly(part_path(root.clone(), track_id.clone(), other.clone()))
+) -> FinishedDownload needs { http.Client, std.sys.Fs, std.tasks.Tasks, StreamRefresher } fails { DownloadError } {
+    let stream = StreamRefresher.refresh(track_id) ?? fail failed("no stream resolved")
+    let gain_db = stream.gain_db
+    let ext = ext_from_url(stream.url)
+    let total = clen_from_url(stream.url)
+    if total is .Some(size) && (size == 0u64 || size > MAX_DOWNLOAD_TRACK_BYTES) { fail failed(TOO_LARGE) }
+    let part = part_path(root, track_id, ext)
+    let at = open_part(root, track_id, ext, total)?
+    set_progress(p, track_id, at, total)
+    loop {
+        if is_cancelled(p, track_id) { fail DownloadError.Cancelled }
+        let last = at.saturating_add(DOWNLOAD_CHUNK - 1u64)
+        if total is .Some(size) {
+            if at >= size { break }
+            last = std.num.min(last, size - 1u64)
         }
-    }
-    let existing = file_len(part.clone()) ?? 0u64
-    let start = existing
-    match total {
-        .Some(t) => {
-            if start > t {
-                ytm.platform.remove_quietly(part.clone())
-                start = 0u64
-            }
-        },
-        .None => {},
-    }
-    if start == 0u64 {
-        if !truncate_file(part.clone()) { return .Err(DlError.Failed { reason: "cannot create part file" }) }
-    }
-    dl_progress(p, track_id.clone(), start, total)
-    if total is .Some(_) {
-        let known = total ?? 0u64
-        if start >= known && start > 0u64 {
-            return .Ok(DlDone { ext, gain_db: gain, size: start })
-        }
-    }
-    while true {
-        if is_cancelled(p, track_id.clone()) { return .Err(DlError.Cancelled) }
-        match total {
-            .Some(t) => {
-                if start >= t { break }
-            },
-            .None => {},
-        }
-        let chunk_end = match total {
-            .Some(t) => umin(usat_add(start, DL_CHUNK - 1u64), t - 1u64),
-            .None => usat_add(start, DL_CHUNK - 1u64),
-        }
-        let fetched = fetch_chunk_resilient(url.clone(), ua.clone(), track_id.clone(), start, chunk_end)
-        let fr = match fetched {
-            .Ok(v) => v,
+        let chunk = match fetch_chunk(mut stream, track_id, at, last) {
+            .Ok(fetched) => fetched,
             .Err(code) => {
-                if code == 7u64 && total is .None && start > 0u64 {
-                    break
-                }
-                if stale_dl_code(code) {
-                    match StreamRefresher.refresh(track_id.clone()) {
-                        .Some(s) => { url = s.url.clone(); ua = s.user_agent.clone() }
-                        .None => {},
-                    }
-                }
-                return .Err(DlError.Failed { reason: "upstream fetch failed ($code)" })
+                // Without a known size, the end shows only as a refused range.
+                if code == FETCH_PAST_END && total is .None && at > 0u64 { break }
+                fail failed("upstream fetch failed ($code)")
             },
         }
-        if fr.url.len() > 0u64 { url = fr.url.clone() }
-        if fr.total > 0u64 {
-            if fr.total > MAX_DOWNLOAD_TRACK_BYTES {
-                return .Err(DlError.Failed { reason: "audio size exceeds per-track cap" })
-            }
-            total = .Some(fr.total)
-        }
-        if fr.status == 200u16 && start > 0u64 {
-            if !truncate_file(part.clone()) { return .Err(DlError.Failed { reason: "cannot reset part file" }) }
-            start = 0u64
-        } else if fr.start != start {
-            return .Err(DlError.Failed { reason: "upstream returned a different byte range" })
-        }
-        if fr.body.len() == 0u64 {
-            return .Err(DlError.Failed { reason: "upstream returned an empty chunk" })
-        }
-        let avail = fr.body.len()
-        match total {
-            .Some(t) => {
-                if start >= t { avail = 0u64 } else { avail = umin(avail, t - start) }
-            },
-            .None => {},
-        }
-        if avail > 0u64 && usat_add(start, avail) > MAX_DOWNLOAD_TRACK_BYTES {
-            ytm.platform.remove_quietly(part.clone())
-            return .Err(DlError.Failed { reason: "audio size exceeds per-track cap" })
-        }
-        if avail > 0u64 {
-            let ok = try {
-                let f = std.sys.Fs.open(part.clone(), std.sys.OpenHow.Append)?
-                defer std.sys.Fs.close_quiet(move f)
-                std.sys.Fs.write_all(f, fr.body.view_of()[0u64..avail])?
-                true
-            } catch {
-                std.sys.IoError { .. } => false,
-            }
-            if !ok { return .Err(DlError.Failed { reason: "part file write failed" }) }
-            start += avail
-        }
-        if total is .None && fr.status == 200u16 {
-            total = .Some(start)
-        } else if total is .None && fr.end < chunk_end {
-            // Truncated body without a declared total: continue from the next byte.
-        }
-        dl_progress(p, track_id.clone(), start, total)
-        if total is .None && start == 0u64 {
-            return .Err(DlError.Failed { reason: "download produced no audio" })
-        }
-    }
-    if start == 0u64 {
-        return .Err(DlError.Failed { reason: "download produced no audio" })
-    }
-    // Enforce the store-wide cap before committing.
-    let over = std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st => !threshold_ok(st, start) })
-    if over {
-        ytm.platform.remove_quietly(part)
-        return .Err(DlError.Failed { reason: "download limit reached" })
-    }
-    .Ok(DlDone { ext, gain_db: gain, size: start })
-}
-
-fn claim_job(p: Downloads) -> Option<DlJob> {
-    std.sync.Shared.with_mutex<DownloadState, Option<DlJob>>(p.state, { mut st =>
-        for i in 0..st.queue.len() {
-            let id = st.queue[i].track.id.clone()
-            if running_index(st, id.clone()) is .Some(_) { continue }
-            if failed_index(st, id.clone()) is .Some(_) { continue }
-            let total: Option<u64> = .None
-            st.running.push(DlRunning { id: id.clone(), bytes: 0u64, total })
-            return .Some(st.queue[i].clone())
-        }
-        .None
-    })
-}
-
-fn finish_job(p: Downloads, job: DlJob, done: DlDone) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let id = job.track.id.clone()
-        match running_index(st, id.clone()) {
-            .Some(ri) => { st.running = drop_running_at(st.running.clone(), ri) }
-            .None => {},
-        }
-        let cancelled = contains_str(st.cancelled.clone(), id.clone())
-        st.cancelled = remove_str(st.cancelled.clone(), id.clone())
-        let root = st.root.clone()
-        let part = part_path(root.clone(), id.clone(), done.ext.clone())
-        let audio = audio_path(root.clone(), id.clone(), done.ext.clone())
-        let present = queue_index(st, id.clone())
-        if cancelled || present is .None {
+        if chunk.total > MAX_DOWNLOAD_TRACK_BYTES { fail failed(TOO_LARGE) }
+        if chunk.total > 0u64 { total = .Some(chunk.total) }
+        if chunk.start != at { fail failed("upstream returned a different byte range") }
+        if chunk.body.is_empty() { fail failed("upstream returned an empty chunk") }
+        let len = chunk.body.len()
+        if total is .Some(size) { len = std.num.min(len, size.saturating_sub(at)) }
+        if at.saturating_add(len) > MAX_DOWNLOAD_TRACK_BYTES {
             ytm.platform.remove_quietly(part)
-            ytm.platform.remove_quietly(audio)
-            persist(st)
-            return false
+            fail failed(TOO_LARGE)
         }
-        let rec = DlTrack {
-            track: job.track.clone(),
-            gain_db: done.gain_db,
-            ext: done.ext.clone(),
-            size: done.size,
-            collection_ids: st.queue[present ?? 0u64].collection_ids.clone(),
-            individual: st.queue[present ?? 0u64].individual,
-            added_at: unix_ms(),
-        }
-        persist_record(root, rec)
-        let had_part = is_file(part.clone())
-        let ok = if had_part {
-            try {
-                std.sys.Fs.rename(part.clone(), audio.clone())?
-                true
-            } catch { std.sys.IoError { .. } => false }
-        } else {
-            is_file(audio.clone())
-        }
-        if !ok {
-            delete_track_files(root, id)
-            st.failed.push(DlFailed { id: id.clone(), reason: "cannot finalize audio file" })
-            persist(st)
-            return false
-        }
-        let qi = present ?? 0u64
-        st.queue = drop_job_at(st.queue.clone(), qi)
-        st.tracks.push(rec)
-        st.order.push(id.clone())
-        match failed_index(st, id.clone()) {
-            .Some(fi) => { st.failed = drop_failed_at(st.failed.clone(), fi) }
-            .None => {},
-        }
-        persist(st)
-        true
+        if len > 0u64 && !append_file(part, chunk.body.view_of()[0u64..len]) { fail failed("part file write failed") }
+        at += len
+        set_progress(p, track_id, at, total)
+    }
+    if !has_room(p, at) {
+        ytm.platform.remove_quietly(part)
+        fail failed("download limit reached")
+    }
+    FinishedDownload { ext, gain_db, size: at }
+}
+
+/// Marks the first queued job that neither runs nor failed as running.
+priv fn claim_job(p: Downloads) -> Option<DownloadJob> {
+    std.sync.Shared.with_mutex<DownloadState, Option<DownloadJob>>(p.state, { mut st =>
+        let i = st.queue.find_index(|job| running_index(st, job.track.id) is .None && failed_index(st, job.track.id) is .None) ?? return .None
+        let job = st.queue[i].clone()
+        st.running.push(RunningDownload { id: job.track.id.clone() })
+        .Some(job)
     })
 }
 
-fn fail_job(p: Downloads, job: DlJob, reason: str) needs { std.sys.Fs } {
+/// Takes a job off the running ones and returns its place in the queue; None when a person removed it.
+priv fn end_run(mut st: DownloadState, id: str) -> Option<u64> {
+    let cancelled = st.cancelled.contains(id)
+    st.running.retain(|r| r.id != id)
+    st.cancelled.retain(|c| c != id)
+    if cancelled { .None } else { queue_index(st, id) }
+}
+
+priv fn finish_job(p: Downloads, job: DownloadJob, done: FinishedDownload) needs { std.sys.Fs, std.sys.Clock } {
     std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
         let id = job.track.id.clone()
-        match running_index(st, id.clone()) {
-            .Some(ri) => { st.running = drop_running_at(st.running.clone(), ri) }
-            .None => {},
-        }
-        let cancelled = contains_str(st.cancelled.clone(), id.clone())
-        st.cancelled = remove_str(st.cancelled.clone(), id.clone())
-        let root = st.root.clone()
-        if cancelled || queue_index(st, id.clone()) is .None {
-            delete_track_files(root, id.clone())
+        let part = part_path(st.root, id, done.ext)
+        let audio = audio_path(st.root, id, done.ext)
+        if end_run(mut st, id) is .Some(i) {
+            let rec = DownloadedFile {
+                track: job.track.clone(),
+                gain_db: done.gain_db,
+                ext: done.ext.clone(),
+                size: done.size,
+                collection_ids: st.queue[i].collection_ids.clone(),
+                individual: st.queue[i].individual,
+                added_at: ytm.platform.unix_ms(),
+            }
+            persist_record(st.root, rec)
+            let kept = try { std.sys.Fs.rename(part, audio)?; true } catch { std.sys.IoError { .. } => false }
+            if kept {
+                let _ = st.queue.try_remove(i)
+                st.tracks.push(rec)
+                let _ = clear_failure(mut st, id)
+            } else {
+                delete_track_files(st.root, id)
+                st.failed.push(FailedDownload { id, reason: "cannot finalize audio file" })
+            }
         } else {
-            match failed_index(st, id.clone()) {
-                .Some(fi) => { st.failed[fi].reason = reason.clone() }
-                .None => { st.failed.push(DlFailed { id: id.clone(), reason: reason.clone() }) }
-            }
-            for ext in ["webm", "m4a"] {
-                ytm.platform.remove_quietly(part_path(root.clone(), id.clone(), ext))
-            }
+            ytm.platform.remove_quietly(part)
+            ytm.platform.remove_quietly(audio)
+        }
+        persist(st)
+    })
+}
+
+priv fn fail_job(p: Downloads, id: str, reason: str) needs { std.sys.Fs } {
+    std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
+        if end_run(mut st, id) is .Some(_) {
+            let _ = clear_failure(mut st, id)
+            st.failed.push(FailedDownload { id: id.clone(), reason: reason.clone() })
+            delete_parts(st.root, id)
+        } else {
+            delete_track_files(st.root, id)
         }
         persist(st)
     })
@@ -339,20 +203,13 @@ fn fail_job(p: Downloads, job: DlJob, reason: str) needs { std.sys.Fs } {
 pub fn Downloads.run_next(
     p: Downloads,
 ) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let .Some(job) = claim_job(p) else { return false }
+    let job = claim_job(p) ?? return false
     let root = std.sync.Shared.with_mutex<DownloadState, str>(p.state, { st => st.root.clone() })
-    let track_id = job.track.id.clone()
-    let res = download_audio(p, root, track_id)
-    match res {
-        .Ok(done) => {
-            let _ = finish_job(p, job, done)
-        },
-        .Err(err) => {
-            match err {
-                DlError.Cancelled => { fail_job(p, job, "cancelled") },
-                DlError.Failed { reason } => { fail_job(p, job, reason) },
-            }
-        },
+    let result = try download_audio(p, root, job.track.id)
+    match result {
+        .Ok(done) => finish_job(p, job, done),
+        .Err(.Cancelled) => fail_job(p, job.track.id, "cancelled"),
+        .Err(.Failed { reason }) => fail_job(p, job.track.id, reason),
     }
     true
 }

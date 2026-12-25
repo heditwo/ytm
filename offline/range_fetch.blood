@@ -1,3 +1,4 @@
+/// Fetches byte ranges from YouTube's media servers.
 namespace ytm.offline
 
 pub struct FetchedRange {
@@ -9,99 +10,102 @@ pub struct FetchedRange {
     pub status: u16
 }
 
+/// The codes of a failed fetch, which the reason of a failed download shows.
+const FETCH_BAD_REQUEST: u64 = 1u64
+const FETCH_NO_REPLY: u64 = 2u64
+const FETCH_RANGE_IGNORED: u64 = 4u64
+const FETCH_NO_CONTENT_RANGE: u64 = 5u64
+const FETCH_EMPTY: u64 = 6u64
+const FETCH_PAST_END: u64 = 7u64
+const FETCH_CANCELLED: u64 = 9u64
+const FETCH_TOO_MANY_REDIRECTS: u64 = 12u64
+const FETCH_BAD_REDIRECT: u64 = 13u64
+/// Plus the status of an HTTP error.
+const FETCH_HTTP_STATUS: u64 = 1000u64
+
+/// Whether a fetch failed because its URL is no longer good.
+fn is_stale_code(code: u64) -> bool {
+    for status in [400u64, 401u64, 403u64, 404u64, 410u64] {
+        if code == FETCH_HTTP_STATUS + status { return true }
+    }
+    false
+}
+
+/// Waits before the next attempt.
+fn pause(ms: i64) needs { std.tasks.Tasks } {
+    let _ = try { std.tasks.sleep(std.time.millis(ms))?; true } catch { std.tasks.Cancelled { .. } => false }
+}
+
+fn range_request(url: str, user_agent: Option<str>, range: str, new_connection: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.get(url).with_header("range", range)?
+    if user_agent is .Some(agent) { req = req.with_header("user-agent", agent)? }
+    if new_connection { req = req.with_header("connection", "close")? }
+    req.with_header("accept-encoding", "identity")?
+}
+
+priv fn is_redirect(status: u16) -> bool {
+    status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
+}
+
 priv fn fetch_range_once(
-    url_in: str,
+    first_url: str,
     user_agent: Option<str>,
     start: u64,
     end: u64,
     new_connection: bool,
 ) -> std.Result<FetchedRange, u64> needs { http.Client } {
-    if end < start { return .Err(1u64) }
-    let url = url_in.clone()
-    let hop: u64 = 0u64
-    loop {
-        if hop >= 4u64 { return .Err(12u64) }
-        let range = "bytes=$start-$end"
-        let span = end - start + 1u64
-        let maxb = usat_add(span, 65536u64)
-        let req0 = http.ClientRequest.get(url.clone())
-            .with_max_response_bytes(maxb)
+    if end < start { return .Err(FETCH_BAD_REQUEST) }
+    let url = first_url.clone()
+    for _hop in 0u64..4u64 {
+        let made = try range_request(url, user_agent, "bytes=$start-$end", new_connection)
+        let .Ok(req) = made else { return .Err(FETCH_BAD_REQUEST) }
+        let limited = req
+            .with_max_response_bytes((end - start + 1u64).saturating_add(65536u64))
             .with_timeout(http.ClientTimeout {
                 connect_ms: 10000u64,
                 headers_ms: 15000u64,
                 total_ms: 0u64,
                 idle_ms: 30000u64,
             })
-        let req1 = req0.with_header("range", range) catch { _ => return .Err(1u64) }
-        let req2 = match user_agent {
-            Option.Some(ua) => req1.with_header("user-agent", ua) catch { _ => return .Err(1u64) },
-            Option.None => req1,
-        }
-        let req3 = req2.with_header("accept-encoding", "identity") catch { _ => return .Err(1u64) }
-        let req4 = if new_connection {
-            req3.with_header("connection", "close") catch { _ => return .Err(1u64) }
-        } else {
-            req3
-        }
-        let resp = http.Client.execute(req4) catch { _ => return .Err(2u64) }
-        let status = resp.status
-        if status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16 {
-            match resp.header("location") {
-                Option.Some(loc) => {
-                    if !loc.starts_with("http://") && !loc.starts_with("https://") {
-                        return .Err(13u64)
-                    }
-                    url = loc.clone()
-                    hop += 1u64
-                    continue
-                },
-                Option.None => return .Err(13u64),
-            }
-        }
-        let n = resp.body.len()
-        let body = Vec.with_capacity(n)
-        if n > 0u64 { body.push_bytes(resp.body.view_of()) }
-        if status == 200u16 {
-            if start != 0u64 { return .Err(4u64) }
-            let total = n
-            let actual_end = if total > 0u64 { total - 1u64 } else { 0u64 }
-            return .Ok(FetchedRange {
-                body,
-                start: 0u64,
-                end: actual_end,
-                total,
-                url,
-                status,
-            })
-        }
-        if status == 206u16 {
-            let cr_opt: Option<str> = resp.header("content-range")
-            let cr: Option<ContentRange> = match cr_opt {
-                Option.Some(v) => parse_content_range(v),
-                Option.None => Option.None,
-            }
-            let .Some(cr) = cr else { return .Err(5u64) }
-            if n == 0u64 { return .Err(6u64) }
-            let actual_end = umin(cr.end, cr.start + n - 1u64)
-            let total = cr.total ?? 0u64
-            return .Ok(FetchedRange {
-                body,
-                start: cr.start,
-                end: actual_end,
-                total,
-                url,
-                status,
-            })
-        }
-        if status == 416u16 {
-            return .Err(7u64)
-        }
-        return .Err(1000u64 + status.to_u64())
+        let reply = try http.Client.execute(limited)
+        let .Ok(resp) = reply else { return .Err(FETCH_NO_REPLY) }
+        if !is_redirect(resp.status) { return read_range(resp, url, start) }
+        let .Some(location) = resp.header("location") else { return .Err(FETCH_BAD_REDIRECT) }
+        if !location.starts_with("http://") && !location.starts_with("https://") { return .Err(FETCH_BAD_REDIRECT) }
+        url = location.clone()
     }
+    .Err(FETCH_TOO_MANY_REDIRECTS)
+}
+
+/// The bytes of a reply to a request for a range from `start`.
+priv fn read_range(resp: http.ClientResponse, url: str, start: u64) -> std.Result<FetchedRange, u64> {
+    let status = resp.status
+    let len = resp.body.len()
+    if status == 416u16 { return .Err(FETCH_PAST_END) }
+    if status != 200u16 && status != 206u16 { return .Err(FETCH_HTTP_STATUS + status.to_u64()) }
+    let sent = ContentRange { start: 0u64, end: len.saturating_sub(1u64), total: .Some(len) }
+    if status == 206u16 {
+        let header = resp.header("content-range") ?? return .Err(FETCH_NO_CONTENT_RANGE)
+        sent = parse_content_range(header) ?? return .Err(FETCH_NO_CONTENT_RANGE)
+        if len == 0u64 { return .Err(FETCH_EMPTY) }
+    } else if start != 0u64 {
+        return .Err(FETCH_RANGE_IGNORED)
+    }
+    let body = Vec.with_capacity<u8>(len)
+    body.push_bytes(resp.body.view_of())
+    .Ok(FetchedRange {
+        body,
+        start: sent.start,
+        end: std.num.min(sent.end, (sent.start + len).saturating_sub(1u64)),
+        total: sent.total ?? 0u64,
+        url: url.clone(),
+        status,
+    })
 }
 
 /// Larger ranges take longer than the hedge delays even on a good connection.
 const HEDGE_MAX_SPAN: u64 = 1048576u64
+const HEDGE_DELAYS_MS: [i64; 3] = [0i64, 120i64, 280i64]
 
 /// Ranged upstream GET in hedged attempts starting at 0, 120 and 280 ms. A range over 1 MiB is
 /// asked for once: extra attempts would only split the bandwidth.
@@ -111,16 +115,11 @@ pub fn fetch_range_hedged(
     start: u64,
     end: u64,
 ) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks } {
-    if end < start { return .Err(1u64) }
+    if end < start { return .Err(FETCH_BAD_REQUEST) }
     if end - start >= HEDGE_MAX_SPAN { return fetch_range_once(url, user_agent, start, end, false) }
     std.tasks.race_n_ok<FetchedRange, u64>(3u64, 3u64, { i =>
-        let delay: i64 = match i {
-            1u64 => 120i64,
-            2u64 => 280i64,
-            _ => 0i64,
-        }
-        if delay > 0i64 {
-            std.tasks.sleep(std.time.millis(delay)) catch { _ => return .Err(9u64) }
+        if i > 0u64 {
+            std.tasks.sleep(std.time.millis(HEDGE_DELAYS_MS[i])) catch { std.tasks.Cancelled { .. } => return .Err(FETCH_CANCELLED) }
         }
         // The kept connection of the first attempt can be dead.
         fetch_range_once(url, user_agent, start, end, i > 0u64)

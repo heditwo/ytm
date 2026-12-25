@@ -18,7 +18,7 @@ test "code without both functions, thrown errors and other results than text are
         defer close_engine(engine)
         let thrown = try { let _ = solve_one(engine, .N, "x", 1_000u32)?; "" } catch { JsError { message } => message }
         assert thrown.contains("boom x")
-        let nothing = try { let _ = solve_one(engine, .Sig, "x", 1_000u32)?; false } catch { _ => true }
+        let nothing = try { let _ = solve_one(engine, .Sig, "x", 1_000u32)?; false } catch { JsError { .. } => true }
         assert nothing
     }
 }
@@ -36,7 +36,7 @@ test "endless code stops at its deadline and the engine still answers" {
     provide { JsC } {
         let engine = open_player("_result.n = c => { while (true) {} }; _result.sig = c => c;", 1_000u32)?
         defer close_engine(engine)
-        let stopped = try { let _ = solve_one(engine, .N, "x", 100u32)?; false } catch { _ => true }
+        let stopped = try { let _ = solve_one(engine, .N, "x", 100u32)?; false } catch { JsError { .. } => true }
         assert stopped
         assert solve_one(engine, .Sig, "ok", 1_000u32)? == "ok"
     }

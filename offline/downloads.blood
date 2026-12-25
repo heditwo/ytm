@@ -4,9 +4,7 @@ namespace ytm.offline
 /// Downloads stay until a person removes them.
 pub const DEFAULT_DOWNLOADS_LIMIT: u64 = std.u64.MAX
 
-pub const MAX_DOWNLOAD_TRACK_BYTES: u64 = 536870912u64
-
-struct DlTrack {
+struct DownloadedFile {
     track: ytm.model.Track
     gain_db: f64
     ext: str
@@ -16,25 +14,25 @@ struct DlTrack {
     added_at: u64
 }
 
-struct DlCollection {
+struct SavedCollection {
     collection: ytm.model.Collection
     track_ids: Vec<str>
     added_at: u64
 }
 
-struct DlJob {
+struct DownloadJob {
     track: ytm.model.Track
     collection_ids: Vec<str>
     individual: bool
 }
 
-struct DlRunning {
+struct RunningDownload {
     id: str
-    bytes: u64
-    total: Option<u64>
+    bytes: u64 = 0u64
+    total: Option<u64> = .None
 }
 
-struct DlFailed {
+struct FailedDownload {
     id: str
     reason: str
 }
@@ -47,16 +45,16 @@ pub enum DownloadStatus {
     Failed { reason: str }
 }
 
+/// A running or failed job stays in the queue until it is done or removed.
 struct DownloadState {
     root: str
     limit: u64
-    tracks: Vec<DlTrack>
-    order: Vec<str>
-    collections: Vec<DlCollection>
-    queue: Vec<DlJob>
-    running: Vec<DlRunning>
-    failed: Vec<DlFailed>
-    cancelled: Vec<str>
+    tracks: Vec<DownloadedFile>
+    collections: Vec<SavedCollection>
+    queue: Vec<DownloadJob>
+    running: Vec<RunningDownload> = []
+    failed: Vec<FailedDownload> = []
+    cancelled: Vec<str> = []
 }
 
 pub struct Downloads {
@@ -72,141 +70,83 @@ pub fn Downloads.open_default() -> Downloads needs { std.sys.Fs, std.sys.Env } {
 }
 
 pub fn Downloads.open_with_limit(root: str, limit: u64) -> Downloads needs { std.sys.Fs } {
-    let tracks_dir = std.path.join(root, "tracks")
-    let _ = std.sys.Fs.make_dir_all(tracks_dir) catch { std.sys.IoError { .. } => () }
-    let loaded = load_state(root.clone(), limit)
-    cleanup_download_parts(root.clone(), loaded.queue.len(), loaded)
-    let state = remove_orphan_tracks(root.clone(), loaded)
-    Downloads { state: std.sync.Shared.new_mutex<DownloadState>(state) }
+    let _ = try { std.sys.Fs.make_dir_all(tracks_dir(root))?; true } catch { std.sys.IoError { .. } => false }
+    Downloads { state: std.sync.Shared.new_mutex<DownloadState>(load_state(root, limit)) }
 }
 
-fn track_index(st: DownloadState, id: str) -> Option<u64> {
-    for i in 0..st.tracks.len() {
-        if st.tracks[i].track.id == id { return .Some(i) }
-    }
-    .None
+/// Closes the handle and releases its shared state.
+pub fn Downloads.close(move p: Downloads) {
+    let Downloads { state } = move p
+    std.sync.Shared.release_mutex(move state)
 }
 
-fn collection_index(st: DownloadState, id: str) -> Option<u64> {
-    for i in 0..st.collections.len() {
-        if st.collections[i].collection.id == id { return .Some(i) }
-    }
-    .None
+fn track_index(st: DownloadState, id: str) -> Option<u64> { st.tracks.find_index(|t| t.track.id == id) }
+fn queue_index(st: DownloadState, id: str) -> Option<u64> { st.queue.find_index(|job| job.track.id == id) }
+fn running_index(st: DownloadState, id: str) -> Option<u64> { st.running.find_index(|r| r.id == id) }
+fn failed_index(st: DownloadState, id: str) -> Option<u64> { st.failed.find_index(|f| f.id == id) }
+priv fn collection_index(st: DownloadState, id: str) -> Option<u64> { st.collections.find_index(|c| c.collection.id == id) }
+
+priv fn remove_id(mut ids: Vec<str>, id: str) { ids.retain(|x| x != id) }
+
+/// Forgets that a download failed, so it runs again; false when it did not fail.
+fn clear_failure(mut st: DownloadState, id: str) -> bool {
+    let before = st.failed.len()
+    st.failed.retain(|f| f.id != id)
+    st.failed.len() < before
 }
 
-fn queue_index(st: DownloadState, id: str) -> Option<u64> {
-    for i in 0..st.queue.len() {
-        if st.queue[i].track.id == id { return .Some(i) }
-    }
-    .None
+/// Takes a job off the queue and stops it; false when there is none.
+priv fn drop_job(mut st: DownloadState, id: str) -> bool {
+    let running = stop_running(mut st, id)
+    let before = st.queue.len()
+    st.queue.retain(|job| job.track.id != id)
+    running || st.queue.len() < before
 }
 
-fn running_index(st: DownloadState, id: str) -> Option<u64> {
-    for i in 0..st.running.len() {
-        if st.running[i].id == id { return .Some(i) }
-    }
-    .None
-}
-
-fn failed_index(st: DownloadState, id: str) -> Option<u64> {
-    for i in 0..st.failed.len() {
-        if st.failed[i].id == id { return .Some(i) }
-    }
-    .None
-}
-
-fn contains_str(v: Vec<str>, s: str) -> bool {
-    for i in 0..v.len() {
-        if v[i] == s { return true }
-    }
-    false
-}
-
-fn remove_str(v: Vec<str>, s: str) -> Vec<str> {
-    let out = Vec.new<str>()
-    for i in 0..v.len() {
-        if v[i] != s { out.push(v[i].clone()) }
-    }
-    out
-}
-
-fn drop_track_at(v: Vec<DlTrack>, idx: u64) -> Vec<DlTrack> {
-    let out = Vec.new<DlTrack>()
-    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
-    out
-}
-
-fn drop_collection_at(v: Vec<DlCollection>, idx: u64) -> Vec<DlCollection> {
-    let out = Vec.new<DlCollection>()
-    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
-    out
-}
-
-fn drop_job_at(v: Vec<DlJob>, idx: u64) -> Vec<DlJob> {
-    let out = Vec.new<DlJob>()
-    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
-    out
-}
-
-fn drop_running_at(v: Vec<DlRunning>, idx: u64) -> Vec<DlRunning> {
-    let out = Vec.new<DlRunning>()
-    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
-    out
-}
-
-fn drop_failed_at(v: Vec<DlFailed>, idx: u64) -> Vec<DlFailed> {
-    let out = Vec.new<DlFailed>()
-    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
-    out
+/// Tells a running download to stop; false when it does not run.
+priv fn stop_running(mut st: DownloadState, id: str) -> bool {
+    if running_index(st, id) is .None { return false }
+    if !st.cancelled.contains(id) { st.cancelled.push(id.clone()) }
+    true
 }
 
 pub fn Downloads.download_track(p: Downloads, track: ytm.model.Track) -> bool needs { std.sys.Fs } {
-    if !is_valid_video_id(track.id.clone()) { return false }
-    let changed = std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let idx = track_index(st, track.id.clone())
-        match idx {
-            .Some(i) => {
-                if !st.tracks[i].individual {
-                    st.tracks[i].individual = true
-                    persist_record(st.root, st.tracks[i])
-                    true
-                } else {
-                    false
-                }
-            },
-            .None => {
-                match queue_index(st, track.id.clone()) {
-                    .Some(qi) => {
-                        let had_failed = failed_index(st, track.id.clone())
-                        match had_failed {
-                            .Some(fi) => {
-                                st.failed = drop_failed_at(st.failed.clone(), fi)
-                            },
-                            .None => {},
-                        }
-                        let already = st.queue[qi].individual && had_failed is .None
-                        st.queue[qi].individual = true
-                        if !already {
-                            persist(st)
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                    .None => {
-                        st.queue.push(DlJob {
-                            track: track.clone(),
-                            collection_ids: Vec.new<str>(),
-                            individual: true,
-                        })
-                        persist(st)
-                        true
-                    },
-                }
-            },
+    if !is_valid_video_id(track.id) { return false }
+    std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
+        if track_index(st, track.id) is .Some(i) {
+            if st.tracks[i].individual { return false }
+            st.tracks[i].individual = true
+            persist_record(st.root, st.tracks[i])
+            return true
         }
+        if queue_index(st, track.id) is .Some(i) {
+            let retry = clear_failure(mut st, track.id)
+            if st.queue[i].individual && !retry { return false }
+            st.queue[i].individual = true
+        } else {
+            st.queue.push(DownloadJob { track: track.clone(), collection_ids: [], individual: true })
+        }
+        persist(st)
+        true
     })
-    changed
+}
+
+/// Adds a track to a collection's downloads; false when nothing changed.
+priv fn add_to_collection(mut st: DownloadState, track: ytm.model.Track, collection_id: str) -> bool needs { std.sys.Fs } {
+    if track_index(st, track.id) is .Some(i) {
+        if st.tracks[i].collection_ids.contains(collection_id) { return false }
+        st.tracks[i].collection_ids.push(collection_id.clone())
+        persist_record(st.root, st.tracks[i])
+        return true
+    }
+    if queue_index(st, track.id) is .Some(i) {
+        let retry = clear_failure(mut st, track.id)
+        if st.queue[i].collection_ids.contains(collection_id) { return retry }
+        st.queue[i].collection_ids.push(collection_id.clone())
+        return true
+    }
+    st.queue.push(DownloadJob { track: track.clone(), collection_ids: [collection_id.clone()], individual: false })
+    true
 }
 
 pub fn Downloads.download_collection(
@@ -214,79 +154,24 @@ pub fn Downloads.download_collection(
     collection: ytm.model.Collection,
     tracks: Vec<ytm.model.Track>,
 ) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if tracks.len() == 0u64 { return false }
-    let now = unix_ms()
+    if tracks.is_empty() { return false }
+    let now = ytm.platform.unix_ms()
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let changed = false
-        let cidx = collection_index(st, collection.id.clone())
-        let merged_ids = Vec.new<str>()
-        match cidx {
-            .Some(ci) => {
-                let old = st.collections[ci].clone()
-                for oi in 0..old.track_ids.len() { merged_ids.push(old.track_ids[oi].clone()) }
-                let added_at = old.added_at
-                for ti in 0..tracks.len() {
-                    let tid = tracks[ti].id.clone()
-                    if !contains_str(merged_ids, tid.clone()) {
-                        merged_ids.push(tid)
-                    }
-                }
-                let same = old.collection == collection && old.track_ids.len() == merged_ids.len()
-                if !same || old.collection != collection {
-                    st.collections[ci] = DlCollection { collection: collection.clone(), track_ids: merged_ids.clone(), added_at }
-                    changed = true
-                }
-            },
-            .None => {
-                for ti in 0..tracks.len() {
-                    let tid = tracks[ti].id.clone()
-                    if is_valid_video_id(tid.clone()) && !contains_str(merged_ids, tid.clone()) {
-                        merged_ids.push(tid)
-                    }
-                }
-                st.collections.push(DlCollection { collection: collection.clone(), track_ids: merged_ids.clone(), added_at: now })
-                changed = true
-            },
+        let known = collection_index(st, collection.id)
+        let track_ids: Vec<str> = if known is .Some(i) { st.collections[i].track_ids.clone() } else { [] }
+        for track in tracks {
+            if (known is .Some(_) || is_valid_video_id(track.id)) && !track_ids.contains(track.id) { track_ids.push(track.id.clone()) }
         }
-        for ti_all in 0..tracks.len() {
-            let t = tracks[ti_all].clone()
-            if !is_valid_video_id(t.id.clone()) { continue }
-            match track_index(st, t.id.clone()) {
-                .Some(ti) => {
-                    if !contains_str(st.tracks[ti].collection_ids.clone(), collection.id.clone()) {
-                        st.tracks[ti].collection_ids.push(collection.id.clone())
-                        persist_record(st.root, st.tracks[ti])
-                        changed = true
-                    }
-                },
-                .None => {
-                    let found = false
-                    match queue_index(st, t.id.clone()) {
-                        .Some(qi) => {
-                            let had_failed = failed_index(st, t.id.clone())
-                            match had_failed {
-                                .Some(fi) => {
-                                    st.failed = drop_failed_at(st.failed.clone(), fi)
-                                    changed = true
-                                },
-                                .None => {},
-                            }
-                            if !contains_str(st.queue[qi].collection_ids.clone(), collection.id.clone()) {
-                                st.queue[qi].collection_ids.push(collection.id.clone())
-                                changed = true
-                            }
-                            found = true
-                        },
-                        .None => {},
-                    }
-                    if !found {
-                        let cids = Vec.new<str>()
-                        cids.push(collection.id.clone())
-                        st.queue.push(DlJob { track: t.clone(), collection_ids: cids, individual: false })
-                        changed = true
-                    }
-                },
-            }
+        let changed = true
+        if known is .Some(i) {
+            changed = st.collections[i].collection != collection || st.collections[i].track_ids.len() != track_ids.len()
+            st.collections[i].collection = collection.clone()
+            st.collections[i].track_ids = move track_ids
+        } else {
+            st.collections.push(SavedCollection { collection: collection.clone(), track_ids: move track_ids, added_at: now })
+        }
+        for track in tracks {
+            if is_valid_video_id(track.id) && add_to_collection(mut st, track, collection.id) { changed = true }
         }
         if changed { persist(st) }
         changed
@@ -295,118 +180,62 @@ pub fn Downloads.download_collection(
 
 pub fn Downloads.cancel(p: Downloads, track_id: str) -> bool needs { std.sys.Fs } {
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let did = false
-        match failed_index(st, track_id.clone()) {
-            .Some(fi) => {
-                st.failed = drop_failed_at(st.failed.clone(), fi)
-                did = true
-            },
-            .None => {},
-        }
-        match queue_index(st, track_id.clone()) {
-            .Some(qi) => {
-                st.queue = drop_job_at(st.queue.clone(), qi)
-                did = true
-            },
-            .None => {},
-        }
-        if running_index(st, track_id.clone()) is .Some(_) {
-            if !contains_str(st.cancelled.clone(), track_id.clone()) {
-                st.cancelled.push(track_id.clone())
-            }
-            did = true
-        }
-        if did {
-            let root = st.root.clone()
-            for ext in ["webm", "m4a"] {
-                ytm.platform.remove_quietly(part_path(root.clone(), track_id.clone(), ext))
-            }
-            persist(st)
-        }
-        did
+        let failed = clear_failure(mut st, track_id)
+        if !drop_job(mut st, track_id) && !failed { return false }
+        delete_parts(st.root, track_id)
+        persist(st)
+        true
     })
 }
 
 pub fn Downloads.remove_track(p: Downloads, track_id: str) -> bool needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id.clone()) { return false }
+    if !is_valid_video_id(track_id) { return false }
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let did = false
-        match failed_index(st, track_id.clone()) {
-            .Some(fi) => { st.failed = drop_failed_at(st.failed.clone(), fi) }
-            .None => {},
+        let _ = clear_failure(mut st, track_id)
+        let changed = drop_job(mut st, track_id)
+        if track_index(st, track_id) is .Some(i) {
+            let _ = st.tracks.try_remove(i)
+            changed = true
         }
-        match queue_index(st, track_id.clone()) {
-            .Some(qi) => { st.queue = drop_job_at(st.queue.clone(), qi); did = true },
-            .None => {},
-        }
-        if running_index(st, track_id.clone()) is .Some(_) {
-            if !contains_str(st.cancelled.clone(), track_id.clone()) {
-                st.cancelled.push(track_id.clone())
-            }
-            did = true
-        }
-        let root = st.root.clone()
-        match track_index(st, track_id.clone()) {
-            .Some(ti) => {
-                st.tracks = drop_track_at(st.tracks.clone(), ti)
-                st.order = remove_str(st.order.clone(), track_id.clone())
-                did = true
-            },
-            .None => {},
-        }
-        delete_track_files(root, track_id.clone())
-        let ci = 0u64
-        while ci < st.collections.len() {
-            if contains_str(st.collections[ci].track_ids.clone(), track_id.clone()) {
-                st.collections[ci].track_ids = remove_str(st.collections[ci].track_ids.clone(), track_id.clone())
-                did = true
-                if st.collections[ci].track_ids.len() == 0u64 {
-                    st.collections = drop_collection_at(st.collections.clone(), ci)
+        delete_track_files(st.root, track_id)
+        let i = 0u64
+        while i < st.collections.len() {
+            if st.collections[i].track_ids.contains(track_id) {
+                changed = true
+                remove_id(mut st.collections[i].track_ids, track_id)
+                if st.collections[i].track_ids.is_empty() {
+                    let _ = st.collections.try_remove(i)
                     continue
                 }
             }
-            ci += 1u64
+            i += 1u64
         }
-        if did { persist(st) }
-        did
+        if changed { persist(st) }
+        changed
     })
 }
 
+/// Removes a collection, and its tracks that neither a person nor another collection asked for.
 pub fn Downloads.remove_collection(p: Downloads, collection_id: str) -> bool needs { std.sys.Fs } {
     std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { mut st =>
-        let .Some(ci) = collection_index(st, collection_id.clone()) else { return false }
-        let record = st.collections[ci].clone()
-        st.collections = drop_collection_at(st.collections.clone(), ci)
-        let root = st.root.clone()
-        for ri in 0..record.track_ids.len() {
-            let tid = record.track_ids[ri].clone()
-            match track_index(st, tid.clone()) {
-                .Some(ti) => {
-                    st.tracks[ti].collection_ids = remove_str(st.tracks[ti].collection_ids.clone(), collection_id.clone())
-                    if st.tracks[ti].collection_ids.len() == 0u64 && !st.tracks[ti].individual {
-                        st.tracks = drop_track_at(st.tracks.clone(), ti)
-                        st.order = remove_str(st.order.clone(), tid.clone())
-                        delete_track_files(root.clone(), tid.clone())
-                    } else {
-                        persist_record(root, st.tracks[ti])
-                    }
-                },
-                .None => {},
+        let at = collection_index(st, collection_id) ?? return false
+        let removed = st.collections.try_remove(at) ?? return false
+        for id in removed.track_ids {
+            if track_index(st, id) is .Some(i) {
+                remove_id(mut st.tracks[i].collection_ids, collection_id)
+                if st.tracks[i].collection_ids.is_empty() && !st.tracks[i].individual {
+                    let _ = st.tracks.try_remove(i)
+                    delete_track_files(st.root, id)
+                } else {
+                    persist_record(st.root, st.tracks[i])
+                }
             }
-            match queue_index(st, tid.clone()) {
-                .Some(qi) => {
-                    st.queue[qi].collection_ids = remove_str(st.queue[qi].collection_ids.clone(), collection_id.clone())
-                    if st.queue[qi].collection_ids.len() == 0u64 && !st.queue[qi].individual {
-                        st.queue = drop_job_at(st.queue.clone(), qi)
-                        if running_index(st, tid.clone()) is .Some(_) && !contains_str(st.cancelled.clone(), tid.clone()) {
-                            st.cancelled.push(tid.clone())
-                        }
-                        for ext in ["webm", "m4a"] {
-                            ytm.platform.remove_quietly(part_path(root.clone(), tid.clone(), ext))
-                        }
-                    }
-                },
-                .None => {},
+            if queue_index(st, id) is .Some(i) {
+                remove_id(mut st.queue[i].collection_ids, collection_id)
+                if st.queue[i].collection_ids.is_empty() && !st.queue[i].individual {
+                    let _ = drop_job(mut st, id)
+                    delete_parts(st.root, id)
+                }
             }
         }
         persist(st)
@@ -416,93 +245,67 @@ pub fn Downloads.remove_collection(p: Downloads, collection_id: str) -> bool nee
 
 pub fn Downloads.track_status(p: Downloads, track_id: str) -> DownloadStatus {
     std.sync.Shared.with_mutex<DownloadState, DownloadStatus>(p.state, { st =>
-        if track_index(st, track_id.clone()) is .Some(_) { return DownloadStatus.Downloaded }
-        match failed_index(st, track_id.clone()) {
-            .Some(fi) => return DownloadStatus.Failed { reason: st.failed[fi].reason.clone() },
-            .None => {},
-        }
-        if running_index(st, track_id.clone()) is .Some(_) { return DownloadStatus.Downloading }
-        if queue_index(st, track_id.clone()) is .Some(_) { return DownloadStatus.Queued }
-        DownloadStatus.NotDownloaded
+        if track_index(st, track_id) is .Some(_) { return .Downloaded }
+        if failed_index(st, track_id) is .Some(i) { return .Failed { reason: st.failed[i].reason.clone() } }
+        if running_index(st, track_id) is .Some(_) { return .Downloading }
+        if queue_index(st, track_id) is .Some(_) { return .Queued }
+        .NotDownloaded
     })
+}
+
+priv fn active_download(st: DownloadState, job: DownloadJob) -> ytm.model.ActiveDownload {
+    let active = ytm.model.ActiveDownload { track: job.track.clone(), collection_ids: job.collection_ids.clone() }
+    if running_index(st, job.track.id) is .Some(i) {
+        active.bytes = st.running[i].bytes
+        active.total = st.running[i].total
+        active.state = .Downloading
+    } else if failed_index(st, job.track.id) is .Some(i) {
+        active.state = .Failed { reason: st.failed[i].reason.clone() }
+    }
+    active
 }
 
 pub fn Downloads.snapshot(p: Downloads) -> ytm.model.DownloadsSnapshot {
     std.sync.Shared.with_mutex<DownloadState, ytm.model.DownloadsSnapshot>(p.state, { st =>
-        let tracks = Vec.new<ytm.model.DownloadedTrack>()
-        let total_bytes = 0u64
-        for i in 0..st.order.len() {
-            let id = st.order[i].clone()
-            match track_index(st, id) {
-                .Some(ti) => {
-                    let r = st.tracks[ti].clone()
-                    tracks.push(ytm.model.DownloadedTrack {
-                        track: r.track.clone(),
-                        size: r.size,
-                        collection_ids: r.collection_ids.clone(),
-                        individual: r.individual,
-                    })
-                    total_bytes = usat_add(total_bytes, r.size)
-                },
-                .None => {},
-            }
+        let snapshot = ytm.model.DownloadsSnapshot { total_bytes: total_track_bytes(st) }
+        for t in st.tracks {
+            snapshot.tracks.push(ytm.model.DownloadedTrack {
+                track: t.track.clone(),
+                size: t.size,
+                collection_ids: t.collection_ids.clone(),
+                individual: t.individual,
+            })
         }
-        let collections = Vec.new<ytm.model.DownloadedCollection>()
-        for i in 0..st.collections.len() {
-            let c = st.collections[i].clone()
+        for c in st.collections {
             let downloaded = 0u64
-            for ti in 0..c.track_ids.len() {
-                let id = c.track_ids[ti].clone()
-                if track_index(st, id) is .Some(_) { downloaded += 1u64 }
-            }
-            collections.push(ytm.model.DownloadedCollection {
+            for id in c.track_ids { if track_index(st, id) is .Some(_) { downloaded += 1u64 } }
+            snapshot.collections.push(ytm.model.DownloadedCollection {
                 collection: c.collection.clone(),
                 track_ids: c.track_ids.clone(),
                 downloaded,
             })
         }
-        let active = Vec.new<ytm.model.ActiveDownload>()
-        for i in 0..st.queue.len() {
-            let j = st.queue[i].clone()
-            let bytes = 0u64
-            let total: Option<u64> = .None
-            let state = ytm.model.ActiveDownloadState.Queued
-            if running_index(st, j.track.id.clone()) is .Some(ri) {
-                bytes = st.running[ri].bytes
-                total = st.running[ri].total
-                state = ytm.model.ActiveDownloadState.Downloading
-            } else if failed_index(st, j.track.id.clone()) is .Some(fi) {
-                state = ytm.model.ActiveDownloadState.Failed { reason: st.failed[fi].reason.clone() }
-            }
-            active.push(ytm.model.ActiveDownload {
-                track: j.track.clone(),
-                collection_ids: j.collection_ids.clone(),
-                bytes,
-                total,
-                state,
-            })
-        }
-        ytm.model.DownloadsSnapshot { tracks, collections, active, total_bytes }
+        for job in st.queue { snapshot.active.push(active_download(st, job)) }
+        snapshot
     })
+}
+
+fn total_track_bytes(st: DownloadState) -> u64 {
+    let total = 0u64
+    for t in st.tracks { total = total.saturating_add(t.size) }
+    total
 }
 
 /// Looks up an offline audio file for a track from its record (no Downloads handle needed).
 pub fn offline_stream(root: str, track_id: str) -> Option<ytm.model.Stream> needs { std.sys.Fs, std.sys.Clock } {
-    if !is_valid_video_id(track_id.clone()) { return .None }
+    if !is_valid_video_id(track_id) { return .None }
     let rec = read_record(record_path(root, track_id)) ?? return .None
     let path = audio_path(root, track_id, rec.ext)
-    if !is_file(path) { return .None }
+    if !ytm.platform.is_file(path) { return .None }
     .Some(ytm.model.Stream {
         url: path,
-        user_agent: Option.None,
+        user_agent: .None,
         gain_db: rec.gain_db,
-        expires_at: usat_add(ytm.platform.unix_secs(), LOCAL_LIFETIME_SECS),
+        expires_at: ytm.platform.unix_secs().saturating_add(LOCAL_LIFETIME_SECS),
     })
-}
-
-/// Closes the handle and releases its shared state.
-pub fn Downloads.close(move p: Downloads) {
-    let Downloads { state } = move p
-    std.sync.Shared.with_mutex<DownloadState, ()>(state, { mut _st => () })
-    std.sync.Shared.release_mutex(move state)
 }
