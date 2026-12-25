@@ -31,7 +31,7 @@ fn extra_post(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
 
 fn extra_recv(raw: i32, mut buf: std.bytes.Bytes, cap: u64) -> u64 needs { std.sys.Net } {
     let f = std.os.from_raw(raw)
-    let n = std.sys.Net.recv_upto(f, mut buf, cap) catch { _ => 0u64 }
+    let n = std.sys.Net.recv_upto(f, mut buf, cap) catch { std.sys.IoError { .. } => 0u64 }
     let _ = std.os.into_raw(move f)
     n
 }
@@ -95,7 +95,7 @@ fn extra_get(url: str, range: Option<str>) -> ExtraResp needs { std.sys.Net, std
     if at >= buf.len() {
         return ExtraResp { status: 0u64, head: "", body: Vec.with_capacity<u8>(0u64), first_byte_ns: first_ns, total_ns }
     }
-    let head = std.bytes.to_str(buf.view_of()[0u64..at]) catch { std.Malformed { .. } => "" }
+    let head = std.bytes.to_str(buf.view_of()[0u64..at]) ?? ""
     let body = Vec.with_capacity<u8>(buf.len() - at - 4u64)
     body.push_bytes(buf.view_of()[at + 4u64..buf.len()])
     let first = substr(head, 0u64, head.find("\r\n") catch { std.NotFound { .. } => head.len() })
@@ -127,7 +127,7 @@ fn extra_skip(url: str) needs { std.sys.Net } {
 
 fn extra_metric(name: str, text: str) needs { std.sys.Fs } {
     let path = "/tmp/opencode/offline-metric-$name.txt"
-    let _ = ytm.platform.write_private(path, text) catch { _ => () }
+    let _ = ytm.platform.try_write_private(path, text)
 }
 
 
@@ -181,11 +181,11 @@ test "proxy re-resolves a 403 mid-stream and resumes the same range" {
         let size = 3000000u64
         let base = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
         let fresh = "$base&fresh=1"
-        ytm.platform.write_private("/tmp/opencode/offline-refresh-target.txt", fresh.clone()) catch { _ => () }
+        ytm.platform.write_private("/tmp/opencode/offline-refresh-target.txt", fresh)?
         let td = std.r#test.TempDir.with_prefix("ytm-refresh")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path().clone()
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -236,7 +236,7 @@ test "proxy resumes after an early EOF at the same byte" {
         let td = std.r#test.TempDir.with_prefix("ytm-eof")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path().clone()
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -465,7 +465,7 @@ test "skipped track stops upstream range fetches and leaves no cache" {
         let td = std.r#test.TempDir.with_prefix("ytm-skip")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path().clone()
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -492,8 +492,8 @@ test "skipped track stops upstream range fetches and leaves no cache" {
             assert starts.len() <= 2u64
             assert starts[0] == 0u64
             assert !is_cached(root, "skipTrack01")
-            assert !is_file(std.path.join(root, "skipTrack01.webm.part"))
-            assert !is_file(std.path.join(root, "skipTrack01.webm"))
+            assert !ytm.platform.is_file(std.path.join(root, "skipTrack01.webm.part"))
+            assert !ytm.platform.is_file(std.path.join(root, "skipTrack01.webm"))
         }
     }
 }
@@ -512,15 +512,15 @@ test "invalid ids are rejected by the proxy and do not escape the cache root" {
         let td = std.r#test.TempDir.with_prefix("ytm-proxy-id")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = std.path.join(td.path().clone(), "audio")
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stream = ytm.model.Stream { url: "http://127.0.0.1:1/audio?mime=audio%2Fwebm&clen=100", user_agent: Option.None, gain_db: 0.0, expires_at: 0u64 }
-        assert Proxy.url_for(proxy, "../escape01", stream.clone()) == ""
-        assert Proxy.url_for(proxy, "short", stream.clone()) == ""
-        assert Proxy.url_for(proxy, "dQw4w9WgXcQ", stream.clone()) != ""
+        assert Proxy.url_for(proxy, "../escape01", stream) == ""
+        assert Proxy.url_for(proxy, "short", stream) == ""
+        assert Proxy.url_for(proxy, "dQw4w9WgXcQ", stream) != ""
         assert Proxy.source_url(proxy, "../escape01") is .None
         assert Proxy.keep(proxy, "../escape01") == false
-        assert !is_file(std.path.join(td.path().clone(), "escape01.webm"))
+        assert !ytm.platform.is_file(std.path.join(td.path().clone(), "escape01.webm"))
         assert !is_cache_part_escape(root)
     }
 }
@@ -536,7 +536,7 @@ test "proxy throughput and allocation metrics" {
         let td = std.r#test.TempDir.with_prefix("ytm-throughput")?
         defer { std.r#test.TempDir.close_quiet(move td) }
         let root = td.path().clone()
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -586,7 +586,7 @@ test "proxy keep caches the whole track and cached playback bypasses upstream" {
         let size = 1500000u64
         let seed = 14u8
         let url0 = "http://127.0.0.1:$fake_port/audio?mime=audio%2Fwebm&clen=$size"
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)

@@ -76,12 +76,18 @@ pub fn remove_if_exists(path: str) needs { std.sys.Fs } fails { std.sys.IoError 
 
 /// Removes `path` when it exists; a file that stays does no harm.
 pub fn remove_quietly(path: str) needs { std.sys.Fs } {
-    remove_if_exists(path) catch { std.sys.IoError { .. } => () }
+    let _ = try { remove_if_exists(path)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
     let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     st.kind == .File
+}
+
+/// The size of the file at `path`; None when it does not exist.
+pub fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st.len)
 }
 
 /// Like `write_private`, for a caller that can go on without the file.

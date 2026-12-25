@@ -137,30 +137,35 @@ priv fn client_error_text(err: http.ClientError) -> str {
     }
 }
 
+priv fn account_request(session: Session, url: str, new_connection: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 20000, idle_ms: 8000 })
+        .with_header("user-agent", ACCOUNT_UA)?
+        .with_header("accept-language", "en-US,en;q=0.9")?
+        .with_header("cookie", session.cookie_header)?
+    if new_connection { req.with_header("connection", "close")? } else { req }
+}
+
+priv fn read_page(res: http.ClientResponse) -> AccountPage {
+    if !res.is_ok() { return .Unknown { detail: "HTTP ${res.status}" } }
+    let body = try res.text()
+    if body is .Ok(text) { parse_account(text) } else { .Unknown { detail: "unreadable reply" } }
+}
+
 priv fn fetch_page(session: Session, url: str) -> AccountPage needs { http.Client } {
     let last = ""
     // A kept connection can be dead, so the second try dials again.
     for fresh in [false, true] {
-        let page = try {
-            let req = http.ClientRequest.get(url)
-            req = req.with_header("user-agent", ACCOUNT_UA)?
-            req = req.with_header("accept-language", "en-US,en;q=0.9")?
-            req = req.with_header("cookie", session.cookie_header)?
-            if fresh { req = req.with_header("connection", "close")? }
-            let res = http.Client.execute(req.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 20000, idle_ms: 8000 }))?
-            if res.is_ok() {
-                parse_account(res.text()?)
-            } else {
-                AccountPage.Unknown { detail: "HTTP ${res.status}" }
-            }
-        } catch {
-            http.ClientError.Request { method, url: at, kind } => {
-                last = client_error_text(http.ClientError.Request { method, url: at, kind })
-                continue
-            }
-            _ => AccountPage.Unknown { detail: "unreadable reply" },
+        let made = try account_request(session, url, fresh)
+        let .Ok(req) = made else { return .Unknown { detail: "unreadable reply" } }
+        let reply = try http.Client.execute(req)
+        match reply {
+            .Ok(res) => return read_page(res),
+            .Err(err) => {
+                if err is .Response { .. } { return .Unknown { detail: "unreadable reply" } }
+                last = client_error_text(err)
+            },
         }
-        return move page
     }
     .Unknown { detail: last }
 }

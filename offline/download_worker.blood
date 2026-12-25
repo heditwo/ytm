@@ -1,0 +1,215 @@
+/// Fetches the queued downloads one after the other.
+namespace ytm.offline
+
+pub const MAX_DOWNLOAD_TRACK_BYTES: u64 = 536870912u64
+const DOWNLOAD_CHUNK: u64 = 4194304u64
+const TOO_LARGE: str = "audio size exceeds per-track cap"
+
+enum DownloadError {
+    Cancelled
+    Failed { reason: str }
+}
+
+struct FinishedDownload {
+    ext: str
+    gain_db: f64
+    size: u64
+}
+
+priv fn failed(reason: str) -> DownloadError { DownloadError.Failed { reason: reason.clone() } }
+
+fn is_cancelled(p: Downloads, track_id: str) -> bool {
+    std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st =>
+        st.cancelled.contains(track_id) || queue_index(st, track_id) is .None
+    })
+}
+
+priv fn set_progress(p: Downloads, track_id: str, bytes: u64, total: Option<u64>) {
+    std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
+        if running_index(st, track_id) is .Some(i) {
+            st.running[i].bytes = bytes
+            st.running[i].total = total
+        }
+    })
+}
+
+/// Whether `size` more bytes stay within the limit of all downloads.
+priv fn has_room(p: Downloads, size: u64) -> bool {
+    std.sync.Shared.with_mutex<DownloadState, bool>(p.state, { st =>
+        size <= st.limit && total_track_bytes(st) <= st.limit - size
+    })
+}
+
+/// Fetches a chunk with bounded retries, and moves `stream` to a new URL when YouTube refuses the old one.
+priv fn fetch_chunk(
+    mut stream: ytm.model.Stream,
+    track_id: str,
+    start: u64,
+    end: u64,
+) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks, StreamRefresher } {
+    let refreshes = 0u64
+    let attempts = 0u64
+    loop {
+        attempts += 1u64
+        match fetch_range_hedged(stream.url, stream.user_agent, start, end) {
+            .Ok(fetched) => {
+                stream.url = fetched.url.clone()
+                return .Ok(fetched)
+            },
+            .Err(code) => {
+                if is_stale_code(code) && refreshes < MAX_REFRESHES {
+                    refreshes += 1u64
+                    if StreamRefresher.refresh(track_id) is .Some(fresh) {
+                        stream = fresh
+                        continue
+                    }
+                }
+                if attempts >= 4u64 { return .Err(code) }
+                pause(120i64)
+            },
+        }
+    }
+}
+
+/// Prepares the part file and returns how much of it an earlier run left.
+priv fn open_part(root: str, track_id: str, ext: str, total: Option<u64>) -> u64 needs { std.sys.Fs } fails { DownloadError } {
+    let _ = try { std.sys.Fs.make_dir_all(tracks_dir(root))?; true } catch { std.sys.IoError { .. } => false }
+    ytm.platform.remove_quietly(audio_path(root, track_id, ext))
+    for other in AUDIO_EXTS {
+        if other != ext { ytm.platform.remove_quietly(part_path(root, track_id, other)) }
+    }
+    let part = part_path(root, track_id, ext)
+    let kept = ytm.platform.file_len(part) ?? 0u64
+    if total is .Some(size) && kept > size { kept = 0u64 }
+    if kept == 0u64 && !truncate_file(part) { fail failed("cannot create part file") }
+    kept
+}
+
+/// Downloads a track's audio to its part file.
+priv fn download_audio(
+    p: Downloads,
+    root: str,
+    track_id: str,
+) -> FinishedDownload needs { http.Client, std.sys.Fs, std.tasks.Tasks, StreamRefresher } fails { DownloadError } {
+    let stream = StreamRefresher.refresh(track_id) ?? fail failed("no stream resolved")
+    let gain_db = stream.gain_db
+    let ext = ext_from_url(stream.url)
+    let total = clen_from_url(stream.url)
+    if total is .Some(size) && (size == 0u64 || size > MAX_DOWNLOAD_TRACK_BYTES) { fail failed(TOO_LARGE) }
+    let part = part_path(root, track_id, ext)
+    let at = open_part(root, track_id, ext, total)?
+    set_progress(p, track_id, at, total)
+    loop {
+        if is_cancelled(p, track_id) { fail DownloadError.Cancelled }
+        let last = at.saturating_add(DOWNLOAD_CHUNK - 1u64)
+        if total is .Some(size) {
+            if at >= size { break }
+            last = std.num.min(last, size - 1u64)
+        }
+        let chunk = match fetch_chunk(mut stream, track_id, at, last) {
+            .Ok(fetched) => fetched,
+            .Err(code) => {
+                // Without a known size, the end shows only as a refused range.
+                if code == FETCH_PAST_END && total is .None && at > 0u64 { break }
+                fail failed("upstream fetch failed ($code)")
+            },
+        }
+        if chunk.total > MAX_DOWNLOAD_TRACK_BYTES { fail failed(TOO_LARGE) }
+        if chunk.total > 0u64 { total = .Some(chunk.total) }
+        if chunk.start != at { fail failed("upstream returned a different byte range") }
+        if chunk.body.is_empty() { fail failed("upstream returned an empty chunk") }
+        let len = chunk.body.len()
+        if total is .Some(size) { len = std.num.min(len, size.saturating_sub(at)) }
+        if at.saturating_add(len) > MAX_DOWNLOAD_TRACK_BYTES {
+            ytm.platform.remove_quietly(part)
+            fail failed(TOO_LARGE)
+        }
+        if len > 0u64 && !append_file(part, chunk.body.view_of()[0u64..len]) { fail failed("part file write failed") }
+        at += len
+        set_progress(p, track_id, at, total)
+    }
+    if !has_room(p, at) {
+        ytm.platform.remove_quietly(part)
+        fail failed("download limit reached")
+    }
+    FinishedDownload { ext, gain_db, size: at }
+}
+
+/// Marks the first queued job that neither runs nor failed as running.
+priv fn claim_job(p: Downloads) -> Option<DownloadJob> {
+    std.sync.Shared.with_mutex<DownloadState, Option<DownloadJob>>(p.state, { mut st =>
+        let i = st.queue.find_index(|job| running_index(st, job.track.id) is .None && failed_index(st, job.track.id) is .None) ?? return .None
+        let job = st.queue[i].clone()
+        st.running.push(RunningDownload { id: job.track.id.clone() })
+        .Some(job)
+    })
+}
+
+/// Takes a job off the running ones and returns its place in the queue; None when a person removed it.
+priv fn end_run(mut st: DownloadState, id: str) -> Option<u64> {
+    let cancelled = st.cancelled.contains(id)
+    st.running.retain(|r| r.id != id)
+    st.cancelled.retain(|c| c != id)
+    if cancelled { .None } else { queue_index(st, id) }
+}
+
+priv fn finish_job(p: Downloads, job: DownloadJob, done: FinishedDownload) needs { std.sys.Fs, std.sys.Clock } {
+    std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
+        let id = job.track.id.clone()
+        let part = part_path(st.root, id, done.ext)
+        let audio = audio_path(st.root, id, done.ext)
+        if end_run(mut st, id) is .Some(i) {
+            let rec = DownloadedFile {
+                track: job.track.clone(),
+                gain_db: done.gain_db,
+                ext: done.ext.clone(),
+                size: done.size,
+                collection_ids: st.queue[i].collection_ids.clone(),
+                individual: st.queue[i].individual,
+                added_at: ytm.platform.unix_ms(),
+            }
+            persist_record(st.root, rec)
+            let kept = try { std.sys.Fs.rename(part, audio)?; true } catch { std.sys.IoError { .. } => false }
+            if kept {
+                let _ = st.queue.try_remove(i)
+                st.tracks.push(rec)
+                let _ = clear_failure(mut st, id)
+            } else {
+                delete_track_files(st.root, id)
+                st.failed.push(FailedDownload { id, reason: "cannot finalize audio file" })
+            }
+        } else {
+            ytm.platform.remove_quietly(part)
+            ytm.platform.remove_quietly(audio)
+        }
+        persist(st)
+    })
+}
+
+priv fn fail_job(p: Downloads, id: str, reason: str) needs { std.sys.Fs } {
+    std.sync.Shared.with_mutex<DownloadState, ()>(p.state, { mut st =>
+        if end_run(mut st, id) is .Some(_) {
+            let _ = clear_failure(mut st, id)
+            st.failed.push(FailedDownload { id: id.clone(), reason: reason.clone() })
+            delete_parts(st.root, id)
+        } else {
+            delete_track_files(st.root, id)
+        }
+        persist(st)
+    })
+}
+
+/// Processes one queued download synchronously; returns false when the queue has no runnable job.
+pub fn Downloads.run_next(
+    p: Downloads,
+) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
+    let job = claim_job(p) ?? return false
+    let root = std.sync.Shared.with_mutex<DownloadState, str>(p.state, { st => st.root.clone() })
+    let result = try download_audio(p, root, job.track.id)
+    match result {
+        .Ok(done) => finish_job(p, job, done),
+        .Err(.Cancelled) => fail_job(p, job.track.id, "cancelled"),
+        .Err(.Failed { reason }) => fail_job(p, job.track.id, reason),
+    }
+    true
+}

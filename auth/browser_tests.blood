@@ -42,12 +42,9 @@ test "History shows a YouTube Music visit only after the window opened" {
         std.sys.Fs.make_dir_all(root)?
         let db = bsqlite.Database.open_rw("$root/History")?
         // 1_000_000_000 s after the Unix epoch, in Chromium time.
-        let made = try {
-            let _ = db.exec("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER); INSERT INTO urls VALUES (1, 'https://music.youtube.com/'), (2, 'https://accounts.google.com/?continue=https://music.youtube.com/'); INSERT INTO visits VALUES (1, 1, 12644473600000000), (2, 2, 13644473600000000);")?
-            true
-        } catch { _ => false }
+        let made = try db.exec("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER); INSERT INTO urls VALUES (1, 'https://music.youtube.com/'), (2, 'https://accounts.google.com/?continue=https://music.youtube.com/'); INSERT INTO visits VALUES (1, 1, 12644473600000000), (2, 2, 13644473600000000);")
         bsqlite.Database.close(move db)
-        assert made
+        assert made is .Ok(_)
         let image = std.sys.Fs.read("$root/History")?
         assert history_has_visit(image.view_of(), SIGNED_IN_URL, 999_999_999_000_000i64)
         assert !history_has_visit(image.view_of(), SIGNED_IN_URL, 1_000_000_001_000_000i64)

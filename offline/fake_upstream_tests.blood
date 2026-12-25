@@ -63,16 +63,16 @@ fn fake_recv_head(raw: i32) -> Option<str> needs { std.sys.Net } {
     let rounds = 0u64
     while rounds < 8u64 {
         let f = std.os.from_raw(raw)
-        let n = std.sys.Net.recv_upto(f, mut buf, 4096u64) catch { _ => 0u64 }
+        let n = std.sys.Net.recv_upto(f, mut buf, 4096u64) catch { std.sys.IoError { .. } => 0u64 }
         let _ = std.os.into_raw(move f)
         if n == 0u64 { break }
-        let text = std.bytes.to_str(buf.view_of()) catch { std.Malformed { .. } => "" }
+        let text = std.bytes.to_str(buf.view_of()) ?? ""
         let end_at = text.find("\r\n\r\n") catch { std.NotFound { .. } => std.u64.MAX }
         if end_at != std.u64.MAX { break }
         rounds += 1u64
     }
     if buf.len() == 0u64 { return .None }
-    let text = std.bytes.to_str(buf.view_of()) catch { std.Malformed { .. } => "" }
+    let text = std.bytes.to_str(buf.view_of()) ?? ""
     .Some(text)
 }
 
@@ -81,7 +81,7 @@ fn fake_request_range(head: str) -> Option<str> {
     let range: Option<str> = .None
     for i in 1..lines.len() {
         let line = lines[i]
-        let colon: Option<u64> = try { .Some(line.find(":")?) } catch { _ => .None }
+        let colon: Option<u64> = try { .Some(line.find(":")?) } catch { std.NotFound { .. } => .None }
         match colon {
             .Some(cu) => {
                 let name = substr(line, 0u64, cu).trim()
@@ -113,10 +113,10 @@ priv fn fake_handle(raw: i32, state: std.sync.Shared<std.sync.Mutex<FakeState>>,
             .Some((a, maybe_b)) => {
                 start = a
                 match maybe_b {
-                    .Some(b) => { end = umin(b, total - 1u64) },
+                    .Some(b) => { end = std.num.min(b, total - 1u64) },
                     .None => 
                         {
-                            let n = umin(a, total)
+                            let n = std.num.min(a, total)
                             start = total - n
                             end = total - 1u64
                         },
@@ -189,7 +189,7 @@ Connection: close
             }
         })
         if should_short {
-            let n = umin(cfg.short_first_len, end - start + 1u64)
+            let n = std.num.min(cfg.short_first_len, end - start + 1u64)
             end = start + n - 1u64
         }
     }
@@ -222,11 +222,11 @@ Connection: close
         return
     }
     if should_cut {
-        let n = umin(cfg.cut_first_body, length)
+        let n = std.num.min(cfg.cut_first_body, length)
         let mut_pos = start
         let sent = 0u64
         while sent < n {
-            let take = umin(65536u64, n - sent)
+            let take = std.num.min(65536u64, n - sent)
             let chunk = Vec.with_capacity<u8>(take)
             for j in 0..take {
                 chunk.push(fake_pattern_byte(mut_pos + j, cfg.seed))
@@ -242,7 +242,7 @@ Connection: close
     }
     let pos = start
     while pos <= end {
-        let take = umin(65536u64, end - pos + 1u64)
+        let take = std.num.min(65536u64, end - pos + 1u64)
         let chunk = Vec.with_capacity<u8>(take)
         for j in 0..take {
             chunk.push(fake_pattern_byte(pos + j, cfg.seed))
@@ -267,7 +267,7 @@ pub fn fake_upstream_run(
         loop {
             let stopping = std.sync.Shared.with_mutex<u64, bool>(stop, { v => v != 0u64 })
             if stopping { break }
-            let accepted = std.sys.Net.accept(listener) catch { _ => break }
+            let accepted = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
             let craw = std.os.into_raw(move accepted)
             let stopping2 = std.sync.Shared.with_mutex<u64, bool>(stop, { v => v != 0u64 })
             if stopping2 {
@@ -328,7 +328,7 @@ pub fn Proxy.serve_n(
 /// Test layer: resolves to the URL stored in a file (for fake upstreams on ephemeral ports).
 pub layer RefreshFromFile(move path: str): StreamRefresher needs { std.sys.Fs } {
     fn refresh(_track_id: str) -> Option<ytm.model.Stream> {
-        let url = std.sys.Fs.read_text(path.clone()) catch {
+        let url = std.sys.Fs.read_text(path) catch {
             std.sys.IoError { .. } => return .None,
             std.Malformed { .. } => return .None,
         }

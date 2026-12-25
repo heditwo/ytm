@@ -60,6 +60,7 @@ fn open_player(code: str, timeout_ms: u32) -> u64 needs { JsC } fails { JsError 
 
 fn close_engine(engine: u64) needs { JsC } { JsC.close(engine) }
 
+@derive(Copy)
 enum Challenge { N, Sig }
 
 fn solve_one(engine: u64, kind: Challenge, challenge: str, timeout_ms: u32) -> str needs { JsC } fails { JsError } {

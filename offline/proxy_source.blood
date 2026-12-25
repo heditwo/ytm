@@ -1,0 +1,195 @@
+/// The upstream URLs of the proxy's tracks: checking them, replacing refused ones and fetching ranges.
+namespace ytm.offline
+
+pub const PROXY_MAX_SOURCES: u64 = 128u64
+/// How often one connection asks for a new URL, and how often the background check does.
+const MAX_REFRESHES: u64 = 2u64
+const MAX_CHECKS: u64 = 4u64
+/// A range past the first MiB, which YouTube refuses for some URLs.
+const PROBE_RANGE: str = "bytes=1048576-1114111"
+
+pub struct TrackSource {
+    pub id: str
+    pub origin_url: str
+    pub url: str
+    pub user_agent: Option<str>
+    pub mime: str
+    pub ext: str
+    pub gain_db: f64
+    /// Bytes; 0 when unknown.
+    pub total: u64
+    pub validated: bool = false
+    pub refreshing: bool = false
+}
+
+priv fn source_of(track_id: str, stream: ytm.model.Stream) -> TrackSource {
+    let ext = ext_from_url(stream.url)
+    TrackSource {
+        id: track_id.clone(),
+        origin_url: stream.url.clone(),
+        url: stream.url.clone(),
+        user_agent: stream.user_agent.clone(),
+        mime: mime_for_ext(ext),
+        ext,
+        gain_db: stream.gain_db,
+        total: clen_from_url(stream.url) ?? 0u64,
+    }
+}
+
+priv fn source_index(st: ProxyState, track_id: str) -> Option<u64> {
+    st.sources.find_index(|s| s.id == track_id)
+}
+
+/// Registers (or refreshes) a resolved stream as an upstream source for `track_id`.
+pub fn Proxy.ensure_source(p: Proxy, track_id: str, stream: ytm.model.Stream) -> bool {
+    if !is_valid_video_id(track_id) { return false }
+    let source = source_of(track_id, stream)
+    std.sync.Shared.with_mutex<ProxyState, ()>(p.state, { mut st =>
+        if source_index(st, track_id) is .Some(i) && st.sources[i].origin_url == source.origin_url {
+            source.validated = st.sources[i].validated
+        }
+        st.sources.retain(|s| s.id != track_id)
+        st.sources.push(source.clone())
+        if st.sources.len() > PROXY_MAX_SOURCES { st.sources.drop_front(st.sources.len() - PROXY_MAX_SOURCES) }
+    })
+    true
+}
+
+fn get_source(p: Proxy, track_id: str) -> Option<TrackSource> {
+    std.sync.Shared.with_mutex<ProxyState, Option<TrackSource>>(p.state, { st =>
+        match source_index(st, track_id) {
+            .Some(i) => .Some(st.sources[i].clone()),
+            .None => .None,
+        }
+    })
+}
+
+/// Keeps what a reply says about a track: the URL it came from and the size.
+priv fn update_source(p: Proxy, track_id: str, fetched: FetchedRange) {
+    std.sync.Shared.with_mutex<ProxyState, ()>(p.state, { mut st =>
+        if source_index(st, track_id) is .Some(i) {
+            if !fetched.url.is_empty() { st.sources[i].url = fetched.url.clone() }
+            if fetched.total > 0u64 { st.sources[i].total = fetched.total }
+        }
+    })
+}
+
+@derive(Copy)
+enum RefreshClaim { Mine, Done, Busy }
+
+priv fn claim_refresh(p: Proxy, track_id: str, seen: str) -> RefreshClaim {
+    std.sync.Shared.with_mutex<ProxyState, RefreshClaim>(p.state, { mut st =>
+        let i = source_index(st, track_id) ?? return RefreshClaim.Done
+        if st.sources[i].url != seen { return RefreshClaim.Done }
+        if st.sources[i].refreshing { return RefreshClaim.Busy }
+        st.sources[i].refreshing = true
+        RefreshClaim.Mine
+    })
+}
+
+/// Replaces the URL `seen` for a track. Playback and the background check can both find it stale;
+/// one resolves and the other uses the result.
+fn refresh_source(p: Proxy, track_id: str, seen: str) -> bool needs { StreamRefresher, std.tasks.Tasks } {
+    if !is_valid_video_id(track_id) { return false }
+    loop {
+        match claim_refresh(p, track_id, seen) {
+            .Mine => break,
+            .Done => return true,
+            .Busy => std.tasks.sleep(std.time.millis(50i64)) catch { std.tasks.Cancelled { .. } => return false },
+        }
+    }
+    let resolved = StreamRefresher.refresh(track_id)
+    std.sync.Shared.with_mutex<ProxyState, bool>(p.state, { mut st =>
+        let i = source_index(st, track_id) ?? return false
+        st.sources[i].refreshing = false
+        let .Some(stream) = resolved else { return false }
+        let fresh = source_of(track_id, stream)
+        fresh.validated = st.sources[i].validated
+        st.sources[i] = move fresh
+        true
+    })
+}
+
+/// A connection's fetches of one track. It asks for a new URL only so often.
+struct Upstream {
+    track_id: str
+    refreshes: u64 = 0u64
+}
+
+/// Range fetch with bounded retries and URL refresh on stale-URL statuses.
+fn Upstream.fetch(
+    mut up: Upstream,
+    p: Proxy,
+    start: u64,
+    end: u64,
+) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks, StreamRefresher } {
+    let attempts = 0u64
+    let failure = 0u64
+    loop {
+        attempts += 1u64
+        let source = get_source(p, up.track_id) ?? return .Err(failure)
+        match fetch_range_hedged(source.url, source.user_agent, start, end) {
+            .Ok(fetched) => {
+                if fetched.url != source.url || fetched.total != source.total { update_source(p, up.track_id, fetched) }
+                return .Ok(fetched)
+            },
+            .Err(code) => {
+                failure = code
+                if (is_stale_code(code) || attempts >= 2u64) && up.refreshes < MAX_REFRESHES {
+                    up.refreshes += 1u64
+                    if refresh_source(p, up.track_id, source.url) { continue }
+                }
+                if attempts >= 5u64 { return .Err(code) }
+                pause(150i64)
+            },
+        }
+    }
+}
+
+priv fn probe_status(url: str, user_agent: Option<str>, range: str) -> Option<u16> needs { http.Client } {
+    let made = try range_request(url, user_agent, range, false)
+    let .Ok(req) = made else { return .None }
+    let limited = req
+        .with_max_response_bytes(262144u64)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 3000u64,
+            headers_ms: 4000u64,
+            total_ms: 8000u64,
+            idle_ms: 4000u64,
+        })
+    let reply = try http.Client.execute(limited)
+    if reply is .Ok(resp) { .Some(resp.status) } else { .None }
+}
+
+/// Last-byte range probe; rejects URLs whose ranges past the first MiB are refused.
+priv fn probe_stream(url: str, user_agent: Option<str>) -> bool needs { http.Client } {
+    if clen_from_url(url) is .Some(total) && total > 1u64 {
+        let status = probe_status(url, user_agent, "bytes=${total - 1u64}-${total - 1u64}") ?? return false
+        if status != 416u16 { return status == 206u16 }
+    }
+    probe_status(url, user_agent, PROBE_RANGE) is .Some(206u16)
+}
+
+/// Checks a track's URL and replaces it until one is good to its last byte.
+fn validate_source(p: Proxy, track_id: str) needs { http.Client, StreamRefresher, std.tasks.Tasks } {
+    for check in 1u64..MAX_CHECKS + 1u64 {
+        let source = get_source(p, track_id) ?? return
+        if probe_stream(source.url, source.user_agent) || check == MAX_CHECKS { return }
+        if !refresh_source(p, track_id, source.url) { return }
+    }
+}
+
+/// Records that the caller already checked this track's URL to its last byte.
+pub fn Proxy.mark_validated(p: Proxy, track_id: str) {
+    let _ = claim_validation(p, track_id)
+}
+
+/// Whether the caller is the first to check this track's URL.
+fn claim_validation(p: Proxy, track_id: str) -> bool {
+    std.sync.Shared.with_mutex<ProxyState, bool>(p.state, { mut st =>
+        let i = source_index(st, track_id) ?? return false
+        let first = !st.sources[i].validated
+        st.sources[i].validated = true
+        first
+    })
+}
