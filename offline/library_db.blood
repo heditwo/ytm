@@ -287,180 +287,21 @@ priv fn row_int(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
     }
 }
 
+/// Artist links are saved as `[[id or null, name], ...]`, as Rust versions of ytm do.
 priv fn encode_links(links: [ytm.model.ArtistLink]) -> str {
-    let out = "["
-    for i in 0..links.len() {
-        if i > 0 { out.push(",") }
-        out.push_scalar(91)
-        match links[i].id {
-            .Some(id) => push_json_string(mut out, id),
-            .None => out.push("null"),
-        }
-        out.push_scalar(44)
-        push_json_string(mut out, links[i].name)
-        out.push_scalar(93)
-    }
-    out.push_scalar(93)
-    out
+    let pairs: Vec<Vec<Option<str>>> = []
+    for link in links { pairs.push([link.id.clone(), .Some(link.name.clone())]) }
+    std.json.encode(pairs)
 }
 
-priv fn push_json_string(mut out: str, s: str) {
-    out.push_scalar(34)
-    for c in s.chars() {
-        if c == 34 {
-            out.push_scalar(92)
-            out.push_scalar(34)
-        } else if c == 92 {
-            out.push_scalar(92)
-            out.push_scalar(92)
-        } else if c == 8 {
-            out.push_scalar(92)
-            out.push_scalar(98)
-        } else if c == 12 {
-            out.push_scalar(92)
-            out.push_scalar(102)
-        } else if c == 10 {
-            out.push_scalar(92)
-            out.push_scalar(110)
-        } else if c == 13 {
-            out.push_scalar(92)
-            out.push_scalar(114)
-        } else if c == 9 {
-            out.push_scalar(92)
-            out.push_scalar(116)
-        } else if c < 32 {
-            out.push_scalar(92)
-            out.push_scalar(117)
-            out.push_scalar(48)
-            out.push_scalar(48)
-            out.push_scalar(hex_digit((c >> 4) & 15))
-            out.push_scalar(hex_digit(c & 15))
-        } else {
-            out.push_scalar(c)
-        }
-    }
-    out.push_scalar(34)
-}
-
-priv fn hex_digit(v: u32) -> u32 {
-    if v < 10 { 48u32 + v } else { 87u32 + v }
-}
-
-priv struct LinkParser {
-    src: str
-    at: u64
-}
-
-priv fn LinkParser.skip_ws(mut p: LinkParser) {
-    while p.at < p.src.len() {
-        let b = p.src.byte(p.at)
-        if b == 32 || b == 9 || b == 10 || b == 13 { p.at += 1 } else { break }
-    }
-}
-
-priv fn LinkParser.take(mut p: LinkParser, b: u8) -> bool {
-    if p.at < p.src.len() && p.src.byte(p.at) == b {
-        p.at += 1
-        true
-    } else {
-        false
-    }
-}
-
-priv fn LinkParser.parse_string(mut p: LinkParser) -> Option<str> {
-    if !p.take(34) { return .None }
-    let out = ""
-    let start = p.at
-    while p.at < p.src.len() {
-        let b = p.src.byte(p.at)
-        if b == 34 {
-            if p.at > start { out.push(p.src[start..p.at]) }
-            p.at += 1
-            return .Some(out)
-        }
-        if b == 92 {
-            if p.at > start { out.push(p.src[start..p.at]) }
-            p.at += 1
-            if p.at >= p.src.len() { return .None }
-            let esc = p.src.byte(p.at)
-            p.at += 1
-            if esc == 34 { out.push_scalar(34) }
-            else if esc == 92 { out.push_scalar(92) }
-            else if esc == 47 { out.push_scalar(47) }
-            else if esc == 98 { out.push_scalar(8) }
-            else if esc == 102 { out.push_scalar(12) }
-            else if esc == 110 { out.push_scalar(10) }
-            else if esc == 114 { out.push_scalar(13) }
-            else if esc == 116 { out.push_scalar(9) }
-            else if esc == 117 {
-                let cp = match p.parse_hex4() { .Some(v) => v, .None => return .None }
-                if cp >= 0xD800 && cp <= 0xDBFF {
-                    if !p.take(92) || !p.take(117) { return .None }
-                    let low = match p.parse_hex4() { .Some(v) => v, .None => return .None }
-                    if low < 0xDC00 || low > 0xDFFF { return .None }
-                    let combined = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
-                    out.push_scalar(combined)
-                } else if cp >= 0xDC00 && cp <= 0xDFFF {
-                    return .None
-                } else {
-                    out.push_scalar(cp)
-                }
-            } else {
-                return .None
-            }
-            start = p.at
-        } else {
-            p.at += 1
-        }
-    }
-    .None
-}
-
-priv fn LinkParser.parse_hex4(mut p: LinkParser) -> Option<u32> {
-    if p.at + 4 > p.src.len() { return .None }
-    let value: u32 = 0
-    let end = p.at + 4
-    while p.at < end {
-        let b = p.src.byte(p.at)
-        let d = if b >= 48 && b <= 57 { (b - 48).to_u32() }
-            else if b >= 97 && b <= 102 { (b - 87).to_u32() }
-            else if b >= 65 && b <= 70 { (b - 55).to_u32() }
-            else { return .None }
-        value = (value << 4) | d
-        p.at += 1
-    }
-    .Some(value)
-}
-
+/// The saved links, or none when one of them is damaged.
 priv fn parse_links(raw: str) -> Vec<ytm.model.ArtistLink> {
+    let pairs = std.json.decode<Vec<Vec<Option<str>>>>(raw) catch { std.json.Bad { .. } => return [] }
     let links: Vec<ytm.model.ArtistLink> = []
-    if raw.len() == 0 { return links }
-    let p = LinkParser { src: raw.clone(), at: 0 }
-    p.skip_ws()
-    if !p.take(91) { return links }
-    p.skip_ws()
-    if p.take(93) { return links }
-    loop {
-        p.skip_ws()
-        if !p.take(91) { return [] }
-        p.skip_ws()
-        let id: Option<str> = .None
-        if p.at + 4 <= p.src.len() && p.src[p.at..p.at + 4] == "null" {
-            p.at += 4
-        } else {
-            let parsed = match p.parse_string() { .Some(v) => v, .None => return [] }
-            id = .Some(parsed)
-        }
-        p.skip_ws()
-        if !p.take(44) { return [] }
-        p.skip_ws()
-        let name = match p.parse_string() { .Some(v) => v, .None => return [] }
-        p.skip_ws()
-        if !p.take(93) { return [] }
-        links.push(ytm.model.ArtistLink { id, name })
-        p.skip_ws()
-        if p.take(44) { continue }
-        if p.take(93) { return links }
-        return []
+    for pair in pairs {
+        if pair.len() != 2u64 { return [] }
+        let name = pair[1].clone() ?? return []
+        links.push(ytm.model.ArtistLink { id: pair[0].clone(), name })
     }
+    links
 }
