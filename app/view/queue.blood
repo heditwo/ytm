@@ -1,0 +1,83 @@
+namespace ytm
+
+fn right_panel(s: AppState, mut v: ui.View<Msg>) {
+    v.col(
+        "right-panel",
+        ui.Box { w: .Fixed { pt: 352.0 }, h: .Fill, min_h: 0.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 } },
+        |mut v| {
+            let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), radius: 12.0 })
+            let card = ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: st }
+            if s.right_tab is .UpNext {
+                v.col("queue-card", card, |mut v| {
+                    queue_header(s, mut v)
+                    queue_body(s, mut v)
+                })
+            } else {
+                v.stack("queue-card", card, |mut v| {
+                    lyrics_view(s, mut v)
+                    queue_header(s, mut v)
+                })
+            }
+        },
+    )
+}
+
+priv fn queue_header(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    v.row(
+        "queue-header",
+        ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, pad: ui.Insets.xy(16.0, 0.0), gap: 8.0, align: .Center },
+        |mut v| {
+            v.row("queue-tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                tab_button(mut v, 0u64, "Up next", s.right_tab is .UpNext, Msg.SelectRightTab { tab: .UpNext })
+                tab_button(mut v, 1u64, "Lyrics", s.right_tab is .Lyrics, Msg.SelectRightTab { tab: .Lyrics })
+            })
+            v.spacer("grow", .Fill, .Fixed { pt: 1.0 })
+            if !s.playback.queue.is_empty() {
+                let clear_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(pal.hover)
+                    radius: 14.0
+                    pad: ui.Insets.xy(10.0, 0.0)
+                })
+                ytm.theme.click_row(
+                    mut v,
+                    "queue-clear",
+                    ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, style: clear_st },
+                    Msg.ClearQueue,
+                    |mut v| ytm.theme.label(mut v, "Clear", ytm.theme.font(12.0, 500u16), pal.text_secondary),
+                )
+            }
+        },
+    )
+}
+
+priv fn tab_button(mut v: ui.View<Msg>, ix: u64, label: str, active: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 7.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    ytm.theme.click_row_ix(
+        mut v,
+        ix,
+        ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: st },
+        move msg,
+        |mut v| ytm.theme.label(mut v, label, ytm.theme.font(12.0, 500u16), if active { pal.text } else { pal.text_secondary }),
+    )
+}
+
+priv fn queue_body(s: AppState, mut v: ui.View<Msg>) {
+    if s.playback.queue.is_empty() {
+        v.col("queue-empty", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center }, |mut v| {
+            ytm.theme.label(mut v, "Nothing queued", ytm.theme.font(12.0, 500u16), ytm.theme.palette().text_secondary)
+        })
+        return
+    }
+    let pad = ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
+    track_list(mut v, s, "queue-scroll", .Queue, s.playback.queue.len(), pad, |mut v, i| {
+        track_row(mut v, s, s.playback.queue[i], i, 174.0, Msg.PlayAt { index: i }, .Queue, "", .Queue)
+    })
+}

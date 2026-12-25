@@ -56,6 +56,17 @@ fn list_len(s: AppState, list: ScrollList) -> u64 {
     }
 }
 
+priv fn search_row_count(s: AppState) -> u64 {
+    let Some(res) = s.results else { return 0u64 }
+    match s.filter {
+        .Top | .Songs => res.songs.len(),
+        .Videos => res.videos.len(),
+        .Albums => res.albums.len(),
+        .Artists => res.artists.len(),
+        .Playlists => res.playlists.len(),
+    }
+}
+
 /// The furthest a list scrolls, with its bottom padding and room for a wrapped page title.
 fn list_max(total: u64, view_h: f32) -> f32 {
     let max = total.to_f32() * ROW_H + 140.0 - view_h

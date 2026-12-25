@@ -1,0 +1,17 @@
+namespace ytm.theme
+
+test "a cover without an address gets a colour, one that still loads is grey" {
+    let grey = palette().control_off
+    assert cover_fill(.None, "a") == placeholder_color("a")
+    assert cover_fill(.Some(""), "a") == placeholder_color("a")
+    assert cover_fill(.Some("https://x"), "a") == grey
+    assert cover_fill(.None, "") == grey
+}
+
+test "covers are found by the size they were fetched in" {
+    let images: Map<str, ui.ImageId> = Map.new()
+    images.insert("s:u", ui.ImageId.none())
+    assert loaded_cover(images, "s:", .Some("u")) is .None
+    assert loaded_cover(images, "l:", .Some("u")) is .None
+    assert loaded_cover(images, "s:", .None) is .None
+}

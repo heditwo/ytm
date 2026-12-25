@@ -251,8 +251,7 @@ pub fn suggestions_view(s: SuggestionsState, mut v: ui.View<SuggestionsMsg>, vie
                                     ytm.icons.draw(mut v, "glyph", .Search, 15.0, pal.text_secondary)
                                     let f = ytm.theme.font(13.0, 400u16)
                                     let shown = ytm.theme.fit_text(mut v, term, f, max_text)
-                                    let ts = v.style(ui.Style { font: f, color: .Some(pal.text) })
-                                    v.label_styled(shown, ts)
+                                    ytm.theme.label(mut v, shown, f, pal.text)
                                 },
                             )
                         }

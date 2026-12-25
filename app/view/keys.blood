@@ -1,12 +1,8 @@
-/// Keyboard shortcuts, the same as in the Rust versions.
+/// Keyboard shortcuts.
 namespace ytm
 
 priv const VOLUME_STEP: f32 = 5.0
 priv const SEEK_STEP: f32 = 10.0
-
-pub fn search_input_id() -> ui.Id {
-    ui.key("root").child("base").child("header").child("header-bar").child("header-row").child("header-center").child("search-box").child("search-input")
-}
 
 priv fn char_key(ch: u8) -> ui.KeyIn { .Char { ch: ch.to_u32() } }
 
@@ -30,14 +26,4 @@ pub fn shortcuts(s: AppState, mut v: ui.View<Msg>) {
         v.key(char_key('+'), ui.Mods { shift: shift }, Msg.SetVolume { volume: s.playback.volume + VOLUME_STEP })
         v.key(char_key('='), ui.Mods { shift: shift }, Msg.SetVolume { volume: s.playback.volume + VOLUME_STEP })
     }
-}
-
-/// Takes over which field has the keyboard. True when that changed and the window must draw again.
-pub fn note_focus(mut s: AppState, focused: ui.Id) -> bool {
-    let search = focused == search_input_id()
-    if search == s.query_focused { return false }
-    s.query_focused = search
-    if search { request_suggestions(mut s) } else { s.suggestions_open = false }
-    s.ui_rev += 1u64
-    true
 }

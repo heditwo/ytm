@@ -1,0 +1,27 @@
+namespace ytm.theme
+
+/// The loaded image of a cover, if there is one. `kind` is the size it was fetched in: "s:" for rows,
+/// "l:" for cards and headers, "r:" for round artist images.
+pub fn loaded_cover(images: Map<str, ui.ImageId>, kind: str, url: Option<str>) -> Option<ui.ImageId> {
+    if url is .Some(u) && !u.is_empty() && images.lookup("$kind$u") is .Some(id) && !id.is_none() { return .Some(id) }
+    .None
+}
+
+pub fn cover_radius(size: f32) -> f32 { std.f32.clamp(size * 0.06, 4.0, 12.0) }
+
+/// A square cover, or a round one of radius `size / 2`. Without an image it is a plain `fill`.
+pub fn cover<Msg>(mut v: ui.View<Msg>, key: str, image: Option<ui.ImageId>, fill: ui.Color, size: f32, radius: f32, round: bool) {
+    let corners: ui.CornerShape = if round { .Circle } else { .Rounded }
+    if image is .Some(id) {
+        v.image_styled(key, ui.Size { w: size, h: size }, id, v.style(ui.Style { radius, corners, clip_children: true }))
+    } else {
+        let st = v.style(ui.Style { bg: .Some(fill), radius, corners, clip_children: true })
+        v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+    }
+}
+
+/// What stands in for a cover: grey while its image loads, a colour from `seed` when it has none.
+pub fn cover_fill(url: Option<str>, seed: str) -> ui.Color {
+    let has_url = url is .Some(u) && !u.is_empty()
+    if has_url || seed.is_empty() { palette().control_off } else { placeholder_color(seed) }
+}

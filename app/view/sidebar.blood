@@ -1,0 +1,114 @@
+namespace ytm
+
+fn sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let card_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), radius: 12.0 })
+    v.col(
+        "sidebar-wrap",
+        ui.Box { w: .Fixed { pt: 236.0 }, h: .Fill, min_h: 0.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 12.0 } },
+        |mut v| {
+            v.col(
+                "sidebar",
+                ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad: ui.Insets.xy(0.0, 12.0), style: card_st },
+                |mut v| {
+                    v.col("sidebar-nav", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0), gap: 2.0 }, |mut v| {
+                        nav_item(mut v, s, "Home", .Home, .Home)
+                        nav_item(mut v, s, "Explore", .Explore, .Explore)
+                        nav_item(mut v, s, "Recently played", .Recent, .Recent)
+                        nav_item(mut v, s, "Liked songs", .Heart, .Liked)
+                        nav_item(mut v, s, "Library", .Library, .Library)
+                        nav_item(mut v, s, "Downloads", .Download, .Downloads)
+                    })
+                    divider_row(mut v, "sidebar-divider")
+                    playlists(s, mut v)
+                    divider_row(mut v, "sidebar-footer-divider")
+                    v.col("sidebar-footer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
+                        nav_item(mut v, s, "Settings", .Settings, .Settings)
+                    })
+                },
+            )
+        },
+    )
+}
+
+priv fn nav_item(mut v: ui.View<Msg>, s: AppState, label: str, icon: ytm.icons.Icon, page: Page) {
+    let pal = ytm.theme.palette()
+    let active = !has_query(s) && s.page == page
+    let ink = if active { pal.text } else { pal.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 8.0
+    })
+    ytm.theme.click_row(
+        mut v,
+        label,
+        ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(10.0, 0.0), gap: 12.0, align: .Center, style: st },
+        Msg.Nav { page: page },
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", icon, 18.0, ink)
+            ytm.theme.label(mut v, label, ytm.theme.font(13.0, 400u16), ink)
+        },
+    )
+}
+
+priv fn divider_row(mut v: ui.View<Msg>, key: str) {
+    let line_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().separator) })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }, |mut v| {
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+    })
+}
+
+priv fn playlists(s: AppState, mut v: ui.View<Msg>) {
+    v.col(
+        "playlists-title-wrap",
+        ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 4.0, right: 16.0, bottom: 6.0 } },
+        |mut v| ytm.theme.label(mut v, "Playlists", ytm.theme.font(11.5, 600u16), ytm.theme.palette().text_secondary),
+    )
+    if !s.signed_in || s.saved.is_empty() {
+        v.col(
+            "saved-empty",
+            ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad: ui.Insets.xy(16.0, 4.0) },
+            |mut v| no_playlists(s, mut v),
+        )
+        return
+    }
+    v.scroll("saved-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
+        for i in 0..s.saved.len() {
+            let c = s.saved[i]
+            playlist_row(mut v, s, i, c, s.page is .Collection && s.collection is .Some(open) && open.id == c.id)
+        }
+    })
+}
+
+priv fn no_playlists(s: AppState, mut v: ui.View<Msg>) {
+    let font = ytm.theme.font(12.0, 500u16)
+    let ink = ytm.theme.palette().text_secondary
+    if !s.signed_in {
+        ytm.theme.label(mut v, "Sign in to see playlists", font, ink)
+    } else if load_error(s, .Saved) is .Some(_) {
+        ytm.theme.click_row(mut v, "saved-retry", ui.Box { w: .Hug, h: .Hug }, Msg.Retry { part: .Saved }, |mut v| {
+            ytm.theme.label(mut v, "Couldn’t load. Retry", font, ink)
+        })
+    } else {
+        ytm.theme.label(mut v, if s.live && !s.saved_loaded { "Loading…" } else { "No playlists yet" }, font, ink)
+    }
+}
+
+priv fn playlist_row(mut v: ui.View<Msg>, s: AppState, ix: u64, c: ytm.model.Collection, active: bool) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 8.0
+    })
+    ytm.theme.click_row_ix(
+        mut v,
+        ix,
+        ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, pad: ui.Insets.xy(10.0, 0.0), gap: 10.0, align: .Center, style: st },
+        Msg.OpenCollectionId { id: c.id.clone() },
+        |mut v| {
+            cover(mut v, s.images, "cover", c.cover, c.id, 34.0, false)
+            ytm.theme.fitted_label(mut v, c.title, ytm.theme.font(13.0, 400u16), if active { pal.text } else { pal.text_secondary }, 144.0)
+        },
+    )
+}

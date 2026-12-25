@@ -1,0 +1,56 @@
+namespace ytm
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) })
+    let rev = s.ui_rev
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        v.col("base", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+            v.memo("memo-header", rev ^ ytm.theme.fnv1a(s.status), |mut v| header(s, mut v))
+            v.row("body", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+                v.memo("memo-sidebar", rev, |mut v| sidebar(s, mut v))
+                v.memo("memo-content", rev, |mut v| content(s, mut v))
+                if s.right_tab is .UpNext {
+                    v.memo("memo-right", rev, |mut v| right_panel(s, mut v))
+                } else {
+                    right_panel(s, mut v)
+                }
+            })
+            player_bar(s, mut v)
+        })
+        overlays(s, mut v)
+        shortcuts(s, mut v)
+    })
+}
+
+priv fn content(s: AppState, mut v: ui.View<Msg>) {
+    if shown_part(s) is .Some(part) && load_error(s, part) is .Some(message) {
+        failure_page(mut v, message, part)
+        return
+    }
+    if has_query(s) {
+        search_page(s, mut v)
+        return
+    }
+    match s.page {
+        .Home => home_page(s, mut v)
+        .Explore | .Genre => explore_view(s, mut v)
+        .Recent => recent_page(s, mut v)
+        .Liked | .Library => library_view(s, mut v)
+        .Downloads => downloads_view(s, mut v)
+        .Settings => settings_view(s, mut v)
+        .Artist => artist_view(s, mut v)
+        .Collection => collection_page(s, mut v)
+    }
+}
+
+/// Width of the page between the sidebar and the right panel.
+fn page_w<M>(v: ui.View<M>) -> f32 {
+    let w = v.vp().w - 588.0
+    if w > 100.0 { w } else { 300.0 }
+}
+
+/// Width of the page inside its 24 point margins.
+fn page_inner_w<M>(v: ui.View<M>) -> f32 {
+    let w = v.vp().w - 636.0
+    if w > 100.0 { w } else { 300.0 }
+}

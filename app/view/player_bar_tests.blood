@@ -1,0 +1,10 @@
+namespace ytm
+
+test "player buttons stay centred between the sides at every width" {
+    let (x, w) = player_center(1120.0)
+    assert x == 340.0 && w == 440.0
+    let (x2, w2) = player_center(800.0)
+    assert x2 + CONTROLS_W * 0.5 == 400.0 && w2 == 120.0
+    let (x3, w3) = player_center(640.0)
+    assert x3 + CONTROLS_W * 0.5 == 340.0 && w3 == 0.0
+}
