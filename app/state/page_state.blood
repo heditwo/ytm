@@ -1,3 +1,4 @@
+/// The state of each page in views/, from the state of the app.
 namespace ytm
 
 pub fn library_section_to_view(s: LibrarySection) -> ytm.views.library.Section {

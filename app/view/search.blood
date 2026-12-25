@@ -64,17 +64,6 @@ priv fn search_body(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResul
     }
 }
 
-fn search_row_count(s: AppState) -> u64 {
-    let Some(res) = s.results else { return 0u64 }
-    match s.filter {
-        .Top | .Songs => res.songs.len(),
-        .Videos => res.videos.len(),
-        .Albums => res.albums.len(),
-        .Artists => res.artists.len(),
-        .Playlists => res.playlists.len(),
-    }
-}
-
 priv fn top_results(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResults) {
     let inner_w = page_inner_w(v)
     v.scroll("search-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
