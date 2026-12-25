@@ -25,7 +25,7 @@ checkout() {
     GIT_INDEX_FILE=$cache/src/$2.index git -C "$root" --work-tree="$src" read-tree --reset -u "$sha"
 }
 checkout "$@"
-[[ -x $bin/ytm && -x $bin/frames && -x $bin/parse && -x $bin/parsers-$dump ]] && exit 0
+[[ -x $bin/ytm && -x $bin/bench-frames && -x $bin/bench-parse && -x $bin/parsers-$dump ]] && exit 0
 
 cd "$src"
 . tools/env.sh
@@ -56,8 +56,16 @@ if [[ ! -x $bin/ytm ]]; then
     tar -tzf out/ytm-linux-x86_64.tar.gz | sort > "$bin/linux.list"
     cp out/ytm "$bin/ytm.new" && mv "$bin/ytm.new" "$bin/ytm"
 fi
-[[ -x $bin/frames ]] || build bench/frames "$bin/frames"
-[[ -x $bin/parse ]] || build bench/parse "$bin/parse"
+if [[ ! -x $bin/bench-frames || ! -x $bin/bench-parse ]]; then
+    # A store keeps inlining decisions from earlier commits, which can change frame times by 30%.
+    store=$BLOOD_DB
+    export BLOOD_DB=$src/.blood/db-bench
+    rm -rf "$BLOOD_DB"
+    build bench/frames "$bin/bench-frames"
+    build bench/parse "$bin/bench-parse"
+    rm -rf "$BLOOD_DB"
+    export BLOOD_DB=$store
+fi
 if [[ ! -x $bin/parsers-$dump ]]; then
     "$here/parsers.py" "$src"
     # One program per package: the dump takes the place of the package's own.
