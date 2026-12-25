@@ -56,7 +56,7 @@ fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
     let newer = false
     for i in 0..s.edit.queue.len() {
         if !newer && s.edit.queue[i] is .Rate { track: other, rating, .. } && other.id == track.id {
-            s.edit.queue[i] = LibraryEdit.Rate { track: other.clone(), rating: rating, undo: undo.clone() }
+            s.edit.queue[i] = LibraryEdit.Rate { track: other.clone(), rating: rating, undo: undo }
             newer = true
         }
     }
