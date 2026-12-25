@@ -47,7 +47,18 @@ out/ytm --live --snap out.png --query "daft punk"      # a page with real conten
 out/ytm --smoke-play KzLlVKXKnyU                       # plays without sound
 ```
 
-A change to the look must be visible in the `--snap` images. A refactor must not change one pixel.
+### Before you merge a refactor
+
+```sh
+tools/verify/run.sh main    # main against your last commit
+```
+
+It builds both versions and compares their pixels, parser answers, frame times, archives and playback. See [its README](../tools/verify/README.md).
+
+CI does not run it. It needs YouTube, which often blocks CI servers, and frame times are not stable there. It also reports each change of the look as a failure, which is right for a refactor only.
+
+### Measure
+
 
 `bench/perf.py` measures frames, start and memory ([results](../bench/results.md)). [bench/latency.md](../bench/latency.md) tells how to measure the time to the first audio.
 

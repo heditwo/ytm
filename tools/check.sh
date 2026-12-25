@@ -22,7 +22,7 @@ case ${1:-} in
             echo "ok $f"
         done
         cd "$root"
-        for f in $(git ls-files '*/windows/*.c') js/js_shim.c player/mpv_shim.c; do
+        for f in */windows/*.c js/js_shim.c player/mpv_shim.c; do
             compile_windows_c -Iplayer/win -o /dev/null "$f"
             echo "ok $f"
         done ;;

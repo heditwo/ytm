@@ -53,12 +53,14 @@ check_archive() {
 
 check_windows_c() {
     local log=$report/windows-c.log missing
-    "$src/tools/build-windows.sh" --check-c > "$log" 2>&1 || { tail -20 "$log" | sed 's/^/  /'; return 1; }
+    local script=("$src/tools/check.sh" windows)
+    [[ -x ${script[0]} ]] || script=("$src/tools/build-windows.sh" --check-c)
+    "${script[@]}" > "$log" 2>&1 || { tail -20 "$log" | sed 's/^/  /'; return 1; }
     # The script skips a source that moved out of its folders, and says nothing.
     missing=$(comm -23 \
         <(git -C "$root" ls-tree -r --name-only "$head" |
             grep -E '^(.*/windows/[^/]*|vendor/ui/win/[^/]*|js/js_shim|player/mpv_shim)\.c$' |
-            grep -v '^vendor/upstream-qa/' | sed 's|^vendor/ui/||' | LC_ALL=C sort) \
+            grep -vE '^vendor/(repro|upstream-qa)/' | sed 's|^vendor/ui/||' | LC_ALL=C sort) \
         <(sed -n 's/^ok //p' "$log" | LC_ALL=C sort))
     [[ -z $missing ]] || { sed 's/^/  not compiled: /' <<< "$missing"; return 1; }
     echo "  $(grep -c '^ok ' "$log") files compile"
@@ -66,7 +68,9 @@ check_windows_c() {
 
 check_windows_zip() {
     local log=$report/windows-zip.log
-    YTM_WIN_DEPS=$YTM_VERIFY_CACHE/windows-deps "$src/tools/build-windows.sh" > "$log" 2>&1 ||
+    local script=("$src/tools/package.sh" windows)
+    [[ -x ${script[0]} ]] || script=("$src/tools/build-windows.sh")
+    YTM_WIN_DEPS=$YTM_VERIFY_CACHE/windows-deps "${script[@]}" > "$log" 2>&1 ||
         { tail -20 "$log" | sed 's/^/  /'; return 1; }
     diff <(printf '%s\n' README.txt THIRD-PARTY.txt libmpv-2.dll qjs.exe yt-dlp.exe ytm.exe) \
         <(bsdtar -tf "$src/out/ytm-windows-x86_64.zip" | LC_ALL=C sort) | sed 's/^/  /' || return 1

@@ -17,12 +17,12 @@ flowchart TB
     app --> offline & player & media & discord & system
     views --> theme --> ui["vendor/ui"]
     offline --> innertube --> auth & js
-    system --> auth
-    auth & system & offline & discord --> platform
-    player & media & innertube & platform --> model
+    system --> auth --> platform
+    discord --> platform
+    views & innertube & player & media & discord --> model
 ```
 
-Arrows go down only.
+Arrows go down only. A package also uses what is below the packages it points to: `offline`, for example, uses `platform` and `model`.
 
 | Package | Job |
 | --- | --- |
@@ -37,7 +37,7 @@ Arrows go down only.
 | `discord` | Discord status |
 | `system` | Install, update, terminal commands |
 | `theme` | Colors, fonts, icons, shared widgets |
-| `views/*` | Pages that know nothing of the app. Each has a `State`, `Msg` and `Intent`. |
+| `views/*` | Pages that know nothing of the app: each has a `State` and `Msg`, and tells the app what to do with an `Intent`. `menus` has the track menu, the suggestions and the update banner. |
 | `app` | The state, its updates, the jobs, the shell |
 
 ### In `app`
@@ -47,8 +47,8 @@ Arrows go down only.
 | `state/` | `AppState`, `Msg`, `Job`, and what reads or changes the state for more than one feature |
 | `update/` | `update.blood` sends each `Msg` to its handler, `on_…`, in the file of its feature. A handler changes the state and queues a `Job`; it has no effects. |
 | `work/` | `lanes.blood` has the queues and their workers, `jobs.blood` sends each `Job` to its `run_…` function. The answer is a new `Msg`. |
-| `run/` | `loop.blood` is the app. Also the window, media keys, `--snap`, `--bench` and `--smoke-play`. |
-| `view/` | The shell and the pages that draw `AppState` directly |
+| `run/` | `loop.blood` starts and stops the lanes and runs the window or a mode without one: `--snap`, `--bench`, `--smoke-play`. `mode.blood` reads the command line. |
+| `view/` | `shell.blood`, and the pages that draw `AppState` directly: home, search, collections, the queue |
 | `fixtures/` | The states behind `--snap --scene` |
 
 ### In `innertube`
@@ -56,7 +56,8 @@ Arrows go down only.
 | Files | Contents |
 | --- | --- |
 | `request`, `visitor`, `profile` | Sending a request, signed in or not |
-| `home`, `search`, `album`, `library`, … | One file for each kind of page or edit |
+| `watch`, `tracking`, `edits` | The radio after a song, play reports, changes to the library |
+| `home`, `search`, `album`, `library`, … | One file for each kind of page |
 | `json`, `items`, `shelves`, `item_models`, `labels` | Reading the answers. `items` is the only reader for tracks, albums, artists and playlists; no page has its own. |
 | `player`, `player_requests`, `formats`, `probe`, `urls`, `url_cache`, `stream`, `ytdlp` | From a video ID to an audio URL that works |
 
@@ -64,7 +65,7 @@ Arrows go down only.
 
 | Files | Contents |
 | --- | --- |
-| `proxy*`, `range*`, `refresh` | The local server that mpv reads from |
+| `proxy*`, `range*`, `refresh` | The local server that mpv reads from, and the ranges it asks YouTube for |
 | `audio`, `track_files` | Audio on disk |
 | `download*`, `covers` | Downloads and their covers |
 | `library_db` | Play history and liked songs |
@@ -145,7 +146,7 @@ Google blocks sign-in in embedded views, so ytm opens a real browser with a priv
 
 ## Data
 
-Paths are in `platform/paths.blood`. Files are mode 600 and folders 700 on Linux.
+`platform/paths.blood` has the folders. Files are mode 600 and folders 700 on Linux.
 
 The formats are those of v0.1.x, which was written in Rust. Keep them readable for it:
 

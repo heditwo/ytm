@@ -8,7 +8,7 @@ root=$(cd "$here/../.." && pwd)
 cache=${YTM_VERIFY_CACHE:-$HOME/.cache/ytm-verify}
 sha=$(git -C "$root" rev-parse --verify "$1^{commit}")
 src=$cache/src/$2
-# The caller's blood can be a wrapper that limits the number of builds; env.sh puts the real one first.
+# The caller's blood can be a wrapper that limits the number of builds; env.sh of older commits puts the real one first.
 blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
 
 toolchain=$("$blood" --version | sha256sum | cut -c1-8)
@@ -48,8 +48,11 @@ if [[ ! -x $bin/ytm ]]; then
     # The release script calls the real blood. Building first makes its own build a cache hit.
     log "build app"
     (cd app && "$blood" build -o ../out/ytm) > "$bin/build.log" 2>&1 || { cat "$bin/build.log" >&2; exit 1; }
-    log "tools/build-linux.sh"
-    tools/build-linux.sh > "$bin/build.log" 2>&1 || { cat "$bin/build.log" >&2; exit 1; }
+    package=tools/package.sh
+    # Commits before the scripts got one name for each task.
+    [[ -x $package ]] || package=tools/build-linux.sh
+    log "$package"
+    "$package" > "$bin/build.log" 2>&1 || { cat "$bin/build.log" >&2; exit 1; }
     tar -tzf out/ytm-linux-x86_64.tar.gz | sort > "$bin/linux.list"
     cp out/ytm "$bin/ytm.new" && mv "$bin/ytm.new" "$bin/ytm"
 fi
