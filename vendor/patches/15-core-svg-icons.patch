@@ -1,0 +1,1416 @@
+diff --git a/vendor/ui/linux/shaders.wgsl.inc b/vendor/ui/linux/shaders.wgsl.inc
+index 7957acda31..87c444a4bc 100644
+--- a/vendor/ui/linux/shaders.wgsl.inc
++++ b/vendor/ui/linux/shaders.wgsl.inc
+@@ -793,26 +793,78 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+ // Premultiplied linear corner colors. Fixed-function rasterization owns shared
+ // edges; a diagonal never double blends when a gradient spans two triangles.
+ @group(0) @binding(8) var<storage, read> triangles: array<TriInst>;
++
+ struct TriVOut {
+     @builtin(position) pos: vec4f,
+     @location(0) pt: vec2f,
+-    @location(1) color: vec4f,
+-    @location(2) @interpolate(flat) clip_ix: u32,
++    @location(1) @interpolate(flat) iid: u32,
++}
++
++fn cross2(a: vec2f, b: vec2f) -> f32 {
++    return a.x * b.y - a.y * b.x;
+ }
++
++// Non-sharp edges feather over one device pixel; sharp edges use the top-left rule, so a
++// triangulated mesh's shared internal edges never double-blend while its outline stays smooth.
++fn tri_edge_cov(d: f32, e: vec2f, sgn: f32, aa: f32, sharp: bool) -> f32 {
++    if !sharp {
++        return clamp(0.5 + d / (2.0 * aa), 0.0, 1.0);
++    }
++    let dir = e * sgn;
++    let tl = dir.y < 0.0 || (dir.y == 0.0 && dir.x > 0.0);
++    if d > 0.0 || (d == 0.0 && tl) { return 1.0; }
++    return 0.0;
++}
++
+ @vertex
+-fn tri_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TriVOut {
+-    let t = triangles[i];
+-    let pt = array<vec2f,3>(t.a,t.b,t.c)[v];
+-    let color = array<vec2u,3>(t.ink_a,t.ink_b,t.ink_c)[v];
+-    return TriVOut(to_ndc(pt),pt,f16x4(color),t.info.x);
++fn tri_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> TriVOut {
++    let t = triangles[iid];
++    let lo = min(t.a, min(t.b, t.c)) - vec2<f32>(1.5);
++    let hi = max(t.a, max(t.b, t.c)) + vec2<f32>(1.5);
++    let c = array<vec2f, 6>(
++        vec2f(lo.x, lo.y), vec2f(hi.x, lo.y), vec2f(lo.x, hi.y),
++        vec2f(hi.x, lo.y), vec2f(hi.x, hi.y), vec2f(lo.x, hi.y),
++    );
++    var out: TriVOut;
++    out.pt = c[vid];
++    out.pos = to_ndc(out.pt);
++    out.iid = iid;
++    return out;
+ }
++
+ @fragment
+ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
+-    let slot = in.clip_ix & 0xffffu;
++    let t = triangles[in.iid];
++    let aa = 0.5 / max(u.scale, 1.0);
+     var clip_cov = 1.0;
+-    if (in.clip_ix != 0xffffffffu && slot < arrayLength(&clips)) {
+-        clip_cov = clip_coverage(clips[slot], in.pt, 0.5 / max(u.scale, 1.0));
++    let cix = t.info.x;
++    if (cix != 0xffffffffu && cix < arrayLength(&clips)) {
++        clip_cov = clip_coverage(clips[cix], in.pt, aa);
+         if (clip_cov <= 0.0005) { discard; }
+     }
+-    return in.color * clip_cov;
++    let e0 = t.b - t.a;
++    let e1 = t.c - t.b;
++    let e2 = t.a - t.c;
++    let area2 = cross2(e0, t.c - t.a);
++    if (abs(area2) < 1e-5) { discard; }
++    let sgn = select(-1.0, 1.0, area2 >= 0.0);
++    let fl = t.info.y;
++    let c0 = tri_edge_cov(sgn * cross2(e0, in.pt - t.a) / max(length(e0), 1e-5), e0, sgn, aa, (fl & 8u) != 0u);
++    let c1 = tri_edge_cov(sgn * cross2(e1, in.pt - t.b) / max(length(e1), 1e-5), e1, sgn, aa, (fl & 16u) != 0u);
++    let c2 = tri_edge_cov(sgn * cross2(e2, in.pt - t.c) / max(length(e2), 1e-5), e2, sgn, aa, (fl & 32u) != 0u);
++    let cov = min(c0, min(c1, c2)) * clip_cov;
++    if (cov <= 0.0005) { discard; }
++    let wa = cross2(e1, in.pt - t.b) / area2;
++    let wc = cross2(e0, in.pt - t.a) / area2;
++    var w = max(vec3f(wa, 1.0 - wa - wc, wc), vec3f(0.0));
++    w = w / max(w.x + w.y + w.z, 1e-6);
++    let ia = f16x4(t.ink_a);
++    let ib = f16x4(t.ink_b);
++    let ic = f16x4(t.ink_c);
++    var col = (ia * w.x + ib * w.y + ic * w.z) * cov;
++    if (col.a <= 0.0005) { discard; }
++    if (!(all(ia == ib) && all(ia == ic))) {
++        col = vec4f(ign_dither_srgb(in.pos.xy, col), col.a);
++    }
++    return col;
+ }
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index 962a6171eb..88ad585dd4 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -759,7 +759,7 @@ static void draw_layer(
+         draw_quads(g, rp, q_start, q_count);
+         if (t_count) {
+             wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+-            wgpuRenderPassEncoderDraw(rp, 3, t_count, 0, t_start);
++            wgpuRenderPassEncoderDraw(rp, 6, t_count, 0, t_start);
+         }
+         draw_images(g, rp, i_start, i_count);
+         draw(rp, g->stroke_pso, s_start, s_count);
+@@ -780,7 +780,7 @@ static void draw_layer(
+             uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
+             if (t_end > ti) {
+                 wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+-                wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
++                wgpuRenderPassEncoderDraw(rp, 6, t_end - ti, 0, ti);
+             }
+             ti = t_end;
+         }
+diff --git a/vendor/ui/svg_icon.blood b/vendor/ui/svg_icon.blood
+new file mode 100644
+index 0000000000..fa568bc7f1
+--- /dev/null
++++ b/vendor/ui/svg_icon.blood
+@@ -0,0 +1,985 @@
++/// Monochrome SVG vector icons for `ui.View` (`ui.SvgIcon`, `View.svg_icon`): a small SVG
++/// subset (path/rect/circle/ellipse/line/polyline/polygon with fill/stroke, round caps and joins)
++/// parsed and tessellated once into icon-space geometry, then transformed and tinted into the
++/// frame's `TriInst` mesh and canvas strokes with no warm-frame allocations. Fills are triangulated
++/// by ear clipping with boundary edges left for the GPU's analytic edge AA and shared internal
++/// edges marked `TRI_SHARP_*`.
++namespace ui
++
++/// One monochrome SVG icon in a square `view`-unit viewBox, like Rune's `Icon`.
++pub struct SvgIcon {
++    pub name: str = ""
++    pub view: f32 = 24.0
++    pub body: str = ""
++}
++
++namespace ui.svg
++
++@derive(Copy)
++pub struct Pt {
++    pub x: f64
++    pub y: f64
++}
++
++@derive(Copy)
++pub struct FillTri {
++    pub ax: f32
++    pub ay: f32
++    pub bx: f32
++    pub by: f32
++    pub cx: f32
++    pub cy: f32
++    pub flags: u32
++    pub alpha: f32 = 1.0
++}
++
++@derive(Copy)
++pub struct StrokeSeg {
++    pub x0: f32
++    pub y0: f32
++    pub x1: f32
++    pub y1: f32
++    pub width: f32
++    pub round: bool = true
++    pub alpha: f32 = 1.0
++}
++
++pub struct CacheEntry {
++    pub body: str = ""
++    pub view: f32 = 24.0
++    pub fills: Vec<ui.svg.FillTri> = []
++    pub strokes: Vec<ui.svg.StrokeSeg> = []
++}
++
++pub struct IconCache {
++    pub entries: Vec<ui.svg.CacheEntry> = []
++}
++
++struct Contour {
++    pts: Vec<ui.svg.Pt> = []
++    closed: bool = false
++}
++
++struct Lex {
++    s: str
++    pos: u64
++    len: u64
++}
++
++struct Attrs {
++    d: str = ""
++    has_d: bool = false
++    fill_none: bool = false
++    fill_rule_evenodd: bool = false
++    stroke_on: bool = false
++    stroke_width: f64 = 1.0
++    linecap_round: bool = false
++    linejoin_round: bool = false
++    opacity: f64 = 1.0
++    fill_opacity: f64 = 1.0
++    stroke_opacity: f64 = 1.0
++    x: f64 = 0.0
++    y: f64 = 0.0
++    w: f64 = 0.0
++    h: f64 = 0.0
++    rx: f64 = 0.0
++    ry: f64 = 0.0
++    cx: f64 = 0.0
++    cy: f64 = 0.0
++    r: f64 = 0.0
++    points: str = ""
++    has_points: bool = false
++    x1: f64 = 0.0
++    y1: f64 = 0.0
++    x2: f64 = 0.0
++    y2: f64 = 0.0
++    tag: str = ""
++}
++
++priv const FLAT_TOL: f64 = 0.04
++priv const PI: f64 = 3.141592653589793
++priv const TAU: f64 = 6.283185307179586
++
++priv fn f_abs(v: f64) -> f64 { if v < 0.0 { -v } else { v } }
++priv fn f_min(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
++priv fn f_max(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
++priv fn clamp01(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
++
++priv fn pt(x: f64, y: f64) -> ui.svg.Pt { ui.svg.Pt { x, y } }
++
++priv fn push_pt(mut pts: Vec<ui.svg.Pt>, p: ui.svg.Pt) {
++    if pts.len() > 0u64 {
++        let last = pts[pts.len() - 1u64]
++        let dx = last.x - p.x
++        let dy = last.y - p.y
++        if dx * dx + dy * dy < 1.0e-18 { return }
++    }
++    pts.push(p)
++}
++
++priv fn slice_eq(a: str, a0: u64, a1: u64, b: str) -> bool {
++    if a1 < a0 || a1 - a0 != b.len() { return false }
++    for i in 0..b.len() {
++        if a.byte(a0 + i) != b.byte(i) { return false }
++    }
++    true
++}
++
++priv fn is_ws(c: u8) -> bool {
++    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 || c == 12u8
++}
++
++priv fn is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
++
++priv fn is_cmd(c: u8) -> bool {
++    let l: u8 = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
++    l == 109u8 || l == 122u8 || l == 108u8 || l == 104u8 || l == 118u8
++        || l == 99u8 || l == 115u8 || l == 113u8 || l == 116u8 || l == 97u8
++}
++
++priv fn Lex.skip_ws(mut l: ui.svg.Lex) {
++    while l.pos < l.len {
++        let c = l.s.byte(l.pos)
++        if is_ws(c) || c == 44u8 { l.pos = l.pos + 1u64 } else { break }
++    }
++}
++
++priv fn Lex.num(mut l: ui.svg.Lex) -> Option<f64> {
++    l.skip_ws()
++    if l.pos >= l.len { return .None }
++    let start = l.pos
++    let neg = false
++    let c = l.s.byte(l.pos)
++    if c == 43u8 || c == 45u8 {
++        neg = c == 45u8
++        l.pos = l.pos + 1u64
++    }
++    let any = false
++    let v: f64 = 0.0
++    while l.pos < l.len {
++        c = l.s.byte(l.pos)
++        if is_digit(c) {
++            v = v * 10.0 + (c - 48u8).to_f64()
++            any = true
++            l.pos = l.pos + 1u64
++        } else { break }
++    }
++    if l.pos < l.len && l.s.byte(l.pos) == 46u8 {
++        l.pos = l.pos + 1u64
++        let frac = 0.1
++        while l.pos < l.len {
++            c = l.s.byte(l.pos)
++            if is_digit(c) {
++                v = v + (c - 48u8).to_f64() * frac
++                frac = frac * 0.1
++                any = true
++                l.pos = l.pos + 1u64
++            } else { break }
++        }
++    }
++    if !any {
++        l.pos = start
++        return .None
++    }
++    if l.pos < l.len {
++        c = l.s.byte(l.pos)
++        if c == 101u8 || c == 69u8 {
++            let save = l.pos
++            l.pos = l.pos + 1u64
++            let eneg = false
++            if l.pos < l.len && (l.s.byte(l.pos) == 43u8 || l.s.byte(l.pos) == 45u8) {
++                eneg = l.s.byte(l.pos) == 45u8
++                l.pos = l.pos + 1u64
++            }
++            let ev: u64 = 0u64
++            let eany = false
++            while l.pos < l.len && is_digit(l.s.byte(l.pos)) {
++                ev = ev * 10u64 + (l.s.byte(l.pos) - 48u8).to_u64()
++                if ev > 1000u64 { ev = 1000u64 }
++                eany = true
++                l.pos = l.pos + 1u64
++            }
++            if eany {
++                let ten: f64 = 10.0
++                let mul: f64 = 1.0
++                let k: u64 = 0u64
++                while k < ev { mul = mul * ten; k = k + 1u64 }
++                if eneg { v = v / mul } else { v = v * mul }
++            } else { l.pos = save }
++        }
++    }
++    .Some { value: if neg { -v } else { v } }
++}
++
++priv fn Lex.flag(mut l: ui.svg.Lex) -> Option<bool> {
++    l.skip_ws()
++    if l.pos >= l.len { return .None }
++    let c = l.s.byte(l.pos)
++    if c == 48u8 { l.pos = l.pos + 1u64; return .Some { value: false } }
++    if c == 49u8 { l.pos = l.pos + 1u64; return .Some { value: true } }
++    .None
++}
++
++priv fn parse_f64_opt(s: str) -> Option<f64> {
++    let l = ui.svg.Lex { s: s.clone(), pos: 0u64, len: s.len() }
++    let v = l.num()
++    match v {
++        .Some { value: x } => .Some { value: x }
++        .None => .None
++    }
++}
++
++priv fn parse_f64(s: str) -> f64 {
++    match parse_f64_opt(s) {
++        .Some { value: x } => x
++        .None => 0.0
++    }
++}
++
++priv fn flatten_quad(mut pts: Vec<ui.svg.Pt>, p0: ui.svg.Pt, p1: ui.svg.Pt, p2: ui.svg.Pt, tol: f64) {
++    let dx = p0.x - 2.0 * p1.x + p2.x
++    let dy = p0.y - 2.0 * p1.y + p2.y
++    let d = std.f64.sqrt(dx * dx + dy * dy)
++    let n: u64 = 1u64
++    if d > 1.0e-12 {
++        n = (0.5 * std.f64.sqrt(d / tol)).ceil().to_u64()
++    }
++    if n < 1u64 { n = 1u64 }
++    if n > 64u64 { n = 64u64 }
++    for i in 1..=n {
++        let t = i.to_f64() / n.to_f64()
++        let u = 1.0 - t
++        let x = u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x
++        let y = u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y
++        push_pt(mut pts, ui.svg.Pt { x, y })
++    }
++}
++
++priv fn flatten_cubic(mut pts: Vec<ui.svg.Pt>, p0: ui.svg.Pt, p1: ui.svg.Pt, p2: ui.svg.Pt, p3: ui.svg.Pt, tol: f64) {
++    let ax = p0.x - 2.0 * p1.x + p2.x
++    let ay = p0.y - 2.0 * p1.y + p2.y
++    let bx = p1.x - 2.0 * p2.x + p3.x
++    let by = p1.y - 2.0 * p2.y + p3.y
++    let d = f_max(std.f64.sqrt(ax * ax + ay * ay), std.f64.sqrt(bx * bx + by * by))
++    let n: u64 = 1u64
++    if d > 1.0e-12 {
++        n = (0.75 * d / tol).sqrt().ceil().to_u64()
++    }
++    if n < 1u64 { n = 1u64 }
++    if n > 64u64 { n = 64u64 }
++    for i in 1..=n {
++        let t = i.to_f64() / n.to_f64()
++        let u = 1.0 - t
++        let u2 = u * u
++        let t2 = t * t
++        let x = u2 * u * p0.x + 3.0 * u2 * t * p1.x + 3.0 * u * t2 * p2.x + t2 * t * p3.x
++        let y = u2 * u * p0.y + 3.0 * u2 * t * p1.y + 3.0 * u * t2 * p2.y + t2 * t * p3.y
++        push_pt(mut pts, ui.svg.Pt { x, y })
++    }
++}
++
++priv fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
++    let dot = ux * vx + uy * vy
++    let cross = ux * vy - uy * vx
++    std.f64.atan2(cross, dot)
++}
++
++priv fn append_arc(mut pts: Vec<ui.svg.Pt>, x0: f64, y0: f64, rx_in: f64, ry_in: f64,
++    rot_deg: f64, large: bool, sweep: bool, x1: f64, y1: f64, tol: f64) {
++    let rx = f_abs(rx_in)
++    let ry = f_abs(ry_in)
++    if !(rx > 1.0e-9 && ry > 1.0e-9) {
++        push_pt(mut pts, ui.svg.Pt { x: x1, y: y1 })
++        return
++    }
++    let dx0 = x0 - x1
++    let dy0 = y0 - y1
++    if dx0 * dx0 + dy0 * dy0 < 1.0e-18 {
++        return
++    }
++    let phi = rot_deg * PI / 180.0
++    let cphi = std.f64.cos(phi)
++    let sphi = std.f64.sin(phi)
++    let dx = (x0 - x1) * 0.5
++    let dy = (y0 - y1) * 0.5
++    let x1p = cphi * dx + sphi * dy
++    let y1p = -sphi * dx + cphi * dy
++    let rx1 = rx
++    let ry1 = ry
++    let lam = (x1p * x1p) / (rx1 * rx1) + (y1p * y1p) / (ry1 * ry1)
++    if lam > 1.0 {
++        let sc = std.f64.sqrt(lam)
++        rx1 = rx1 * sc
++        ry1 = ry1 * sc
++    }
++    let rx2 = rx1 * rx1
++    let ry2 = ry1 * ry1
++    let num = rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p
++    let den = rx2 * y1p * y1p + ry2 * x1p * x1p
++    let coef: f64 = 0.0
++    if den > 1.0e-18 {
++        coef = std.f64.sqrt(f_max(0.0, num / den))
++        if large == sweep { coef = -coef }
++    }
++    let cxp = coef * (rx1 * y1p / ry1)
++    let cyp = coef * (-ry1 * x1p / rx1)
++    let cx = cphi * cxp - sphi * cyp + (x0 + x1) * 0.5
++    let cy = sphi * cxp + cphi * cyp + (y0 + y1) * 0.5
++    let ux = (x1p - cxp) / rx1
++    let uy = (y1p - cyp) / ry1
++    let vx = (-x1p - cxp) / rx1
++    let vy = (-y1p - cyp) / ry1
++    let t0 = vec_angle(1.0, 0.0, ux, uy)
++    let dt = vec_angle(ux, uy, vx, vy)
++    if !sweep && dt > 0.0 { dt = dt - TAU }
++    else if sweep && dt < 0.0 { dt = dt + TAU }
++    let rmax = f_max(rx1, ry1)
++    let n: u64 = 1u64
++    if rmax > tol {
++        n = (f_abs(dt) / (2.0 * std.f64.sqrt(f_max(1.0e-9, 8.0 * tol / rmax)))).ceil().to_u64()
++    }
++    if n < 1u64 { n = 1u64 }
++    if n > 128u64 { n = 128u64 }
++    for i in 1..=n {
++        let th = t0 + dt * (i.to_f64() / n.to_f64())
++        let ct = std.f64.cos(th)
++        let st = std.f64.sin(th)
++        let x = cx + rx1 * ct * cphi - ry1 * st * sphi
++        let y = cy + rx1 * ct * sphi + ry1 * st * cphi
++        push_pt(mut pts, ui.svg.Pt { x, y })
++    }
++}
++
++priv fn build_arc_contour(mut pts: Vec<ui.svg.Pt>, cx: f64, cy: f64, rx: f64, ry: f64, tol: f64) {
++    let rmax = f_max(rx, ry)
++    let n: u64 = 12u64
++    if rmax > tol {
++        n = (TAU / (2.0 * std.f64.sqrt(f_max(1.0e-9, 8.0 * tol / rmax)))).ceil().to_u64()
++    }
++    if n < 12u64 { n = 12u64 }
++    if n > 128u64 { n = 128u64 }
++    for i in 0..n {
++        let th = TAU * (i.to_f64() / n.to_f64())
++        let x = cx + rx * std.f64.cos(th)
++        let y = cy + ry * std.f64.sin(th)
++        push_pt(mut pts, ui.svg.Pt { x, y })
++    }
++}
++
++priv fn build_round_rect(mut pts: Vec<ui.svg.Pt>, x: f64, y: f64, w: f64, h: f64, rx_in: f64, ry_in: f64, tol: f64) {
++    if !(w > 0.0 && h > 0.0) { return }
++    let rx = f_abs(rx_in)
++    let ry = f_abs(ry_in)
++    if rx <= 0.0 && ry > 0.0 { rx = ry }
++    if ry <= 0.0 && rx > 0.0 { ry = rx }
++    rx = f_min(rx, w * 0.5)
++    ry = f_min(ry, h * 0.5)
++    if rx <= 1.0e-9 || ry <= 1.0e-9 {
++        push_pt(mut pts, ui.svg.Pt { x, y })
++        push_pt(mut pts, ui.svg.Pt { x: x + w, y })
++        push_pt(mut pts, ui.svg.Pt { x: x + w, y: y + h })
++        push_pt(mut pts, ui.svg.Pt { x, y: y + h })
++        return
++    }
++    let rmax = f_max(rx, ry)
++    let n: u64 = 4u64
++    if rmax > tol {
++        n = ((PI * 0.5) / (2.0 * std.f64.sqrt(f_max(1.0e-9, 8.0 * tol / rmax)))).ceil().to_u64()
++    }
++    if n < 3u64 { n = 3u64 }
++    if n > 24u64 { n = 24u64 }
++    // Walk clockwise from the top edge after the top-right corner (x right, y down).
++    let corners: [f64; 4] = [-PI * 0.5, 0.0, PI * 0.5, PI]
++    let cxs: [f64; 4] = [x + w - rx, x + w - rx, x + rx, x + rx]
++    let cys: [f64; 4] = [y + ry, y + h - ry, y + h - ry, y + ry]
++    for ci in 0u64..4u64 {
++        let a0 = corners[ci]
++        for i in 0..=n {
++            let th = a0 + (PI * 0.5) * (i.to_f64() / n.to_f64())
++            let px = cxs[ci] + rx * std.f64.cos(th)
++            let py = cys[ci] + ry * std.f64.sin(th)
++            push_pt(mut pts, ui.svg.Pt { x: px, y: py })
++        }
++    }
++}
++
++priv fn signed_area(pts: Vec<ui.svg.Pt>) -> f64 {
++    let n = pts.len()
++    if n < 3u64 { return 0.0 }
++    let a: f64 = 0.0
++    for i in 0..n {
++        let p = pts[i]
++        let q = pts[(i + 1u64) % n]
++        a = a + p.x * q.y - q.x * p.y
++    }
++    a * 0.5
++}
++
++priv fn clean_contour(pts: Vec<ui.svg.Pt>) -> Vec<ui.svg.Pt> {
++    let out: Vec<ui.svg.Pt> = []
++    for p in pts { push_pt(mut out, p) }
++    if out.len() > 1u64 {
++        let first = out[0u64]
++        let last = out[out.len() - 1u64]
++        if (first.x - last.x).abs() < 1.0e-9 && (first.y - last.y).abs() < 1.0e-9 {
++            let _ = out.pop() ?? ui.svg.Pt { x: 0.0, y: 0.0 }
++        }
++    }
++    // Drop collinear vertices so ear clipping never stalls on a straight edge.
++    if out.len() > 3u64 {
++        let changed = true
++        while changed && out.len() > 3u64 {
++            changed = false
++            let n = out.len()
++            let i: u64 = 0u64
++            while i < n {
++                let p = out[(i + n - 1u64) % n]
++                let c = out[i]
++                let q = out[(i + 1u64) % n]
++                let cross = (c.x - p.x) * (q.y - c.y) - (c.y - p.y) * (q.x - c.x)
++                let dot = (c.x - p.x) * (q.x - c.x) + (c.y - p.y) * (q.y - c.y)
++                if cross.abs() < 1.0e-10 && dot > 0.0 {
++                    let _ = out.remove(i) ?? ui.svg.Pt { x: 0.0, y: 0.0 }
++                    changed = true
++                    break
++                }
++                i = i + 1u64
++            }
++        }
++    }
++    out
++}
++
++priv fn point_in_tri(p: ui.svg.Pt, a: ui.svg.Pt, b: ui.svg.Pt, c: ui.svg.Pt) -> bool {
++    let c1 = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
++    let c2 = (c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x)
++    let c3 = (a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x)
++    c1 >= -1.0e-12 && c2 >= -1.0e-12 && c3 >= -1.0e-12
++}
++
++priv fn adj(a: u64, b: u64, n: u64) -> bool {
++    (a + 1u64) % n == b || (b + 1u64) % n == a
++}
++
++priv fn emit_tri(mut out: Vec<ui.svg.FillTri>, a: ui.svg.Pt, b: ui.svg.Pt, c: ui.svg.Pt, alpha: f32,
++    ka: u64, kb: u64, kc: u64, n: u64) {
++    let area2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
++    if f_abs(area2) < 1.0e-12 { return }
++    let flags: u32 = 0u32
++    if !adj(ka, kb, n) { flags = flags | ui.engine.TRI_SHARP_AB }
++    if !adj(kb, kc, n) { flags = flags | ui.engine.TRI_SHARP_BC }
++    if !adj(kc, ka, n) { flags = flags | ui.engine.TRI_SHARP_CA }
++    out.push(ui.svg.FillTri {
++        ax: a.x.to_f32(), ay: a.y.to_f32(),
++        bx: b.x.to_f32(), by: b.y.to_f32(),
++        cx: c.x.to_f32(), cy: c.y.to_f32(),
++        flags, alpha, })
++}
++
++priv fn earclip(pts_in: Vec<ui.svg.Pt>, mut out: Vec<ui.svg.FillTri>, alpha: f32) {
++    let pts = clean_contour(pts_in)
++    let n0 = pts.len()
++    if n0 < 3u64 { return }
++    if signed_area(pts) < 0.0 {
++        // Reverse in place so every emitted triangle shares the same orientation.
++        let lo: u64 = 0u64
++        let hi: u64 = n0
++        while lo + 1u64 < hi {
++            hi = hi - 1u64
++            let tmp = pts[lo]
++            pts[lo] = pts[hi]
++            pts[hi] = tmp
++            lo = lo + 1u64
++        }
++    }
++    let n = pts.len()
++    let idx: Vec<u64> = []
++    for i in 0..n { idx.push(i) }
++    let guard: u64 = 0u64
++    while idx.len() > 3u64 && guard < n * n + 16u64 {
++        guard = guard + 1u64
++        let m = idx.len()
++        let found = false
++        let cur_i: u64 = 0u64
++        while cur_i < m && !found {
++            let ia = idx[(cur_i + m - 1u64) % m]
++            let ib = idx[cur_i]
++            let ic = idx[(cur_i + 1u64) % m]
++            let a = pts[ia]
++            let b = pts[ib]
++            let c = pts[ic]
++            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
++            if cross > 1.0e-12 {
++                let blocked = for k in 0..m {
++                    let ik = idx[k]
++                    if ik != ia && ik != ib && ik != ic {
++                        if point_in_tri(pts[ik], a, b, c) { break true }
++                    }
++                } else { false }
++                if !blocked {
++                    emit_tri(mut out, a, b, c, alpha, ia, ib, ic, n)
++                    let _ = idx.remove(cur_i) ?? 0u64
++                    found = true
++                }
++            }
++            if !found { cur_i = cur_i + 1u64 }
++        }
++        if !found { break }
++    }
++    if idx.len() == 3u64 {
++        let ia = idx[0u64]
++        let ib = idx[1u64]
++        let ic = idx[2u64]
++        emit_tri(mut out, pts[ia], pts[ib], pts[ic], alpha, ia, ib, ic, n)
++    }
++}
++
++priv fn emit_stroke_contour(contour: ui.svg.Contour, mut out: Vec<ui.svg.StrokeSeg>, width: f64, round: bool, alpha: f32) {
++    let pts = contour.pts
++    let n = pts.len()
++    if n < 2u64 { return }
++    let count = if contour.closed { n } else { n - 1u64 }
++    for i in 0..count {
++        let p = pts[i]
++        let q = pts[(i + 1u64) % n]
++        let dx = q.x - p.x
++        let dy = q.y - p.y
++        if dx * dx + dy * dy < 1.0e-14 { continue }
++        out.push(ui.svg.StrokeSeg {
++            x0: p.x.to_f32(), y0: p.y.to_f32(), x1: q.x.to_f32(), y1: q.y.to_f32(),
++            width: width.to_f32(), round, alpha, })
++    }
++}
++
++priv fn finish_element(mut contours: Vec<ui.svg.Contour>, attrs: ui.svg.Attrs, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui.svg.StrokeSeg>) {
++    let fill_alpha = clamp01(attrs.opacity * attrs.fill_opacity).to_f32()
++    let stroke_alpha = clamp01(attrs.opacity * attrs.stroke_opacity).to_f32()
++    for contour in contours {
++        if contour.pts.len() < 2u64 { continue }
++        if !attrs.fill_none && fill_alpha > 0.0 {
++            earclip(contour.pts, mut fills, fill_alpha)
++        }
++        if attrs.stroke_on && attrs.stroke_width > 0.0 && stroke_alpha > 0.0 {
++            let round = attrs.linejoin_round || attrs.linecap_round
++            emit_stroke_contour(contour, mut strokes, attrs.stroke_width, round, stroke_alpha)
++        }
++    }
++}
++
++priv fn parse_path_d(d: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui.svg.StrokeSeg>, attrs_in: ui.svg.Attrs) {
++    let attrs = attrs_in
++    attrs.fill_none = attrs_in.fill_none
++    let lex = ui.svg.Lex { s: d.clone(), pos: 0u64, len: d.len() }
++    let contours: Vec<ui.svg.Contour> = []
++    let cur_pts: Vec<ui.svg.Pt> = []
++    let closed: bool = false
++    let cur = pt(0.0, 0.0)
++    let start = cur
++    let last_ctrl = cur
++    let prev_cmd: u8 = 0u8
++    let cmd: u8 = 0u8
++    let rel_ok = false
++    let active = false
++    let guard: u64 = 0u64
++    while lex.pos < lex.len && guard < 20000u64 {
++        guard = guard + 1u64
++        lex.skip_ws()
++        if lex.pos >= lex.len { break }
++        let c = d.byte(lex.pos)
++        let lc: u8 = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
++        if is_cmd(c) {
++            cmd = lc
++            rel_ok = c >= 97u8
++            lex.pos = lex.pos + 1u64
++            if cmd == 122u8 {
++                // Z/z closes the current subpath.
++                if cur_pts.len() > 0u64 {
++                    contours.push(ui.svg.Contour { pts: move cur_pts, closed: true })
++                    cur_pts = []
++                }
++                cur = start
++                active = false
++                prev_cmd = cmd
++                continue
++            }
++        }
++        if cmd == 0u8 { break }
++        if cmd == 109u8 || cmd == 108u8 {
++            let .Some(xv) = lex.num() else { break }
++            let .Some(yv) = lex.num() else { break }
++            let nx = if rel_ok { cur.x + xv } else { xv }
++            let ny = if rel_ok { cur.y + yv } else { yv }
++            if cmd == 109u8 {
++                if cur_pts.len() > 0u64 {
++                    contours.push(ui.svg.Contour { pts: move cur_pts, closed: false })
++                    cur_pts = []
++                }
++                cur = pt(nx, ny)
++                start = cur
++                push_pt(mut cur_pts, cur)
++                cmd = 108u8 // implicit lineto after moveto
++                active = true
++            } else {
++                if !active {
++                    cur = start
++                    push_pt(mut cur_pts, cur)
++                    active = true
++                }
++                cur = pt(nx, ny)
++                push_pt(mut cur_pts, cur)
++            }
++            last_ctrl = cur
++            prev_cmd = cmd
++        } else if cmd == 104u8 || cmd == 118u8 {
++            let .Some(v) = lex.num() else { break }
++            if !active {
++                cur = start
++                push_pt(mut cur_pts, cur)
++                active = true
++            }
++            if cmd == 104u8 {
++                cur = pt(if rel_ok { cur.x + v } else { v }, cur.y)
++            } else {
++                cur = pt(cur.x, if rel_ok { cur.y + v } else { v })
++            }
++            push_pt(mut cur_pts, cur)
++            last_ctrl = cur
++            prev_cmd = cmd
++        } else if cmd == 99u8 || cmd == 115u8 {
++            let c1 = cur
++            let c2 = cur
++            let end = cur
++            if cmd == 99u8 {
++                let .Some(x1) = lex.num() else { break }
++                let .Some(y1) = lex.num() else { break }
++                let .Some(x2) = lex.num() else { break }
++                let .Some(y2) = lex.num() else { break }
++                let .Some(x) = lex.num() else { break }
++                let .Some(y) = lex.num() else { break }
++                c1 = pt(if rel_ok { cur.x + x1 } else { x1 }, if rel_ok { cur.y + y1 } else { y1 })
++                c2 = pt(if rel_ok { cur.x + x2 } else { x2 }, if rel_ok { cur.y + y2 } else { y2 })
++                end = pt(if rel_ok { cur.x + x } else { x }, if rel_ok { cur.y + y } else { y })
++            } else {
++                let .Some(x2) = lex.num() else { break }
++                let .Some(y2) = lex.num() else { break }
++                let .Some(x) = lex.num() else { break }
++                let .Some(y) = lex.num() else { break }
++                c1 = if prev_cmd == 99u8 || prev_cmd == 115u8 {
++                    pt(cur.x * 2.0 - last_ctrl.x, cur.y * 2.0 - last_ctrl.y)
++                } else { cur }
++                c2 = pt(if rel_ok { cur.x + x2 } else { x2 }, if rel_ok { cur.y + y2 } else { y2 })
++                end = pt(if rel_ok { cur.x + x } else { x }, if rel_ok { cur.y + y } else { y })
++            }
++            if !active {
++                push_pt(mut cur_pts, cur)
++                active = true
++            }
++            flatten_cubic(mut cur_pts, cur, c1, c2, end, FLAT_TOL)
++            cur = end
++            last_ctrl = c2
++            prev_cmd = cmd
++        } else if cmd == 113u8 || cmd == 116u8 {
++            let c1 = cur
++            let end = cur
++            if cmd == 113u8 {
++                let .Some(x1) = lex.num() else { break }
++                let .Some(y1) = lex.num() else { break }
++                let .Some(x) = lex.num() else { break }
++                let .Some(y) = lex.num() else { break }
++                c1 = pt(if rel_ok { cur.x + x1 } else { x1 }, if rel_ok { cur.y + y1 } else { y1 })
++                end = pt(if rel_ok { cur.x + x } else { x }, if rel_ok { cur.y + y } else { y })
++            } else {
++                let .Some(x) = lex.num() else { break }
++                let .Some(y) = lex.num() else { break }
++                c1 = if prev_cmd == 113u8 || prev_cmd == 116u8 {
++                    pt(cur.x * 2.0 - last_ctrl.x, cur.y * 2.0 - last_ctrl.y)
++                } else { cur }
++                end = pt(if rel_ok { cur.x + x } else { x }, if rel_ok { cur.y + y } else { y })
++            }
++            if !active {
++                push_pt(mut cur_pts, cur)
++                active = true
++            }
++            flatten_quad(mut cur_pts, cur, c1, end, FLAT_TOL)
++            cur = end
++            last_ctrl = c1
++            prev_cmd = cmd
++        } else if cmd == 97u8 {
++            let .Some(rxv) = lex.num() else { break }
++            let .Some(ryv) = lex.num() else { break }
++            let .Some(rotv) = lex.num() else { break }
++            let .Some(laf) = lex.flag() else { break }
++            let .Some(sf) = lex.flag() else { break }
++            let .Some(xv) = lex.num() else { break }
++            let .Some(yv) = lex.num() else { break }
++            if !active {
++                push_pt(mut cur_pts, cur)
++                active = true
++            }
++            let nx = if rel_ok { cur.x + xv } else { xv }
++            let ny = if rel_ok { cur.y + yv } else { yv }
++            append_arc(mut cur_pts, cur.x, cur.y, rxv, ryv, rotv, laf, sf, nx, ny, FLAT_TOL)
++            cur = pt(nx, ny)
++            last_ctrl = cur
++            prev_cmd = cmd
++        } else {
++            break
++        }
++    }
++    if cur_pts.len() > 0u64 {
++        contours.push(ui.svg.Contour { pts: move cur_pts, closed })
++    }
++    finish_element(mut contours, attrs, mut fills, mut strokes)
++}
++
++
++priv fn tag_is(tag: str, lit: str) -> bool {
++    tag == lit
++}
++
++priv fn parse_attrs(body: str, start: u64, end: u64) -> ui.svg.Attrs {
++    let a = ui.svg.Attrs {}
++    let pos = start
++    while pos < end {
++        while pos < end && (is_ws(body.byte(pos)) || body.byte(pos) == 47u8) { pos = pos + 1u64 }
++        if pos >= end { break }
++        let n0 = pos
++        while pos < end {
++            let c = body.byte(pos)
++            if is_ws(c) || c == 61u8 || c == 62u8 || c == 47u8 { break }
++            pos = pos + 1u64
++        }
++        if pos == n0 { pos = pos + 1u64; continue }
++        let name = body[n0..pos].clone()
++        while pos < end && is_ws(body.byte(pos)) { pos = pos + 1u64 }
++        if pos >= end || body.byte(pos) != 61u8 { continue }
++        pos = pos + 1u64
++        while pos < end && is_ws(body.byte(pos)) { pos = pos + 1u64 }
++        if pos >= end { break }
++        let q = body.byte(pos)
++        if q == 34u8 || q == 39u8 {
++            pos = pos + 1u64
++            let v0 = pos
++            while pos < end && body.byte(pos) != q { pos = pos + 1u64 }
++            let v1 = pos
++            if pos < end { pos = pos + 1u64 }
++            let val = body[v0..v1].clone()
++            apply_attr(mut a, name, val)
++        } else {
++            let v0 = pos
++            while pos < end && !is_ws(body.byte(pos)) && body.byte(pos) != 62u8 && body.byte(pos) != 47u8 { pos = pos + 1u64 }
++            let val = body[v0..pos].clone()
++            apply_attr(mut a, name, val)
++        }
++    }
++    a
++}
++
++priv fn apply_attr(mut a: ui.svg.Attrs, name: str, val: str) {
++    if name == "d" { a.d = val.clone(); a.has_d = true }
++    else if name == "fill" { if val == "none" { a.fill_none = true } else { a.fill_none = false } }
++    else if name == "fill-rule" { a.fill_rule_evenodd = val == "evenodd" }
++    else if name == "stroke" { a.stroke_on = val != "none" }
++    else if name == "stroke-width" { a.stroke_width = parse_f64(val) }
++    else if name == "stroke-linecap" { a.linecap_round = val == "round" }
++    else if name == "stroke-linejoin" { a.linejoin_round = val == "round" }
++    else if name == "opacity" { a.opacity = clamp01(parse_f64(val)) }
++    else if name == "fill-opacity" { a.fill_opacity = clamp01(parse_f64(val)) }
++    else if name == "stroke-opacity" { a.stroke_opacity = clamp01(parse_f64(val)) }
++    else if name == "x" { a.x = parse_f64(val) }
++    else if name == "y" { a.y = parse_f64(val) }
++    else if name == "width" { a.w = parse_f64(val) }
++    else if name == "height" { a.h = parse_f64(val) }
++    else if name == "rx" { a.rx = parse_f64(val) }
++    else if name == "ry" { a.ry = parse_f64(val) }
++    else if name == "cx" { a.cx = parse_f64(val) }
++    else if name == "cy" { a.cy = parse_f64(val) }
++    else if name == "r" { a.r = parse_f64(val) }
++    else if name == "x1" { a.x1 = parse_f64(val) }
++    else if name == "y1" { a.y1 = parse_f64(val) }
++    else if name == "x2" { a.x2 = parse_f64(val) }
++    else if name == "y2" { a.y2 = parse_f64(val) }
++    else if name == "points" { a.points = val.clone(); a.has_points = true }
++}
++
++priv fn parse_poly_points(s: str) -> Vec<ui.svg.Pt> {
++    let out: Vec<ui.svg.Pt> = []
++    let lex = ui.svg.Lex { s: s.clone(), pos: 0u64, len: s.len() }
++    while lex.pos < lex.len {
++        let .Some(x) = lex.num() else { break }
++        let .Some(y) = lex.num() else { break }
++        push_pt(mut out, pt(x, y))
++    }
++    out
++}
++
++priv fn parse_svg_body(body: str, mut fills: Vec<ui.svg.FillTri>, mut strokes: Vec<ui.svg.StrokeSeg>) {
++    let pos: u64 = 0u64
++    let len = body.len()
++    let guard: u64 = 0u64
++    while pos < len && guard < 2048u64 {
++        guard = guard + 1u64
++        // Find the next '<'.
++        while pos < len && body.byte(pos) != 60u8 { pos = pos + 1u64 }
++        if pos >= len { break }
++        pos = pos + 1u64
++        if pos >= len { break }
++        let first = body.byte(pos)
++        if first == 33u8 || first == 63u8 {
++            while pos < len && body.byte(pos) != 62u8 { pos = pos + 1u64 }
++            if pos < len { pos = pos + 1u64 }
++            continue
++        }
++        if first == 47u8 {
++            while pos < len && body.byte(pos) != 62u8 { pos = pos + 1u64 }
++            if pos < len { pos = pos + 1u64 }
++            continue
++        }
++        let t0 = pos
++        while pos < len {
++            let c = body.byte(pos)
++            if is_ws(c) || c == 62u8 || c == 47u8 { break }
++            pos = pos + 1u64
++        }
++        let tag = body[t0..pos].clone()
++        let a0 = pos
++        let quote: u8 = 0u8
++        while pos < len {
++            let c = body.byte(pos)
++            if quote != 0u8 {
++                if c == quote { quote = 0u8 }
++            } else if c == 34u8 || c == 39u8 {
++                quote = c
++            } else if c == 62u8 {
++                break
++            }
++            pos = pos + 1u64
++        }
++        let a1 = pos
++        let self_close = a1 > a0 && a1 - 1u64 < len && body.byte(a1 - 1u64) == 47u8
++        if pos < len { pos = pos + 1u64 }
++        let attrs = parse_attrs(body, a0, if self_close { a1 - 1u64 } else { a1 })
++        let has_fill_stroke = attrs.fill_none || attrs.stroke_on
++        if tag == "path" && attrs.has_d {
++            parse_path_d(attrs.d, mut fills, mut strokes, attrs)
++        } else if tag == "rect" {
++            let pts: Vec<ui.svg.Pt> = []
++            build_round_rect(mut pts, attrs.x, attrs.y, attrs.w, attrs.h, attrs.rx, attrs.ry, FLAT_TOL)
++            let _ = has_fill_stroke
++let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: true }]
++            finish_element(mut cs, attrs, mut fills, mut strokes)
++        } else if tag == "circle" {
++            let pts: Vec<ui.svg.Pt> = []
++            build_arc_contour(mut pts, attrs.cx, attrs.cy, attrs.r, attrs.r, FLAT_TOL)
++let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: true }]
++            finish_element(mut cs, attrs, mut fills, mut strokes)
++        } else if tag == "ellipse" {
++            let pts: Vec<ui.svg.Pt> = []
++            build_arc_contour(mut pts, attrs.cx, attrs.cy, attrs.rx, attrs.ry, FLAT_TOL)
++let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: true }]
++            finish_element(mut cs, attrs, mut fills, mut strokes)
++        } else if tag == "line" {
++            let pts: Vec<ui.svg.Pt> = []
++            push_pt(mut pts, pt(attrs.x1, attrs.y1))
++            push_pt(mut pts, pt(attrs.x2, attrs.y2))
++            let stroked = attrs
++            stroked.fill_none = true
++            stroked.stroke_on = true
++            if stroked.stroke_width <= 0.0 { stroked.stroke_width = 1.0 }
++let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: false }]
++            finish_element(mut cs, stroked, mut fills, mut strokes)
++        } else if (tag == "polyline" || tag == "polygon") && attrs.has_points {
++            let pts: Vec<ui.svg.Pt> = parse_poly_points(attrs.points)
++            if tag == "polygon" && pts.len() > 2u64 {
++    let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: true }]
++                finish_element(mut cs, attrs, mut fills, mut strokes)
++            } else {
++let cs: Vec<ui.svg.Contour> = [ui.svg.Contour { pts, closed: false }]
++                finish_element(mut cs, attrs, mut fills, mut strokes)
++            }
++        }
++    }
++}
++
++pub fn build_icon(body: str) -> (Vec<ui.svg.FillTri>, Vec<ui.svg.StrokeSeg>) {
++    let fills: Vec<ui.svg.FillTri> = []
++    let strokes: Vec<ui.svg.StrokeSeg> = []
++    parse_svg_body(body, mut fills, mut strokes)
++    (fills, strokes)
++}
++
++pub fn cache_lookup(mut cache: ui.svg.IconCache, icon: ui.SvgIcon) -> u64 {
++    let body = icon.body
++    for i in 0..cache.entries.len() {
++        let e = cache.entries[i]
++        if e.body == body && e.view == icon.view { return i }
++    }
++    cache.entries.len()
++}
++
++namespace ui
++
++/// Draws `icon` in `color` inside a `size` x `size` point box, tessellating and caching the SVG
++/// once per icon body in this view's cache. Fills go to the triangle pipeline (analytically
++/// antialiased) and strokes to the canvas stroke pipeline, so nothing is rasterized per frame.
++pub fn View.svg_icon<Msg>(mut v: ui.View<Msg>, key: str, size: f32, icon: ui.SvgIcon, color: ui.Color) {
++    v.svg_icon_styled(key, size, icon, color, ui.StyleId.none())
++}
++
++/// Like `View.svg_icon`, attaching `style` upfront.
++pub fn View.svg_icon_styled<Msg>(mut v: ui.View<Msg>, key: str, size: f32, icon: ui.SvgIcon, color: ui.Color, style: ui.StyleId) {
++    let dim: f32 = if std.f32.is_finite(size) && size > 0.0 { size } else { 0.0 }
++    let view_pt: f32 = if std.f32.is_finite(icon.view) && icon.view > 0.0 { icon.view } else { 24.0 }
++    let scale: f32 = dim / view_pt
++    let ix = ui.svg.cache_lookup(mut v.svg_cache, icon)
++    if ix >= v.svg_cache.entries.len() {
++        let (fills, strokes) = ui.svg.build_icon(icon.body)
++        v.svg_cache.entries.push(ui.svg.CacheEntry {
++            body: icon.body.clone()
++            view: view_pt
++            fills: move fills
++            strokes: move strokes
++        })
++    }
++    let entry_ix = if ix < v.svg_cache.entries.len() { ix } else { v.svg_cache.entries.len() - 1u64 }
++    let box = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, dim, dim), 0u64)
++    if dim > 0.0 && entry_ix < v.svg_cache.entries.len() {
++        let n_strokes = v.svg_cache.entries[entry_ix].strokes.len()
++        for i in 0..n_strokes {
++            let seg = v.svg_cache.entries[entry_ix].strokes[i]
++            let w = seg.width * scale
++            if w > 0.0 && (seg.x1 != seg.x0 || seg.y1 != seg.y0) {
++                let ink = ui.Color { a: color.a * seg.alpha, ..color }
++                let st = ui.canvas.StrokeStyle {
++                    width: w
++                    ink
++                    caps: if seg.round { ui.CAP_ROUND } else { 0u32 }
++                }
++                ui.canvas.Ctx.line(mut box, ui.canvas.Pt.new(seg.x0 * scale, seg.y0 * scale),
++                    ui.canvas.Pt.new(seg.x1 * scale, seg.y1 * scale), st)
++            }
++        }
++    }
++    let node = ui.canvas_begin_styled(mut v, key, ui.Size { w: dim, h: dim }, style)
++    let n = node.0
++    let from = node.1
++    let c0 = v.decl.canvases.len()
++    ui.canvas_finish(mut v.decl, n, from, box)
++    for ci in c0..v.decl.canvases.len() { v.decl.canvases[ci].pure = true }
++    if dim > 0.0 && entry_ix < v.svg_cache.entries.len() {
++        let n_fills = v.svg_cache.entries[entry_ix].fills.len()
++        if n_fills > 0u64 {
++            v.memo_edit(n.to_u64())
++            for i in 0..n_fills {
++                let t = v.svg_cache.entries[entry_ix].fills[i]
++                let inst = ui.engine.tri_inst(
++                    t.ax * scale, t.ay * scale,
++                    t.bx * scale, t.by * scale,
++                    t.cx * scale, t.cy * scale,
++                    color, color, color, t.alpha, ui.engine.NO_CLIP, t.flags,
++                )
++                v.decl.tris.push(ui.engine.TriAt { node: n, tri: inst, clip: ui.Rect.zero() })
++            }
++        }
++    }
++}
+diff --git a/vendor/ui/svg_icon_tests.blood b/vendor/ui/svg_icon_tests.blood
+new file mode 100644
+index 0000000000..b201b71feb
+--- /dev/null
++++ b/vendor/ui/svg_icon_tests.blood
+@@ -0,0 +1,290 @@
++namespace ui.svg_icon_tests
++
++@derive(Copy, Eq)
++enum TestMsg { Nop }
++
++struct TestState { icons: Vec<ui.SvgIcon> }
++
++priv fn all_icons() -> Vec<ui.SvgIcon> {
++    [
++        ui.SvgIcon { name: "play", view: 24.0, body: r#"<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/>"# },
++        ui.SvgIcon { name: "pause", view: 24.0, body: r#"<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>"# },
++        ui.SvgIcon { name: "next", view: 24.0, body: r#"<path d="M5 6.5v11a1 1 0 0 0 1.55.83L14.5 13v4.5a1 1 0 0 0 2 0v-11a1 1 0 0 0-2 0V11L6.55 5.67A1 1 0 0 0 5 6.5z"/>"# },
++        ui.SvgIcon { name: "previous", view: 24.0, body: r#"<path d="M19 6.5v11a1 1 0 0 1-1.55.83L9.5 13v4.5a1 1 0 0 1-2 0v-11a1 1 0 0 1 2 0V11l7.95-5.33A1 1 0 0 1 19 6.5z"/>"# },
++        ui.SvgIcon { name: "volume-high", view: 24.0, body: r#"<path d="M4 9.5h3.2L12 5.5a1 1 0 0 1 1.6.8v11.4a1 1 0 0 1-1.6.8L7.2 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/>"# },
++        ui.SvgIcon { name: "volume-low", view: 24.0, body: r#"<path d="M4 9.5h3.2L12 5.5a1 1 0 0 1 1.6.8v11.4a1 1 0 0 1-1.6.8L7.2 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M15.5 8.5a5 5 0 0 1 0 7"/>"# },
++        ui.SvgIcon { name: "volume-muted", view: 24.0, body: r#"<path d="M4 9.5h3.2L12 5.5a1 1 0 0 1 1.6.8v11.4a1 1 0 0 1-1.6.8L7.2 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m15.5 9.5 4.5 5M20 9.5l-4.5 5"/>"# },
++        ui.SvgIcon { name: "search", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20"/>"# },
++        ui.SvgIcon { name: "close", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>"# },
++        ui.SvgIcon { name: "back", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M19 12H5M11 6l-6 6 6 6"/>"# },
++        ui.SvgIcon { name: "home", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>"# },
++        ui.SvgIcon { name: "recent", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3.5 2M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4 5v3.5h3.5"/>"# },
++        ui.SvgIcon { name: "heart", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 20.3 4.7 13a4.8 4.8 0 0 1 0-6.8 4.8 4.8 0 0 1 6.8 0l.5.5.5-.5a4.8 4.8 0 0 1 6.8 0 4.8 4.8 0 0 1 0 6.8z"/>"# },
++        ui.SvgIcon { name: "heart-filled", view: 24.0, body: r#"<path d="M12 20.3 4.7 13a4.8 4.8 0 0 1 0-6.8 4.8 4.8 0 0 1 6.8 0l.5.5.5-.5a4.8 4.8 0 0 1 6.8 0 4.8 4.8 0 0 1 0 6.8z"/>"# },
++        ui.SvgIcon { name: "shuffle", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.9-1.3 3.8-2.9M14.7 9.9C15.6 8.3 16.9 7 18.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3"/>"# },
++        ui.SvgIcon { name: "repeat", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 11V9a3 3 0 0 1 3-3h10M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H7M7 21l-3-3 3-3"/>"# },
++        ui.SvgIcon { name: "repeat-one", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 11V9a3 3 0 0 1 3-3h10M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H7M7 21l-3-3 3-3M11.5 10.2l1.5-1.2v6"/>"# },
++        ui.SvgIcon { name: "settings", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/>"# },
++        ui.SvgIcon { name: "download", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0-4.2-4.2M12 15l4.2-4.2M5 19.5h14"/>"# },
++        ui.SvgIcon { name: "library", view: 24.0, body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 4.5h3v15H4zM9.5 4.5h3v15h-3zM15 5.2l2.9-.8 3.8 14.5-2.9.8z"/>"# },
++        ui.SvgIcon { name: "explore", view: 24.0, body: r#"<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="currentColor" d="m15.6 8.4-2.1 5.1-5.1 2.1 2.1-5.1z"/>"# },
++    ]
++}
++
++pub fn icons_view(s: TestState, mut v: ui.View<TestMsg>) {
++    let icons = s.icons
++    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 22u8, 26u8, 1.0)) })
++    let cell_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(38u8, 38u8, 45u8, 1.0)), radius: 10.0 })
++    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
++        for row in 0..3u64 {
++            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 92.0 } }, |mut v| {
++                for col in 0..7u64 {
++                    let ix = row * 7u64 + col
++                    if ix < icons.len() {
++                        let ink = if (ix % 3u64) == 1u64 { ui.Color.srgb(96u8, 165u8, 250u8, 1.0) } else if (ix % 3u64) == 2u64 { ui.Color.srgb(250u8, 204u8, 21u8, 1.0) } else { ui.Color.srgb(232u8, 232u8, 237u8, 1.0) }
++                        v.stack("cell", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 84.0 }, style: cell_st, align: .Center, justify: .Center }, |mut v| {
++                            v.svg_icon("icon", 20.0, icons[ix], ink)
++                        })
++                    }
++                }
++            })
++        }
++    })
++}
++
++priv const WIN_W: f32 = 7.0 * 84.0
++priv const WIN_H: f32 = 3.0 * 92.0
++
++priv fn draw_icons(st: TestState) -> buf<u8> needs { ui.WindowHost } {
++    let sh = ui.Window.open(WIN_W, WIN_H, "icons", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
++    assert sh.is_open()
++    let sc = ui.Scene.new<TestMsg>(WIN_W, WIN_H)
++    sc.invalidate()
++    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| icons_view(s, mut v))
++    let _ = ui.Window.present(mut sh, mut sc, kind, false)
++    let pw = (WIN_W * 2.0).to_u64()
++    let ph = (WIN_H * 2.0).to_u64()
++    let px: buf<u8> = std.buf.filled<u8>(pw * ph * 4u64, 0u8)
++    let n = {
++        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, pw * ph * 4u64)
++        sh.read_pixels(mut dst)
++    }
++    assert n == pw * ph * 4u64
++    sh.close()
++    px
++}
++
++priv fn ink_core(px: buf<u8>, w: u64, x: u64, y: u64, tint: u64) -> bool {
++    let i = (y * w + x) * 4u64
++    let b = px[i].to_u64()
++    let g = px[i + 1u64].to_u64()
++    let r = px[i + 2u64].to_u64()
++    if tint == 1u64 { return b > 130u64 && b > r + 30u64 && b > g + 10u64 }
++    if tint == 2u64 { return r > 150u64 && g > 110u64 && r > b + 50u64 }
++    r > 160u64 && g > 160u64 && b > 160u64 && r + 30u64 > b && b + 30u64 > r
++}
++
++priv fn ink_partial(px: buf<u8>, w: u64, x: u64, y: u64) -> bool {
++    let i = (y * w + x) * 4u64
++    let b = px[i]
++    let g = px[i + 1u64]
++    let r = px[i + 2u64]
++    let mx = std.num.max<u8>(r, std.num.max<u8>(g, b))
++    mx >= 60u8 && mx <= 150u8
++}
++
++test "all 21 Rust icon bodies parse into non-empty vector geometry" {
++    let icons = all_icons()
++    assert icons.len() == 21u64
++    for i in 0..icons.len() {
++        let (fills, strokes) = ui.svg.build_icon(icons[i].body)
++        assert fills.len() + strokes.len() > 0u64
++    }
++}
++
++test "all 21 icons render tinted with antialiased edges at 20pt on 2x" {
++    let icons = all_icons()
++    provide { ui.WindowHost } {
++        let px = draw_icons(TestState { icons })
++        let w = (WIN_W * 2.0).to_u64()
++        for ix in 0..21u64 {
++            let row = ix / 7u64
++            let col = ix % 7u64
++            let x0 = col * 84u64 * 2u64
++            let y0 = row * 92u64 * 2u64
++            let tint = ix % 3u64
++            let core: u64 = 0u64
++            let partial: u64 = 0u64
++            for dy in 0..(84u64 * 2u64) {
++                for dx in 0..(84u64 * 2u64) {
++                    let x = x0 + dx
++                    let y = y0 + dy
++                    if ink_core(px, w, x, y, tint) { core = core + 1u64 }
++                    else if ink_partial(px, w, x, y) { partial = partial + 1u64 }
++                }
++            }
++            assert core > 24u64
++            assert partial > 0u64
++            if ix == 0u64 { assert partial > 8u64 }
++        }
++    }
++}
++
++test "svg icon warm frame adds no heap allocations" {
++    let icons = all_icons()
++    provide { ui.WindowHost } {
++        let sh = ui.Window.open(WIN_W, WIN_H, "icons", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
++        assert sh.is_open()
++        let st = TestState { icons }
++        let sc = ui.Scene.new<TestMsg>(WIN_W, WIN_H)
++        sc.invalidate()
++        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| icons_view(s, mut v))
++        let _ = ui.Window.present(mut sh, mut sc, kind, false)
++        sc.invalidate()
++        let a0 = std.perf.heap_allocs()
++        let _ = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| icons_view(s, mut v))
++        let a1 = std.perf.heap_allocs()
++        assert a1 == a0
++        sh.close()
++    }
++}
++
++priv const ROW_W: f32 = 160.0
++priv const ROW_STEP: f32 = 40.0
++priv const ROW_PAD: f32 = 8.0
++priv const ROW_H: f32 = 21.0 * 40.0 + 16.0
++
++priv fn rows_view(s: TestState, mut v: ui.View<TestMsg>) {
++    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 20u8, 22u8, 1.0)) })
++    let card_st = v.style(ui.Style {
++        bg: .Some(ui.Color.srgb(38u8, 38u8, 45u8, 1.0))
++        radius: 12.0
++        clip_children: true
++    })
++    let row_st = v.style(ui.Style {
++        bg: .Some(ui.Color.srgb(48u8, 49u8, 54u8, 1.0))
++        hover_bg: .Some(ui.Color.srgb(52u8, 53u8, 58u8, 1.0))
++        inherit_hover: true
++        radius: 8.0
++        clip_children: true
++    })
++    let icons = s.icons
++    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: bg }, |mut v| {
++        v.col("card", ui.Box {
++            w: .Fixed { pt: 160.0 }
++            h: .Hug
++            pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 8.0 }
++            gap: 0.0
++            style: card_st
++        }, |mut v| {
++            for i in 0..icons.len() {
++                let ink = ui.Color.srgb(235u8, 235u8, 240u8, 1.0)
++                v.row("row", ui.Box {
++                    w: .Fill
++                    h: .Fixed { pt: 40.0 }
++                    pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
++                    gap: 12.0
++                    align: .Center
++                    style: row_st
++                }, |mut v| {
++                    v.svg_icon("glyph", 18.0, icons[i], ink)
++                    v.text("label", "Item", ui.StyleId.none())
++                })
++            }
++        })
++    })
++}
++
++priv fn draw_rows(st: TestState) -> buf<u8> needs { ui.WindowHost } {
++    let sh = ui.Window.open(ROW_W, ROW_H, "rows", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
++    assert sh.is_open()
++    let sc = ui.Scene.new<TestMsg>(ROW_W, ROW_H)
++    sc.invalidate()
++    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| rows_view(s, mut v))
++    let _ = ui.Window.present(mut sh, mut sc, kind, false)
++    let pw = (ROW_W * 2.0).to_u64()
++    let ph = (ROW_H * 2.0).to_u64()
++    let px: buf<u8> = std.buf.filled<u8>(pw * ph * 4u64, 0u8)
++    let n = {
++        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, pw * ph * 4u64)
++        sh.read_pixels(mut dst)
++    }
++    assert n == pw * ph * 4u64
++    sh.close()
++    px
++}
++
++priv fn bright(px: buf<u8>, w: u64, x: u64, y: u64) -> bool {
++    let i = (y * w + x) * 4u64
++    px[i] > 120u8 && px[i + 1u64] > 120u8 && px[i + 2u64] > 120u8
++}
++
++test "all icons render inside clipped hovered rows like the app" {
++    let icons = all_icons()
++    provide { ui.WindowHost } {
++        let px = draw_rows(TestState { icons })
++        let w = (ROW_W * 2.0).to_u64()
++        // Rounded clipping leaves the card corner showing the dark root background.
++        let ci = (2u64 * w + 2u64) * 4u64
++        assert px[ci] < 32u8 && px[ci + 1u64] < 32u8 && px[ci + 2u64] < 36u8
++        for ix in 0..21u64 {
++            let x0 = 36u64
++            let y0 = 38u64 + ix * 80u64
++            let core: u64 = 0u64
++            for dy in 0..36u64 {
++                for dx in 0..36u64 {
++                    if bright(px, w, x0 + dx, y0 + dy) { core = core + 1u64 }
++                }
++            }
++            assert core > 24u64
++        }
++    }
++}
++
++priv fn one_view(s: TestState, mut v: ui.View<TestMsg>) {
++    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(18u8, 18u8, 22u8, 1.0)) })
++    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }, |mut v| {
++        v.svg_icon("glyph", 48.0, s.icons[0u64], ui.Color.srgb(240u8, 240u8, 244u8, 1.0))
++    })
++}
++
++priv fn draw_one(icon: ui.SvgIcon) -> buf<u8> needs { ui.WindowHost } {
++    let icons: Vec<ui.SvgIcon> = []
++    icons.push(icon.clone())
++    let sh = ui.Window.open(48.0, 48.0, "one", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
++    assert sh.is_open()
++    let sc = ui.Scene.new<TestMsg>(48.0, 48.0)
++    sc.invalidate()
++    let kind = ui.Scene.step_host_with(mut sc, TestState { icons }, mut sh, |s, mut v| one_view(s, mut v))
++    let _ = ui.Window.present(mut sh, mut sc, kind, false)
++    let px: buf<u8> = std.buf.filled<u8>(96u64 * 96u64 * 4u64, 0u8)
++    let n = {
++        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, 96u64 * 96u64 * 4u64)
++        sh.read_pixels(mut dst)
++    }
++    assert n == 96u64 * 96u64 * 4u64
++    sh.close()
++    px
++}
++
++priv fn solid_fill(px: buf<u8>, x0: u64, y0: u64, x1: u64, y1: u64) -> bool {
++    let lit: u64 = 0u64
++    let total: u64 = (x1 - x0) * (y1 - y0)
++    for y in y0..y1 {
++        for x in x0..x1 {
++            if bright(px, 96u64, x, y) { lit = lit + 1u64 }
++        }
++    }
++    lit * 100u64 >= total * 94u64
++}
++
++test "pause rounded rect bars are solid fills, not outlines" {
++    let icons = all_icons()
++    let pause = icons[1u64].clone()
++    provide { ui.WindowHost } {
++        let px = draw_one(pause)
++        // 48pt icon on 24 viewBox at 2x: one SVG unit = 4 device pixels. Skip the 1-unit rounded corners.
++        assert solid_fill(px, 26u64, 26u64, 38u64, 70u64)
++        assert solid_fill(px, 58u64, 26u64, 70u64, 70u64)
++    }
++}
+diff --git a/vendor/ui/view.blood b/vendor/ui/view.blood
+index f0fca1cfa8..584988794e 100644
+--- a/vendor/ui/view.blood
++++ b/vendor/ui/view.blood
+@@ -67,6 +67,8 @@ pub struct View<Msg> {
+     priv memo_poisoned: bool = false
+     /// Set on scoped child views whose `MemoBook` is discarded on exit, skipping memo claim/capture.
+     priv memo_uncached: bool = false
++    /// Parsed and tessellated SVG icons, in icon-space geometry, kept across frames.
++    svg_cache: ui.svg.IconCache = ui.svg.IconCache {}
+     /// Process-unique nonzero token stamped on `ui.Group` handles for this view and draw/scope.
+     priv group_gen: u64 = 0u64
+     /// Packed default-face remap table synced from the host window before each draw.

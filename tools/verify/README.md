@@ -9,7 +9,7 @@ tools/verify/run.sh --only snapshots,parsers main
 tools/verify/run.sh --windows              # also build the Windows zip
 ```
 
-It needs what `tools/build-linux.sh` needs, and also Python 3 and ImageMagick. `windows-c` and `--windows` need what `tools/build-windows.sh` needs.
+It needs what `tools/package.sh` needs, and also Python 3 and ImageMagick. `windows-c` and `--windows` need the Windows SDK (`tools/setup.sh windows`).
 
 | Check | Passes if |
 | --- | --- |

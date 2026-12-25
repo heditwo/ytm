@@ -1,0 +1,136 @@
+diff --git a/vendor/ui/linux/shell_linux.c b/vendor/ui/linux/shell_linux.c
+index 34c50ceddb..d245fa84bf 100644
+--- a/vendor/ui/linux/shell_linux.c
++++ b/vendor/ui/linux/shell_linux.c
+@@ -673,6 +673,15 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+         s->title[n] = 0;
+     }
+     read_cmdline(s);
++    // Headless offscreen mode is silent/inbox-only by default; the fixed smoke input script is
++    // opt-in with BLOOD_UI_HEADLESS_SCRIPT=1 (matching the macOS host), so a static render never
++    // receives synthetic Tab/Space/'a' events that mutate app state.
++    if ((s->png_path || s->headless_daemon) && !s->custom_headless) {
++        const char *script_env = getenv("BLOOD_UI_HEADLESS_SCRIPT");
++        if (!(script_env && strcmp(script_env, "1") == 0)) {
++            s->custom_headless = true;
++        }
++    }
+     s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+     bool ok = false;
+     if (s->png_path || s->headless_daemon) {
+diff --git a/vendor/ui/linux/smoke_linux.c b/vendor/ui/linux/smoke_linux.c
+index 47b64009ef..12498fa20b 100644
+--- a/vendor/ui/linux/smoke_linux.c
++++ b/vendor/ui/linux/smoke_linux.c
+@@ -357,6 +357,8 @@ static void count_pass(void *ctx, void *device, void *encoder, void *target, uin
+ }
+ 
+ int main(int argc, char **argv) {
++    // The smoke driver exercises the opt-in headless input script.
++    setenv("BLOOD_UI_HEADLESS_SCRIPT", "1", 1);
+     const char *png = NULL;
+     for (int i = 1; i + 1 < argc; i++) if (strcmp(argv[i], "--headless-render") == 0) png = argv[i + 1];
+     if (!png) { fprintf(stderr, "usage: smoke_linux --headless-render out.png [--frames N]\n"); return 2; }
+diff --git a/vendor/ui/static_render_tests.blood b/vendor/ui/static_render_tests.blood
+new file mode 100644
+index 0000000000..15b70c5a75
+--- /dev/null
++++ b/vendor/ui/static_render_tests.blood
+@@ -0,0 +1,97 @@
++/// Headless host mode: `--headless-render` is silent/inbox-only by default (no synthetic
++/// Tab/Space/'a' input that mutates app state); the fixed smoke input script is opt-in with
++/// BLOOD_UI_HEADLESS_SCRIPT=1, matching the macOS host.
++namespace ui.static_render_tests
++
++priv fn run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
++    let cmd = std.sys.command(argv[0u64])
++    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
++    std.sys.Process.run_status(cmd)?
++}
++
++priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails { std.sys.IoError } {
++    let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fontconfig", "wayland-client", "xkbcommon", "xcb"])?
++    if out.status is std.sys.Exit.Code { code: 0 } {
++        let flags = std.text.split_whitespace(out.stdout)
++        let xr = run(["pkg-config", what.clone(), "xcb-randr"])?
++        if xr.status is std.sys.Exit.Code { code: 0 } {
++            for f in std.text.split_whitespace(xr.stdout) { flags.push(f.clone()) }
++        }
++        Option<Vec<str>>.Some { value: flags }
++    } else {
++        Option<Vec<str>>.None
++    }
++}
++
++priv fn ui_dir() -> str needs { std.sys.Fs } {
++    if std.sys.Fs.exists("vendor/ui/linux/shell_linux.c") ?? false { "vendor/ui" } else { "pkg/ui" }
++}
++
++priv fn wgpu_lib_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
++    if std.sys.Fs.exists("/usr/local/lib/libwgpu_native.so") ?? false {
++        return .Some { value: "/usr/local/lib" }
++    }
++    match std.sys.Env.var("HOME") {
++        .Some { value: h } => {
++            let d = "$h/.local/opt/wgpu-native/lib"
++            if std.sys.Fs.exists("$d/libwgpu_native.so") ?? false { .Some { value: d } } else { .None }
++        }
++        .None => .None
++    }
++}
++
++test "headless --headless-render is silent by default and scripts only with BLOOD_UI_HEADLESS_SCRIPT=1" {
++    if std.os.target_os() != 0u8 { return }
++    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++        let cflags = match pkg_flags("--cflags")? { .Some { value } => value, .None => return }
++        let libs = match pkg_flags("--libs")? { .Some { value } => value, .None => return }
++        let wdir = match wgpu_lib_dir() { .Some { value } => value, .None => return }
++        let td = std.r#test.TempDir.with_prefix("ui_headless_static")?
++        defer std.r#test.TempDir.close_quiet(move td)
++        let src: str = td.join("probe.c")?
++        let bin: str = td.join("probe.bin")?
++        let png: str = td.join("out.png")?
++        let probe = """
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "ui_linux.h"
++int main(void) {
++    static const char title[] = "hs";
++    uint64_t h = blood_ui_open(64, 64, (const uint8_t *)title, sizeof(title) - 1, UI_WINDOW_STANDARD);
++    if (!h) return 2;
++    HostEvent ev[4];
++    uint64_t n = blood_ui_poll(h, 0, ev, 4);
++    uint32_t k = n ? ev[0].kind : 999u;
++    blood_ui_close(h);
++    const char *want = getenv("BLOOD_UI_HEADLESS_SCRIPT");
++    if (want && strcmp(want, "1") == 0) return (n == 1u && k == 3u) ? 0 : 1;
++    return (n == 0u) ? 0 : 1;
++}
++"""
++        std.sys.write_text(src, probe)?
++        let base = ui_dir()
++        let argv: Vec<str> = ["clang-23", "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror"]
++        for f in cflags { argv.push(f.clone()) }
++        for f in ["-I$base/linux", "-I$base/linux/third_party", "-I$base/mac"] { argv.push(f.clone()) }
++        for f in ["shell_linux.c", "wgpu_linux.c", "text_linux.c", "a11y_linux.c", "protocols_linux.c"] {
++            argv.push("$base/linux/$f")
++        }
++        argv.push(src.clone())
++        for f in ["-L$wdir", "-Wl,-rpath,$wdir", "-lwgpu_native"] { argv.push(f.clone()) }
++        for f in libs { argv.push(f.clone()) }
++        argv.push("-lm")
++        argv.push("-o")
++        argv.push(bin.clone())
++        let built = run(argv)?
++        assert built.status is std.sys.Exit.Code { code: 0 }
++        let quiet = run([bin.clone(), "--headless-render", png.clone()])?
++        assert quiet.status is std.sys.Exit.Code { code: 0 }
++        let scripted = run(["env", "BLOOD_UI_HEADLESS_SCRIPT=1", bin.clone(), "--headless-render", png.clone()])?
++        assert scripted.status is std.sys.Exit.Code { code: 0 }
++        let c: str = std.sys.Fs.read_text("$base/linux/shell_linux.c")?
++        assert c.contains("BLOOD_UI_HEADLESS_SCRIPT")
++        assert c.contains("s->custom_headless = true;")
++    }
++}

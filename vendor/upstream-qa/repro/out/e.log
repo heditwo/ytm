@@ -1,7 +1,0 @@
-query-v2 test scope=reaching
-repro.e_tests.on_click after a closed col row should target the container, not its label (depth 0, Direct) native
-  fail cases=1: blood failure: assert failed in repro:repro.e_tests.on_click after a closed col row should target the container, not its label#3eb77f15073f (pkg/repro/repro_e_tests.blood:34)
-0 != 1
-
-  rerun: blood test 'repro.e_tests.on_click after a closed col row should target the container, not its label' --engine native
-listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

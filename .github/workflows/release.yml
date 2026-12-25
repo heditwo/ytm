@@ -3,7 +3,7 @@ name: CI
 # Pull request: build and test.
 # Push to main: also publish v<version> if it is new.
 # Manual run: build both archives; publish only on main and only if the version is new.
-# Release: scripts/release.sh <version>.
+# Release: tools/release.sh <version>.
 on:
   pull_request:
   push:
@@ -51,7 +51,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain
-        run: tools/ci-setup.sh test
+        run: tools/setup.sh test
+      - name: Check
+        run: tools/check.sh
       - name: Test
         run: tools/test.sh
 
@@ -62,9 +64,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain
-        run: tools/ci-setup.sh linux
+        run: tools/setup.sh linux
       - name: Build and package
-        run: tools/build-linux.sh
+        run: tools/package.sh linux
       - uses: actions/upload-artifact@v7
         with:
           name: ytm-linux-x86_64
@@ -81,13 +83,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/cargo-xwin/xwin
-          key: xwin-${{ hashFiles('tools/ci-setup.sh') }}
+          key: xwin-${{ hashFiles('tools/setup.sh') }}
       - name: Install the toolchain
-        run: tools/ci-setup.sh windows
+        run: tools/setup.sh windows
       - name: Build and package
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/build-windows.sh
+        run: tools/package.sh windows
       - uses: actions/upload-artifact@v7
         with:
           name: ytm-windows-x86_64

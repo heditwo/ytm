@@ -1,0 +1,343 @@
+diff --git a/vendor/ui/linux/shell_linux.h b/vendor/ui/linux/shell_linux.h
+index f2f301f78b..1a8b1a9307 100644
+--- a/vendor/ui/linux/shell_linux.h
++++ b/vendor/ui/linux/shell_linux.h
+@@ -161,6 +161,11 @@ typedef struct LinuxShell {
+     bool                  pending_full;
+     double                ptr_x, ptr_y;
+     bool                  axis_fine;
++    // wl_pointer wheel/axis input accumulated until wl_pointer.frame (0 vertical, 1 horizontal).
++    bool                  ptr_axis_seen[2];
++    double                ptr_axis_smooth[2];
++    bool                  ptr_axis_has_wheel[2];
++    int32_t               ptr_axis_wheel120[2];
+ 
+     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
+     struct xkb_context   *xkb_ctx;
+diff --git a/vendor/ui/linux/wayland_linux.c b/vendor/ui/linux/wayland_linux.c
+index b2a002a75f..13d8919e0e 100644
+--- a/vendor/ui/linux/wayland_linux.c
++++ b/vendor/ui/linux/wayland_linux.c
+@@ -451,7 +451,16 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
+ }
+-static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) { (void)d; (void)p; (void)ser; (void)sf; }
++static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
++    (void)p; (void)ser; (void)sf;
++    LinuxShell *s = d;
++    for (uint32_t i = 0u; i < 2u; i++) {
++        s->ptr_axis_seen[i] = false;
++        s->ptr_axis_has_wheel[i] = false;
++        s->ptr_axis_smooth[i] = 0.0;
++        s->ptr_axis_wheel120[i] = 0;
++    }
++}
+ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+@@ -471,24 +480,82 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+     if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);
+ }
+-// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
++// Wayland scrolls down/right by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    uint32_t ix = 2u;
++    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ix = 0u;
++    else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ix = 1u;
++    if (ix >= 2u) return;
++    s->ptr_axis_seen[ix] = true;
++    s->ptr_axis_smooth[ix] = wl_fixed_to_double(v);
++}
++static int32_t clamp_axis_wheel120(int32_t v) {
++    return v > 120000 ? 120000 : (v < -120000 ? -120000 : v);
++}
++static void ptr_frame(void *d, struct wl_pointer *p) {
++    (void)p;
++    LinuxShell *s = d;
++    const double smooth_mul = s->axis_fine ? 1.0 : 2.4;
++    double dx = 0.0, dy = 0.0;
++    bool any = false, precise = false;
++    for (uint32_t ix = 0u; ix < 2u; ix++) {
++        bool has_axis = s->ptr_axis_seen[ix];
++        bool has_wheel = s->ptr_axis_has_wheel[ix];
++        if (!has_axis && !has_wheel) continue;
++        double delta = 0.0;
++        if (has_wheel) {
++            delta = -(double)s->ptr_axis_wheel120[ix] * (24.0 / 120.0);
++        } else if (has_axis) {
++            delta = -s->ptr_axis_smooth[ix] * smooth_mul;
++            if (s->axis_fine) precise = true;
++        }
++        if (ix == 0u) dy = delta; else dx = delta;
++        any = true;
++        s->ptr_axis_seen[ix] = false;
++        s->ptr_axis_has_wheel[ix] = false;
++        s->ptr_axis_smooth[ix] = 0.0;
++        s->ptr_axis_wheel120[ix] = 0;
++    }
++    if (!any) return;
++    int32_t a = clamp_fp16(dx);
++    int32_t b = clamp_fp16(dy);
++    if (a == 0 && b == 0) return;
++    uint32_t mods = s->xkb_st ? (xkb_mods(s->xkb_st) & 15u) : 0u;
++    if (precise) mods |= UI_WHEEL_PRECISE;
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = a, .b = b, .t_ns = mono_ns() });
+ }
+-static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+     (void)p;
+     ((LinuxShell *)d)->axis_fine = source == WL_POINTER_AXIS_SOURCE_FINGER || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
+ }
+ static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) { (void)d; (void)p; (void)t; (void)axis; }
+-static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) { (void)d; (void)p; (void)axis; (void)v; }
++static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) {
++    (void)p;
++    LinuxShell *s = d;
++    uint32_t ix = axis == WL_POINTER_AXIS_VERTICAL_SCROLL ? 0u : (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? 1u : 2u);
++    if (ix >= 2u) return;
++    int32_t steps = v > 1000 ? 1000 : (v < -1000 ? -1000 : v);
++    s->ptr_axis_has_wheel[ix] = true;
++    s->ptr_axis_wheel120[ix] = clamp_axis_wheel120(steps * 120);
++}
++#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
++static void ptr_value120(void *d, struct wl_pointer *p, uint32_t axis, int32_t value120) {
++    (void)p;
++    LinuxShell *s = d;
++    uint32_t ix = axis == WL_POINTER_AXIS_VERTICAL_SCROLL ? 0u : (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? 1u : 2u);
++    if (ix >= 2u) return;
++    s->ptr_axis_has_wheel[ix] = true;
++    s->ptr_axis_wheel120[ix] = clamp_axis_wheel120(value120);
++}
++#endif
+ static const struct wl_pointer_listener ptr_l = {
+     .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
+     .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
++#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
++    .axis_value120 = ptr_value120,
++#endif
+ };
+ 
+ static void release_wl_keyboard(LinuxShell *s) {
+@@ -732,7 +799,11 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+             }
+         }
+     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
+-        uint32_t bind_ver = ver < 5u ? ver : 5u;
++        uint32_t max_seat_ver = 5u;
++#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
++        max_seat_ver = 8u;
++#endif
++        uint32_t bind_ver = ver < max_seat_ver ? ver : max_seat_ver;
+         s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
+         if (s->wl_seat) {
+             s->wl_seat_ver = bind_ver;
+diff --git a/vendor/ui/linux/x11_linux.c b/vendor/ui/linux/x11_linux.c
+index 4524db871b..5f452cfdb3 100644
+--- a/vendor/ui/linux/x11_linux.c
++++ b/vendor/ui/linux/x11_linux.c
+@@ -1069,6 +1069,28 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     return s->gpu != NULL;
+ }
+ 
++// X11 core button wheel deltas (4/5 vertical, 6/7 horizontal) in 1/16 pt content-motion sign.
++static inline uint32_t x11_host_mods(uint16_t state) {
++    uint32_t m = 0;
++    if ((state & XCB_KEY_BUT_MASK_CONTROL) != 0u) m |= MOD_PRIMARY;
++    if ((state & XCB_KEY_BUT_MASK_SHIFT) != 0u) m |= MOD_SHIFT;
++    if ((state & XCB_KEY_BUT_MASK_MOD_1) != 0u) m |= MOD_ALT;
++    if ((state & XCB_KEY_BUT_MASK_MOD_4) != 0u) m |= MOD_SUPER;
++    return m;
++}
++static inline bool x11_button_scroll(uint32_t detail, uint16_t state, int32_t *a, int32_t *b, uint32_t *mods) {
++    if (detail < 4u || detail > 7u) return false;
++    int32_t step = 24 * 16;
++    if (a) *a = 0;
++    if (b) *b = 0;
++    if (detail == 4u) { if (b) *b = step; }
++    else if (detail == 5u) { if (b) *b = -step; }
++    else if (detail == 6u) { if (a) *a = step; }
++    else { if (a) *a = -step; }
++    if (mods) *mods = x11_host_mods(state);
++    return true;
++}
++
+ // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+@@ -1143,8 +1165,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 }
+                 if (bp->detail == 1) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+-                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
++                } else if (type == XCB_BUTTON_PRESS) {
++                    int32_t sa = 0, sb = 0;
++                    uint32_t smods = 0u;
++                    if (x11_button_scroll(bp->detail, bp->state, &sa, &sb, &smods)) {
++                        ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = smods, .a = sa, .b = sb, .t_ns = mono_ns() });
++                    }
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {
+diff --git a/vendor/ui/linux_shell_tests.blood b/vendor/ui/linux_shell_tests.blood
+index aa2d3cd111..16ef41f2bb 100644
+--- a/vendor/ui/linux_shell_tests.blood
++++ b/vendor/ui/linux_shell_tests.blood
+@@ -2853,3 +2853,150 @@ int main(void) {
+         assert ran.status is std.sys.Exit.Code { code: 0 }
+     }
+ }
++
++test "Linux wheel input maps horizontal axis, discrete/value120, modifiers, and X11 buttons" {
++    if std.os.target_os() != 0u8 { return }
++    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++        let cflags = match pkg_flags("--cflags")? { Option.Some { value } => value, Option.None => return }
++        let libs = match pkg_flags("--libs")? { Option.Some { value } => value, Option.None => return }
++        let wl: str = std.sys.Fs.read_text("vendor/ui/linux/wayland_linux.c")?
++        let x11: str = std.sys.Fs.read_text("vendor/ui/linux/x11_linux.c")?
++        assert wl.contains("WL_POINTER_AXIS_HORIZONTAL_SCROLL")
++        assert wl.contains(".axis_value120 = ptr_value120")
++        assert wl.contains("max_seat_ver = 8u")
++        assert x11.contains("x11_button_scroll(")
++        let wl0 = wl.find("static void ptr_axis(") ?? 0
++        let wl1 = wl.find("static const struct wl_pointer_listener ptr_l") ?? 0
++        assert wl0 > 0 && wl1 > wl0
++        let wl_helpers: str = wl[wl0..wl1].clone()
++        let x0 = x11.find("static inline uint32_t x11_host_mods(") ?? 0
++        let x1 = x11.find("// X11's core modifier mask") ?? 0
++        assert x0 > 0 && x1 > x0
++        let x11_helpers: str = x11[x0..x1].clone()
++        let td = std.r#test.TempDir.with_prefix("ui_linux_wheel")?
++        defer std.r#test.TempDir.close_quiet(move td)
++        let cpath: str = td.join("wheel.c")?
++        let bpath: str = td.join(bin_name("wheel"))?
++        let head: str = r##"#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include "vendor/ui/linux/shell_linux.h"
++
++static HostEvent g_events[8];
++static int g_n = 0;
++static uint32_t g_mods = 0u;
++static uint64_t g_now = 12345uLL;
++static void reset_events(void) { g_n = 0; memset(g_events, 0, sizeof(g_events)); }
++
++UI_LINUX_INTERNAL int32_t clamp_fp16(double v) {
++    if (!(v == v)) return 0;
++    double scaled = v * 16.0;
++    if (scaled < -160000000.0) return -160000000;
++    if (scaled > 160000000.0) return 160000000;
++    return (int32_t)(scaled < 0 ? scaled - 0.5 : scaled + 0.5);
++}
++UI_LINUX_INTERNAL uint64_t mono_ns(void) { return g_now; }
++UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st) { (void)st; return g_mods; }
++UI_LINUX_INTERNAL void ui_linux_push(LinuxShell *s, HostEvent ev) {
++    (void)s;
++    if (g_n < 8) g_events[g_n++] = ev;
++}
++"##
++        let tail: str = r##"
++int main(void) {
++    LinuxShell s;
++    memset(&s, 0, sizeof s);
++    static char key_state_marker;
++    s.xkb_st = (struct xkb_state *)(void *)&key_state_marker;
++
++    // Smooth vertical wheel: 10 points * 2.4 = 24 pt down -> b = -24 * 16.
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(10.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != 0 || g_events[0].b != -384 || g_events[0].mods != 0u) return 1;
++    reset_events();
++
++    // Smooth horizontal wheel: 5 points * 2.4 = 12 pt right -> a = -12 * 16.
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(5.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].kind != EV_SCROLL || g_events[0].a != -192 || g_events[0].b != 0 || g_events[0].mods != 0u) return 2;
++    reset_events();
++
++    // Both axes in one frame combine into one event; Shift and Ctrl modifiers ride along.
++    g_mods = MOD_SHIFT | MOD_PRIMARY;
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(10.0));
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(10.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].a != -384 || g_events[0].b != -384 || g_events[0].mods != (MOD_SHIFT | MOD_PRIMARY)) return 3;
++    reset_events();
++
++    // Touchpad finger scroll is precise: 1 px = 1 pt and UI_WHEEL_PRECISE is set.
++    g_mods = MOD_SHIFT;
++    ptr_source(&s, NULL, WL_POINTER_AXIS_SOURCE_FINGER);
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(5.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].b != -80 || (g_events[0].mods & MOD_SHIFT) == 0u || (g_events[0].mods & UI_WHEEL_PRECISE) == 0u) return 4;
++    reset_events();
++
++    // A later wheel source clears precision; an unknown axis is ignored; empty frame emits nothing.
++    ptr_source(&s, NULL, WL_POINTER_AXIS_SOURCE_WHEEL);
++    ptr_axis(&s, NULL, 0u, 99u, wl_fixed_from_double(1.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 0) return 5;
++
++    // axis_discrete takes precedence over the smooth value and uses 24 pt per notch.
++    g_mods = 0u;
++    ptr_discrete(&s, NULL, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -2);
++    ptr_axis(&s, NULL, 0u, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_double(1.0));
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].a != 768 || g_events[0].b != 0) return 6;
++    reset_events();
++
++#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
++    // High-resolution wheel: 30/120 notch = 6 pt, 120/120 notch = 24 pt.
++    ptr_value120(&s, NULL, WL_POINTER_AXIS_VERTICAL_SCROLL, 30);
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].b != -96 || g_events[0].a != 0) return 7;
++    reset_events();
++    ptr_value120(&s, NULL, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -120);
++    ptr_frame(&s, NULL);
++    if (g_n != 1 || g_events[0].a != 384 || g_events[0].b != 0) return 8;
++    reset_events();
++#endif
++
++    // ptr_stop is a no-op, and a frame with no pending axes emits nothing.
++    ptr_stop(&s, NULL, 0u, WL_POINTER_AXIS_VERTICAL_SCROLL);
++    ptr_frame(&s, NULL);
++    if (g_n != 0) return 9;
++
++    // X11 core buttons 4/5 vertical, 6/7 horizontal, with modifier state in HostEvent.mods bits.
++    int32_t a = 0, b = 0;
++    uint32_t m = 0u;
++    if (!x11_button_scroll(4u, 0u, &a, &b, &m) || a != 0 || b != 384 || m != 0u) return 20;
++    if (!x11_button_scroll(5u, 0u, &a, &b, &m) || a != 0 || b != -384 || m != 0u) return 21;
++    if (!x11_button_scroll(6u, 0u, &a, &b, &m) || a != 384 || b != 0 || m != 0u) return 22;
++    if (!x11_button_scroll(7u, 0u, &a, &b, &m) || a != -384 || b != 0 || m != 0u) return 23;
++    uint16_t st = (uint16_t)(XCB_KEY_BUT_MASK_SHIFT | XCB_KEY_BUT_MASK_CONTROL | XCB_KEY_BUT_MASK_MOD_1 | XCB_KEY_BUT_MASK_MOD_4);
++    if (!x11_button_scroll(4u, st, &a, &b, &m) || b != 384 || m != (MOD_SHIFT | MOD_PRIMARY | MOD_ALT | MOD_SUPER)) return 24;
++    if (x11_button_scroll(1u, st, &a, &b, &m)) return 25;
++    if (x11_button_scroll(8u, st, &a, &b, &m)) return 26;
++    return 0;
++}
++"##
++        let c_src: str = head
++        c_src.push(wl_helpers)
++        c_src.push("\n")
++        c_src.push(x11_helpers)
++        c_src.push(tail)
++        std.sys.write_text(cpath, c_src)?
++        let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I."]
++        for f in cflags { argv.push(f.clone()) }
++        for f in libs { argv.push(f.clone()) }
++        argv.push(cpath)
++        argv.push("-o")
++        argv.push(bpath.clone())
++        let built = run(argv)?
++        assert built.status is std.sys.Exit.Code { code: 0 }
++        let ran = run([bpath])?
++        assert ran.status is std.sys.Exit.Code { code: 0 }
++    }
++}
