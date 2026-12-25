@@ -1,3 +1,4 @@
+/// Carries the player's work to mpv and its events back.
 namespace ytm
 
 fn open_player_engine(mut s: AppState) needs { ytm.player.Player } {
@@ -17,4 +18,176 @@ fn open_player_engine(mut s: AppState) needs { ytm.player.Player } {
         s.player_fd = -1
         s.status = "Audio output unavailable"
     }
+}
+
+fn close_player(mut s: AppState) needs { ytm.player.Player } {
+    if ytm.player.engine_is_open(s.engine) {
+        ytm.player.engine_close(mut s.engine)
+    } else if s.player_handle != 0u64 {
+        ytm.player.Player.close(s.player_handle)
+    }
+    s.player_handle = 0u64
+    s.player_fd = -1i32
+}
+
+pub fn flush_player_ops(mut s: AppState) needs { ytm.player.Player } {
+    if s.player_ops.is_empty() { return }
+    let now_ns = s.now_ms * 1_000_000u64
+    let ops = std.mem.replace(mut s.player_ops, [])
+    for op in move ops {
+        match move op {
+            PlayerOp.Load { stream, id, gen } => {
+                if !ytm.player.engine_is_open(s.engine) {
+                    s.status = "Audio output unavailable"
+                    s.playback.paused = true
+                    continue
+                }
+                if ytm.player.engine_load(mut s.engine, stream, now_ns) {
+                    s.player_loaded_id = id
+                    s.player_loaded_gen = gen
+                    if !ytm.player.engine_set_volume(mut s.engine, effective_volume(s), now_ns) {
+                        s.status = "Playback error: volume"
+                    }
+                    if s.playback.paused {
+                        if !ytm.player.engine_set_paused(mut s.engine, true) {
+                            s.status = "Playback error: pause"
+                        }
+                    }
+                    if s.playback.elapsed > 0.05 {
+                        if !ytm.player.engine_seek(mut s.engine, s.playback.elapsed.to_f64()) {
+                            s.status = "Playback error: seek"
+                        }
+                    }
+                } else {
+                    s.status = "Playback error"
+                    s.playback.paused = true
+                }
+            }
+            PlayerOp.CrossfadeLoad { stream, id, gen, seconds } => {
+                let _ = (id, gen)
+                if !ytm.player.engine_is_open(s.engine) {
+                    s.crossfading = false
+                    s.status = "Audio output unavailable"
+                    continue
+                }
+                if !ytm.player.engine_crossfade_to(mut s.engine, stream, seconds.to_f64(), now_ns) {
+                    s.crossfading = false
+                    s.status = "Playback error"
+                } else if s.playback.paused {
+                    let _ = ytm.player.engine_set_paused(mut s.engine, true)
+                }
+            }
+            PlayerOp.SetPaused { paused } => {
+                if ytm.player.engine_is_open(s.engine) && !s.player_loaded_id.is_empty() {
+                    if !ytm.player.engine_set_paused(mut s.engine, paused) {
+                        s.status = "Playback error: pause"
+                    }
+                }
+            }
+            PlayerOp.Seek { seconds } => {
+                if ytm.player.engine_is_open(s.engine) && !s.player_loaded_id.is_empty() {
+                    if !ytm.player.engine_seek(mut s.engine, seconds.to_f64()) {
+                        s.status = "Playback error: seek"
+                    }
+                }
+            }
+            PlayerOp.SetVolume { volume } => {
+                if ytm.player.engine_is_open(s.engine) {
+                    let _ = ytm.player.engine_set_volume(mut s.engine, volume, now_ns)
+                }
+            }
+            PlayerOp.SetQuality { quality } => {
+                for slot in 0u64..2u64 {
+                    let h = ytm.player.engine_slot_handle(s.engine, slot)
+                    if h != 0u64 {
+                        if !ytm.player.Player.set_audio_quality(h, quality) {
+                            s.status = "Playback error: quality"
+                        }
+                    }
+                }
+            }
+            PlayerOp.SetNormalize { on } => {
+                for slot in 0u64..2u64 {
+                    let h = ytm.player.engine_slot_handle(s.engine, slot)
+                    if h != 0u64 {
+                        if !ytm.player.Player.set_normalize_volume(h, on) {
+                            s.status = "Playback error: normalize"
+                        }
+                    }
+                }
+            }
+            PlayerOp.Stop => {
+                if ytm.player.engine_is_open(s.engine) {
+                    ytm.player.engine_stop(mut s.engine)
+                }
+                s.player_loaded_id = ""
+                s.crossfading = false
+            }
+        }
+    }
+}
+
+pub fn pump_engine(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if !ytm.player.engine_is_open(s.engine) { return }
+    let now_ns = s.now_ms * 1_000_000u64
+    let events = ytm.player.engine_update(mut s.engine, now_ns)
+    let active = ytm.player.engine_active_slot(s.engine)
+    let h = ytm.player.engine_slot_handle(s.engine, active)
+    if h != 0u64 { s.player_handle = h }
+    for ev in events {
+        match ev {
+            .Position { seconds } => {
+                if !s.crossfading {
+                    let pos = if seconds < 0.0 { 0.0 } else { seconds.to_f32() }
+                    on(mut s, Msg.PlayerTick { pos: pos, duration: s.playback.duration, paused: s.playback.paused }, mut cmds)
+                }
+            }
+            .Duration { seconds } => {
+                if !s.crossfading && seconds > 0.0 && seconds.to_f32() != s.playback.duration {
+                    s.playback.duration = seconds.to_f32()
+                    s.ui_rev += 1u64
+                }
+            }
+            .Paused { paused } => {
+                if !s.crossfading { s.playback.paused = paused }
+            }
+            .Ended => {
+                s.last_end_reason = "eof"
+                s.end_count += 1u64
+                on(mut s, Msg.TrackEnded, mut cmds)
+            }
+            .EndedEarly { position } => {
+                let _ = position
+                s.last_end_reason = "early"
+                s.end_count += 1u64
+                on(mut s, Msg.PlaybackError, mut cmds)
+            }
+            .Failed => {
+                s.last_end_reason = "error"
+                s.end_count += 1u64
+                let info = ytm.player.Player.failure(h)
+                if !info.reresolve && info.http_status == 0 {
+                    s.status = "Playback error"
+                }
+                on(mut s, Msg.PlaybackError, mut cmds)
+            }
+            .Switched => {
+                on(mut s, Msg.CrossfadeSwitched, mut cmds)
+            }
+        }
+    }
+}
+
+pub fn handle_player_wake(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if !ytm.player.engine_is_open(s.engine) { return }
+    for slot in 0u64..2u64 {
+        let fd = ytm.player.engine_wakeup_fd(s.engine, slot)
+        if fd >= 0i32 { let _ = ytm.player.Player.drain_wakeup(fd) }
+    }
+    pump_engine(mut s, mut cmds)
+}
+
+pub fn probe_player(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.player.Player } {
+    if s.player_loaded_id.is_empty() && !s.crossfading { return }
+    pump_engine(mut s, mut cmds)
 }

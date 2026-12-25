@@ -1,0 +1,96 @@
+/// The session that jobs use, and what YouTube's answers say about it.
+namespace ytm
+
+pub bundle DiskNeeds = { std.sys.Env, std.sys.Fs, std.sys.Clock }
+pub bundle WebNeeds = { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock }
+
+pub fn load_session_from_disk() -> Option<ytm.auth.Session> needs { DiskNeeds } {
+    let path = ytm.auth.cookies_path()
+    let now = std.time.wall_ns() / 1_000_000_000i64
+    let session = try {
+        ytm.auth.load_at(path, now)?
+    } catch {
+        ytm.auth.Error.Missing => {
+            ytm.platform.log("session: none; no readable cookies in cookies.txt")
+            return .None
+        },
+        ytm.auth.Error.Malformed => {
+            ytm.platform.log("session: none; no youtube.com cookies in cookies.txt")
+            return .None
+        },
+    }
+    ytm.platform.log("session: ${session.cookies.len()} cookies from cookies.txt, ${cookie_words(session)}")
+    .Some(ytm.auth.with_known_account(session))
+}
+
+/// Which of the cookies that make a session are there; their values stay out of the log.
+priv fn cookie_words(session: ytm.auth.Session) -> str {
+    let missing = ""
+    for name in ["SID", "SAPISID", "LOGIN_INFO", "__Secure-1PSIDTS"] {
+        let there = false
+        for c in session.cookies { if c.name == name { there = true } }
+        if !there { missing.push(if missing.is_empty() { name.clone() } else { ", $name" }) }
+    }
+    if missing.is_empty() { "none of the important ones missing" } else { "missing or expired: $missing" }
+}
+
+pub fn meta_expired(first: Option<bool>, retry: Option<bool>, account: Option<bool>) -> bool {
+    let (_, verdict) = ytm.auth.confirm_session_verdict(ytm.auth.SessionProbe {}, first, retry, account)
+    verdict is ytm.auth.SessionVerdict.Expired
+}
+
+priv fn merge_cookies(session: ytm.auth.Session, cookies: Vec<str>) -> ytm.auth.Session needs { DiskNeeds } {
+    let now = std.time.wall_ns() / 1_000_000_000i64
+    try {
+        ytm.auth.merge_and_persist_session(session, cookies, "https://music.youtube.com/", now)?
+    } catch {
+        std.sys.IoError { .. } => session.clone(),
+    }
+}
+
+/// Keeps the cookies of an answer.
+priv fn keep_cookies(session: ytm.auth.Session, meta: ytm.innertube.SignedInMeta, results: std.sync.Channel<Msg>) -> ytm.auth.Session needs { DiskNeeds } {
+    if meta.set_cookies.is_empty() { return session.clone() }
+    let updated = merge_cookies(session, meta.set_cookies)
+    tell(results, Msg.SessionUpdated { session: updated.clone() })
+    updated
+}
+
+/// Asks YouTube, and asks again when the answer is for a signed-out user, which can happen once with a
+/// good session. `.None` means that the session ended; the UI has been told.
+priv fn ask_signed_in<T>(session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>, ask: () -> (T, ytm.innertube.SignedInMeta) fails E) -> Option<T> needs { WebNeeds } fails E {
+    let first = ask()?
+    let .Some(sess) = session else { return .Some(first.0) }
+    let (answer, meta) = if first.1.logged_in is .Some(false) { ask()? } else { first }
+    let updated = keep_cookies(sess, meta, results)
+    if meta.logged_in is .Some(false) && meta_expired(.Some(false), .Some(false), ytm.innertube.account_menu(updated)) {
+        ytm.auth.clear_session_caches() catch { err => ignored("clear session caches", std.text.show(err)) }
+        ytm.platform.log("session: YouTube says that these cookies are signed out")
+        tell(results, Msg.SessionExpired)
+        return .None
+    }
+    .Some(answer)
+}
+
+priv fn run_reload_auth(results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    tell(results, Msg.AuthLoaded { session: load_session_from_disk() })
+}
+
+priv fn run_find_account(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    tell(results, Msg.AccountFound { seq: seq, account: ytm.auth.find_account(session) })
+}
+
+priv fn run_sign_in(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    ytm.auth.clear_session_caches() catch { err => ignored("clear session caches", std.text.show(err)) }
+    let session = try {
+        ytm.auth.sign_in_with_browser()?
+    } catch {
+        ytm.auth.SignInError { message } => return tell(results, Msg.SignInFailed { message: message }),
+        std.sys.IoError { kind, .. } => return tell(results, Msg.SignInFailed { message: kind.message() }),
+    }
+    tell(results, Msg.AuthLoaded { session: .Some(session) })
+}
+
+priv fn run_sign_out(results: std.sync.Channel<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    ytm.auth.sign_out() catch { std.sys.IoError { .. } => tell(results, Msg.ShowToast { message: "Sign-out cleanup failed" }) }
+}

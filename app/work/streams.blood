@@ -1,0 +1,60 @@
+/// Jobs that find the audio of a track.
+namespace ytm
+
+/// A person waits for a clicked track, so it starts at once and the proxy checks the URL while it
+/// plays. A prefetched one is checked here, where a refused URL costs nobody time.
+priv fn resolve_stream(video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, prefetch: bool) -> ytm.innertube.StreamResult needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, ytm.js.Solver } fails { ytm.innertube.Error } {
+    if force { return ytm.innertube.stream_fresh_with_quality(video_id, session, quality)? }
+    let first = ytm.innertube.stream_detailed_with_quality(video_id, session, quality)?
+    if !prefetch || first.path is .YtDlp || ytm.innertube.validate(first.stream) { return first }
+    ytm.platform.trace("refused id=$video_id")
+    ytm.innertube.stream_fresh_with_quality(video_id, session, quality)?
+}
+
+priv fn stream_meta(result: ytm.innertube.StreamResult) -> ytm.innertube.SignedInMeta {
+    ytm.innertube.SignedInMeta { set_cookies: result.set_cookies.clone(), logged_in: result.logged_in }
+}
+
+priv fn path_name(path: ytm.innertube.ResolvePath) -> str {
+    match path {
+        .Cache => "proxy-cache"
+        .Direct => "proxy-direct"
+        .Challenge => "proxy-challenge"
+        .YtDlp => "proxy-yt-dlp"
+    }
+}
+
+priv fn run_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool, proxy: ytm.offline.Proxy, results: std.sync.Channel<Msg>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks, ytm.js.Solver } {
+    if ytm.offline.offline_stream(ytm.offline.downloads_root(), video_id) is .Some(local) {
+        return tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local.clone(), path: "download" })
+    }
+    if ytm.offline.cached_stream(ytm.offline.audio_root(), video_id) is .Some(local) {
+        return tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local.clone(), path: "local" })
+    }
+    let prefetch = is_prefetch_gen(gen)
+    let found = try {
+        ask_signed_in(session, results, { =>
+            let answer = resolve_stream(video_id, session, quality, force, prefetch)?
+            let meta = stream_meta(answer)
+            (answer, meta)
+        })?
+    } catch {
+        err => return tell(results, Msg.StreamFailed { gen: gen, id: video_id.clone(), message: failed("this song", std.text.show(err)), path: "yt-dlp" }),
+    }
+    let .Some(result) = found else { return }
+    let proxied = ytm.offline.Proxy.proxied_stream(proxy, video_id, result.stream)
+    if prefetch || force { ytm.offline.Proxy.mark_validated(proxy, video_id) }
+    tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: proxied, path: path_name(result.path) })
+    if prefetch { ytm.offline.Proxy.preload(proxy, video_id) }
+    if !(result.path is .Cache) { ytm.innertube.cache_stream(video_id, result.stream) }
+}
+
+priv fn run_keep(proxy: ytm.offline.Proxy, id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {
+    // The proxy saves the track while mpv reads it; downloading it twice would slow the start down.
+    std.tasks.sleep(std.time.millis(1500i64)) catch { std.tasks.Cancelled {} => return }
+    let _ = ytm.offline.Proxy.keep(proxy, id)
+}
+
+priv fn run_clear_url_cache() needs { DiskNeeds } {
+    ytm.platform.remove_if_exists(ytm.innertube.url_cache_path()) catch { err => ignored("clear stream URLs", std.text.show(err)) }
+}

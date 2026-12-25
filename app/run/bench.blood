@@ -15,6 +15,9 @@ pub struct BenchPlan {
     pub collection: Option<str> = .None
 }
 
+/// Startup work settles first, as it does before a person clicks.
+const STARTUP_MS: u64 = 12_000u64
+
 priv struct BenchRun {
     step: u64 = 0
     clicked_ms: u64 = 0
@@ -125,117 +128,37 @@ priv fn bench_art(mut r: BenchRun, s: AppState, start_ms: u64, need_search: bool
     if loaded && r.clicked_ms == 0u64 { r.clicked_ms = t }
 }
 
-pub fn run_bench(plan: BenchPlan, w: f32, h: f32) -> u8 needs {
-    ui.WindowHost,
-    http.Client,
-    ytm.player.Player,
-    ytm.media.MediaControls,
-    std.sys.Clock,
-    std.sys.Fs,
-    std.sys.Env,
-    std.sys.Process,
-    std.sys.Stdio,
-    std.sys.Net,
-    std.tasks.Tasks,
-    ytm.platform.Lifecycle,
-    ytm.offline.StreamRefresher,
-    ytm.js.Solver,
-    std.sys.Poll,
-    std.sys.Random,
-    std.sys.TlsRoots,
-    http.HostLookup,
-    std.sys.Unix,
-    ytm.platform.Native,
-} {
-    let run = BenchRun {}
-    scope {
-        let proxy = match ytm.offline.Proxy.open_default() {
-            .Ok(p) => p,
-            .Err(_) => return 1u8,
-        }
-        let results: std.sync.Channel<Msg> = std.sync.Channel.unbounded<Msg>()
-        let stream_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let browse_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let art_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let dl_jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-        let presence: std.sync.Channel<ytm.discord.PresenceEvent> = std.sync.Channel.unbounded<ytm.discord.PresenceEvent>()
-        let quit: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-        let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-        let latest_stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-        let latest_search: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-        let serve_proxy = ytm.offline.Proxy.shared(proxy)
-        let w_lanes = fork { run_lanes(stream_jobs, browse_jobs, art_jobs, dl_jobs, presence, proxy, serve_proxy, results, quit, done, latest_search, latest_stream) }
-        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(ui.BackingScale.Retina2x)
-        defer r.close()
-        r.set_idle_wait_ms(10)
-        r.set_fonts(font_set())
-        let art = plan.kind == "art"
-        let state = if art {
-            init_live_state(true, plan.query)
-        } else {
-            AppState { live: true, headless: true, signed_in: false, now_ms: std.sys.Clock.now() / 1_000_000u64 }
-        }
-        if !art {
-            state.jobs.push(Job.WarmPlayer)
-            open_player(mut state)
-            state.playback.crossfade_seconds = plan.crossfade
-        }
-        if plan.collection is .Some(cid) { open_collection_by_id(mut state, cid) }
-        let need_search = has_query(state)
-        let start_ms = state.now_ms
-        while r.next(
-            mut state,
-            |s, mut sh| {
-                sh.window(ui.app.MAIN, "ytm", w, h)
-                sh.every("pump", std.time.millis(30), Msg.Tick)
-                sh.every("player", std.time.millis(250), Msg.PlayerSample)
-                let f0 = ytm.player.engine_wakeup_fd(s.engine, 0u64)
-                if f0 >= 0i32 { sh.fd(f0, Msg.PlayerWake) }
-                let f1 = ytm.player.engine_wakeup_fd(s.engine, 1u64)
-                if f1 >= 0i32 { sh.fd(f1, Msg.PlayerWake) }
-            },
-            |_id, s, mut v| draw(s, mut v),
-            |mut s, move msg, mut cmds| {
-                step_message(mut s, move msg, mut cmds, results, stream_jobs, browse_jobs, art_jobs, dl_jobs, presence, latest_stream, latest_search)
-            },
-        ) {
-            upload_artwork(mut r, mut state)
-            state.now_ms = std.sys.Clock.now() / 1_000_000u64
-            // Startup work settles first, as it does before a person clicks.
-            if art {
-                bench_art(mut run, state, start_ms, need_search)
-            } else if state.now_ms >= start_ms + 12_000u64 {
-                if plan.kind == "advance" { bench_advance(mut run, mut state, plan) } else { bench_switch(mut run, mut state, plan) }
-                flush_player_ops(mut state)
-                flush_jobs(mut state, stream_jobs, browse_jobs, art_jobs, dl_jobs, presence, latest_stream, latest_search)
-            }
-            if run.done { break }
-            let limit_ms = if art { 60_000u64 } else { 600_000u64 }
-            if state.now_ms > start_ms + limit_ms {
-                bench_report("bench ${plan.kind} TIMEOUT step=${run.step} images=${state.images.len()} requested=${state.art_requested.len()} status=${state.status}")
-                run.failed = true
-                break
-            }
-        }
-        close_player(mut state)
-        std.sync.Atomic.store(quit, 1u64, std.sync.Ordering.Release)
-        let _ = stream_jobs.try_send(Job.Quit)
-        let _ = browse_jobs.try_send(Job.Quit)
-        let _ = art_jobs.try_send(Job.Quit)
-        let _ = dl_jobs.try_send(Job.Quit)
-        let _ = presence.try_send(ytm.discord.PresenceEvent.Shutdown)
-        ytm.platform.Lifecycle.arm_exit(if run.failed { 1u8 } else { 0u8 })
-        ytm.offline.Proxy.stop(proxy)
-        let _ = std.tasks.Task.join_ok<()>(move w_lanes)
-        ytm.offline.Proxy.close(move proxy)
-        ytm.offline.Proxy.close(move serve_proxy)
-        ytm.platform.Lifecycle.cancel_exit()
-        std.sync.Channel.release(move stream_jobs)
-        std.sync.Channel.release(move browse_jobs)
-        std.sync.Channel.release(move art_jobs)
-        std.sync.Channel.release(move dl_jobs)
-        std.sync.Channel.release(move presence)
-        std.sync.Channel.release(move results)
+fn run_bench(lanes: Lanes, plan: BenchPlan, w: f32, h: f32) -> u8 needs { AppNeeds } {
+    let r = open_headless()
+    defer r.close()
+    let art = plan.kind == "art"
+    let state = if art { first_state(true, plan.query) } else { anonymous_state() }
+    if !art {
+        state.jobs.push(Job.WarmPlayer)
+        open_player_engine(mut state)
+        state.playback.crossfade_seconds = plan.crossfade
     }
+    if plan.collection is .Some(id) { open_collection_by_id(mut state, id) }
+    let need_search = has_query(state)
+    let start_ms = state.now_ms
+    let limit_ms = if art { 60_000u64 } else { 600_000u64 }
+    let run = BenchRun {}
+    while !run.done && next_headless(mut r, mut state, lanes, w, h) {
+        upload_artwork(mut r, mut state)
+        state.now_ms = std.sys.Clock.now() / 1_000_000u64
+        if art {
+            bench_art(mut run, state, start_ms, need_search)
+        } else if state.now_ms >= start_ms + STARTUP_MS {
+            if plan.kind == "advance" { bench_advance(mut run, mut state, plan) } else { bench_switch(mut run, mut state, plan) }
+            flush_player_ops(mut state)
+            flush_jobs(mut state, lanes)
+        }
+        if !run.done && state.now_ms > start_ms + limit_ms {
+            bench_report("bench ${plan.kind} TIMEOUT step=${run.step} images=${state.images.len()} requested=${state.art_requested.len()} status=${state.status}")
+            run.failed = true
+            run.done = true
+        }
+    }
+    close_player(mut state)
     if run.failed { 1u8 } else { 0u8 }
 }
