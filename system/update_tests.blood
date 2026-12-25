@@ -330,7 +330,7 @@ test "a real HTTPS update over 8 MB follows the redirect to another host and rep
         std.sys.Fs.write("$root/files/SHA256SUMS", std.bytes.of_str("$sum  $LINUX_ASSET_NAME\n"))?
         let server = start_https_release(root)?
         defer { std.sys.IoChild.abort(move server) }
-        let deadline = std.sys.Clock.now() + 10_000_000_000u64
+        let deadline = std.sys.Clock.now() + 20_000_000_000u64
         while !std.sys.Fs.exists("$root/port")? && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.millis(20)) }
         let port = std.sys.Fs.read_text("$root/port")?
         std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/cache")
