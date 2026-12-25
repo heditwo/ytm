@@ -82,7 +82,8 @@ priv fn close_window(mut child: std.sys.IoChild) needs { std.sys.Process } {
         std.sys.timeout(mut cmd, CLOSE_TIMEOUT_NS)
         let _ = try { std.sys.run_bytes(cmd, 4_096u64)?; true } catch { std.sys.IoError { .. } => false }
     } else {
-        let _ = try { std.sys.Process.kill(pid.to_u64(), 15i32)?; true } catch { std.os.Errno { .. } => false }
+        // Not SIGTERM: a headless Chromium, as in the tests, then quits without its unsaved cookies.
+        let _ = try { std.sys.Process.kill(pid.to_u64(), 2i32)?; true } catch { std.os.Errno { .. } => false }
     }
     let _ = try { std.sys.IoChild.wait_within(mut child, CLOSE_TIMEOUT_NS)?; true } catch { std.sys.IoError { .. } => false }
 }

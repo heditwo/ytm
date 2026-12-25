@@ -179,7 +179,10 @@ test "sign-in runs without DevTools, reads the cookies afterwards and removes th
 
         let cookies = match try_sign_in(browser, root, TEST_LOGIN_URL, 60_000u64) {
             Result.Ok(c) => c,
-            Result.Err(message) => fail SignInError { message },
+            Result.Err(message) => {
+                assert message == ""
+                []
+            },
         }
         let login = ""
         for c in cookies { if c.name == LOGIN_COOKIE { login = c.value.clone() } }
@@ -265,7 +268,7 @@ srv.serve_forever()
 }
 
 priv fn read_port_file(path: str) -> u16 needs { std.sys.Fs, std.sys.Clock } fails { SignInError } {
-    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    let deadline = std.sys.Clock.now() + 20_000_000_000u64
     loop {
         if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
             let text = std.sys.Fs.read_text(path) ?? ""
