@@ -22,23 +22,44 @@ pub fn run_app(launch: Launch) -> u8 needs { AppNeeds } {
         .Err(_) => return 1u8,
     }
     let lanes = Lanes.open(move proxy)
+    defer Lanes.close(move lanes)
+    if launch.mode is .Window { run_window(lanes, launch.w, launch.h) } else { run_headless(lanes, launch) }
+}
+
+priv fn run_window(lanes: Lanes, w: f32, h: f32) -> u8 needs { AppNeeds } {
+    // Closed last, so the window stays until the jobs that write files have ended.
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    scope {
+        let work = fork { Lanes.run(lanes) }
+        window_loop(mut r, lanes, w, h)
+        end_work(lanes, move work, 0u8)
+    }
+    0u8
+}
+
+priv fn run_headless(lanes: Lanes, launch: Launch) -> u8 needs { AppNeeds } {
     let code = 0u8
     scope {
         let work = fork { Lanes.run(lanes) }
         code = match launch.mode {
-            .Window => run_window(lanes, launch.w, launch.h)
+            .Window => 0u8
             .Snapshot { path, scene } => run_snapshot(path, scene, launch.w, launch.h)
             .LiveSnapshot { path, query, collection } => run_live_snapshot(lanes, path, launch.w, launch.h, query, collection)
             .SmokePlay { id } => run_smoke_play(lanes, id)
             .Bench { plan } => run_bench(lanes, plan, launch.w, launch.h)
         }
-        ytm.platform.Lifecycle.arm_exit(code)
-        lanes.stop()
-        let _ = std.tasks.Task.join_ok<()>(move work)
+        end_work(lanes, move work, code)
     }
-    Lanes.close(move lanes)
-    ytm.platform.Lifecycle.cancel_exit()
     code
+}
+
+/// Ends the lanes after their current jobs, or the process when that takes too long.
+priv fn end_work(lanes: Lanes, move work: std.tasks.Task<(), std.tasks.NoError>, code: u8) needs { ytm.platform.Lifecycle, std.sys.Net, std.tasks.Tasks } {
+    ytm.platform.Lifecycle.arm_exit(code)
+    lanes.stop()
+    let _ = std.tasks.Task.join_ok<()>(move work)
+    ytm.platform.Lifecycle.cancel_exit()
 }
 
 pub fn font_set() -> ui.app.FontSet {

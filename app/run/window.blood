@@ -4,9 +4,7 @@ namespace ytm
 /// The GPU backends have slots for more; a test compares the two.
 const MAX_IMAGES: u64 = 512u64
 
-fn run_window(lanes: Lanes, w: f32, h: f32) -> u8 needs { AppNeeds } {
-    let r = ui.app.Runner.open<ui.app.Main, Msg>()
-    defer r.close()
+fn window_loop(mut r: ui.app.Runner<ui.app.Main, Msg>, lanes: Lanes, w: f32, h: f32) needs { AppNeeds } {
     r.set_fonts(font_set())
     let state = first_state(false, .None)
     state.draws_titlebar = Titlebar.is_drawn()
@@ -46,7 +44,6 @@ fn run_window(lanes: Lanes, w: f32, h: f32) -> u8 needs { AppNeeds } {
     close_player(mut state)
     let _ = ytm.media.MediaControls.close()
     if state.restarting && !ytm.platform.relaunch(std.os.args()) { ytm.platform.log("update: couldn't start the new version") }
-    0u8
 }
 
 priv fn persist_if_dirty(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {

@@ -49,22 +49,35 @@ priv fn run_liked_cache(results: std.sync.Channel<Msg>) needs { DiskNeeds } {
     tell(results, Msg.LikedCached { tracks: tracks })
 }
 
-priv fn run_liked_local(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
-    let tracks = in_library({ mut lib => lib.liked_tracks()? }) catch {
+priv struct LocalError { message: str }
+
+/// The liked songs in `library.db`. Fails with the sentence to show, which starts with `name`.
+priv fn local_liked(name: str) -> Vec<ytm.model.Track> needs { DiskNeeds } fails { LocalError } {
+    let read = in_library({ mut lib => try lib.liked_tracks() }) catch {
         err => {
-            ignored("liked cache", std.text.show(err))
-            return tell(results, Msg.LikedFailed { seq: seq, message: "Liked cache unavailable" })
+            ignored("open library.db", std.text.show(err))
+            fail LocalError { message: "$name unavailable" }
         },
+    }
+    match read {
+        .Ok(tracks) => tracks
+        .Err(err) => {
+            ignored("read liked songs", std.text.show(err))
+            fail LocalError { message: "$name unreadable" }
+        }
+    }
+}
+
+priv fn run_liked_local(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let tracks = local_liked("Liked cache") catch {
+        LocalError { message } => return tell(results, Msg.LikedFailed { seq: seq, message: message }),
     }
     tell(results, Msg.LikedLoaded { seq: seq, tracks: tracks })
 }
 
 priv fn run_library_local(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
-    let tracks = in_library({ mut lib => lib.liked_tracks()? }) catch {
-        err => {
-            ignored("liked cache", std.text.show(err))
-            return tell(results, Msg.LibraryDataFailed { seq: seq, message: "Library cache unavailable" })
-        },
+    let tracks = local_liked("Library cache") catch {
+        LocalError { message } => return tell(results, Msg.LibraryDataFailed { seq: seq, message: message }),
     }
     tell(results, Msg.LocalLibraryLoaded { seq: seq, data: ytm.model.LibraryData { songs: tracks } })
 }
