@@ -17,7 +17,7 @@ It needs what `tools/build-linux.sh` needs, and also Python 3 and ImageMagick. `
 | `snapshots` | Each scene in `scenes.txt` has the same pixels. |
 | `parsers` | Each response parser gives the same answer for each file in `innertube/fixtures`, for copies without some of their keys, and for bad files. |
 | `bench` | Allocations, nodes and the type of each frame did not get worse, and times are at most 15% + 0.02 ms longer. |
-| `live` | Signed out, home, a search and an album load from YouTube with all covers. The number of covers is near the base's, and the number of tracks is the same. |
+| `live` | Signed out, home, a search and an album load from YouTube, covers load and none fails. The number of covers is near the base's, and the number of tracks is the same. |
 | `smoke` | A song plays without sound and gets its stream in the same way. |
 | `windows-c` | All C sources for Windows compile. |
 
