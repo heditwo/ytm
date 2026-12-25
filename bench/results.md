@@ -3,32 +3,32 @@
 How ytm draws, starts and parses, headless on Linux at 1120x740 points and 2x scale, built for baseline x86-64 as releases are. `bench/perf.py` writes the tables. Time to the first audio is in [latency.md](latency.md).
 
 <!-- perf-begin -->
-Measured on 24 Dec 2026, load average 15.7.
+Measured on 24 Dec 2026, load average 3.2.
 
 ## Frames
 
 | Frame | p50 ms | p99 ms | Layout and draw p50 ms | Present p50 ms | Heap allocations | Nodes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Nothing changed | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 330 |
-| Scroll step on home | 0.63 | 1.48 | 0.44 | 0.18 | 0 | 394 |
-| Hover change on home | 0.45 | 1.63 | 0.30 | 0.15 | 0 | 394 |
-| Player tick: only the progress bar moves | 0.55 | 1.20 | 0.42 | 0.13 | 0 | 330 |
+| Scroll step on home | 0.33 | 0.54 | 0.24 | 0.09 | 0 | 394 |
+| Hover change on home | 0.34 | 0.69 | 0.24 | 0.09 | 0 | 394 |
+| Player tick: only the progress bar moves | 0.41 | 0.84 | 0.31 | 0.09 | 0 | 330 |
 | Search with 200 rows, nothing changed | 0.00 | 0.00 | 0.00 | 0.00 | 0 | 331 |
-| Forced full rebuild | 0.64 | 1.11 | 0.50 | 0.14 | 0 | 330 |
+| Forced full rebuild | 0.40 | 0.71 | 0.31 | 0.09 | 0 | 330 |
 
 | First frame | p50 ms | Layout and draw p50 ms | Present p50 ms | Heap allocations |
 | --- | --- | --- | --- | --- |
-| Playing | 18.3 | 5.3 | 13.0 | 981 |
-| Home | 26.0 | 9.0 | 17.9 | 956 |
-| Search with 200 rows | 15.1 | 4.9 | 10.7 | 1058 |
+| Playing | 14.2 | 4.1 | 10.2 | 941 |
+| Home | 14.4 | 4.4 | 10.0 | 948 |
+| Search with 200 rows | 12.2 | 3.9 | 8.3 | 1018 |
 
 ## Startup, memory, parsing
 
 | | |
 | --- | --- |
-| Start to first frame | 612 ms |
-| Memory of an idle window | 204 MiB |
-| Parse a search response of 236 KiB | 0.23 ms, 739 heap allocations |
+| Start to first frame | 392 ms |
+| Memory of an idle window | 206 MiB |
+| Parse a search response of 236 KiB | 0.16 ms, 547 heap allocations |
 <!-- perf-end -->
 
 ## What the numbers mean
