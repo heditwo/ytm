@@ -4,8 +4,8 @@
 namespace ytm
 
 /// Requests handed to the art lane at once; the lane runs ART_WORKERS of them in parallel.
-pub const ART_IN_FLIGHT: u64 = 16u64
-pub const ART_WORKERS: u64 = 8u64
+const ART_IN_FLIGHT: u64 = 16u64
+const ART_WORKERS: u64 = 8u64
 priv const ART_ATTEMPTS: u32 = 3u32
 /// Cards of each shelf that fit on a wide screen; the rest of a shelf comes after every shelf's first.
 priv const CARDS_FIRST: u64 = 8u64
@@ -20,7 +20,7 @@ fn on_artwork_loaded(mut s: AppState, move url: str, w: u32, h: u32, move rgba: 
     s.pending_uploads.push(ArtUpload { url: url, w: w, h: h, rgba: rgba })
 }
 
-priv fn art_view(s: AppState) -> ArtView {
+fn art_view(s: AppState) -> ArtView {
     let downloads = s.downloads.tracks.len() + s.downloads.active.len() + s.downloads.collections.len()
     let artist = match s.artist_page { .Some(p) => 1u64 + p.tracks.len(), .None => 0u64 }
     let flags = (if s.library_data_loaded { 1u64 } else { 0u64 }) + (if s.collection_loaded { 2u64 } else { 0u64 }) + (if s.home_loaded { 4u64 } else { 0u64 })
@@ -43,7 +43,7 @@ struct ArtList {
     seen: Set<str> = Set.new()
 }
 
-fn art_want(mut out: ArtList, prefix: str, url: Option<str>) {
+priv fn art_want(mut out: ArtList, prefix: str, url: Option<str>) {
     if url is .Some(u) && !u.is_empty() {
         let key = prefix.clone()
         key.push(u)
@@ -178,7 +178,7 @@ priv fn cards_near(s: AppState, count: u64) -> (u64, u64) {
 }
 
 /// Every cover the current screen can show, most visible first.
-pub fn wanted_covers(s: AppState) -> Vec<str> {
+fn wanted_covers(s: AppState) -> Vec<str> {
     let out = ArtList {}
     if s.playback.index() is .Some(i) { art_want(mut out, "s:", s.playback.queue[i].cover) }
     let sidebar_first = if s.saved.len() < 12u64 { s.saved.len() } else { 12u64 }
@@ -200,7 +200,7 @@ priv fn art_key_add(mut out: ArtList, key: str) {
 }
 
 /// Rebuilds the fetch queue when the screen changed, then tops up the art lane.
-pub fn sync_artwork(mut s: AppState) {
+fn sync_artwork(mut s: AppState) {
     if !s.live { return }
     let now = art_view(s)
     if now != s.art_view {
@@ -231,18 +231,18 @@ pub fn sync_artwork(mut s: AppState) {
     }
 }
 
-pub fn artwork_settled(s: AppState) -> bool {
+fn artwork_settled(s: AppState) -> bool {
     s.art_in_flight == 0u64 && s.art_next >= s.art_queue.len() && s.pending_uploads.is_empty()
 }
 
 /// Covers on the current screen that still draw as a coloured placeholder.
-pub fn artwork_missing(s: AppState) -> Vec<str> {
+fn artwork_missing(s: AppState) -> Vec<str> {
     let out: Vec<str> = []
     for key in wanted_covers(s) { if !s.images.contains(key) { out.push(key.clone()) } }
     out
 }
 
-fn artwork_done(mut s: AppState) {
+priv fn artwork_done(mut s: AppState) {
     if s.art_in_flight > 0u64 { s.art_in_flight -= 1u64 }
 }
 

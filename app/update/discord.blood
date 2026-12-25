@@ -13,7 +13,7 @@ priv fn discord_now_playing(s: AppState) -> Option<ytm.discord.DiscordNowPlaying
 priv const DISCORD_DRIFT_MS: f64 = 2_000.0
 
 /// Tells the presence task about a new song, a pause, a seek or a stop.
-pub fn sync_discord(mut s: AppState) {
+fn sync_discord(mut s: AppState) {
     if !s.live || s.headless { return }
     let now_playing = discord_now_playing(s)
     let started_ms = s.now_ms.to_f64() - (match now_playing { .Some(n) => n.position * 1000.0, .None => 0.0 })

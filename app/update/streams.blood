@@ -1,10 +1,10 @@
 /// Gets a stream for the song that plays, and early for the ones that may follow.
 namespace ytm
 
-const NEXT_CHECK_MS: u64 = 1_000u64
+priv const NEXT_CHECK_MS: u64 = 1_000u64
 const PREFETCH_RETRY_MS: u64 = 10_000u64
-const HOVER_DELAY_MS: u64 = 150u64
-const MAX_HOVER_PREFETCHES: u64 = 2u64
+priv const HOVER_DELAY_MS: u64 = 150u64
+priv const MAX_HOVER_PREFETCHES: u64 = 2u64
 
 fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.model.Stream, move path: str) {
     let current = current_track_id(s) is .Some(playing) && playing == id
@@ -65,7 +65,7 @@ fn on_hover_track_end(mut s: AppState, id: str) {
     if s.hover_id == id { s.hover_id = "" }
 }
 
-fn prefetch_done(mut s: AppState, id: str) {
+priv fn prefetch_done(mut s: AppState, id: str) {
     s.prefetching = [x.clone() for x in s.prefetching if x != id]
     s.hover_prefetching = [x.clone() for x in s.hover_prefetching if x != id]
 }
@@ -102,7 +102,7 @@ fn ensure_next(mut s: AppState) {
 }
 
 /// Starts the current song, from its known stream or a new request.
-pub fn begin_stream(mut s: AppState) {
+fn begin_stream(mut s: AppState) {
     if !s.live { return }
     let .Some(id) = current_track_id(s) else { return }
     s.crossfading = false

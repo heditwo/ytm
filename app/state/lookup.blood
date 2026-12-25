@@ -1,6 +1,11 @@
 /// Finds songs and collections anywhere in the state by their id.
 namespace ytm
 
+/// Past the end means at the end.
+fn insert_at<T>(mut list: Vec<T>, at: u64, move item: T) {
+    list.insert(if at < list.len() { at } else { list.len() }, move item) catch { std.NotFound { .. } => () }
+}
+
 fn index_of_track(tracks: Vec<ytm.model.Track>, id: str) -> Option<u64> {
     for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
     .None

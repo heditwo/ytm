@@ -1,7 +1,7 @@
 namespace ytm
 
-const PLAYER_CHECK_MS: u64 = 1_800_000u64
-const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
+priv const PLAYER_CHECK_MS: u64 = 1_800_000u64
+priv const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
 
 fn on_update_available(mut s: AppState, move version: str, move notes_url: str) {
     s.update = .Available { version: version, notes_url: notes_url }

@@ -1,11 +1,6 @@
 /// Changes to playlists, saved collections and subscriptions.
 namespace ytm
 
-priv fn insert_collection(mut list: Vec<ytm.model.Collection>, at: u64, c: ytm.model.Collection) {
-    let to = if at < list.len() { at } else { list.len() }
-    list.insert(to, c.clone()) catch { std.NotFound { .. } => () }
-}
-
 priv fn drop_collection(mut list: Vec<ytm.model.Collection>, id: str) -> Option<u64> {
     let kept: Vec<ytm.model.Collection> = []
     let at: Option<u64> = .None
@@ -15,19 +10,19 @@ priv fn drop_collection(mut list: Vec<ytm.model.Collection>, id: str) -> Option<
 }
 
 /// Adds a collection to the sidebar and the library page.
-priv fn show_saved(mut s: AppState, c: ytm.model.Collection, at: u64) {
-    if find_in_collections(s.saved, c.id) is .None { insert_collection(mut s.saved, at, c) }
+fn show_saved(mut s: AppState, c: ytm.model.Collection, at: u64) {
+    if find_in_collections(s.saved, c.id) is .None { insert_at(mut s.saved, at, c.clone()) }
     let .Some(data) = s.library_data.clone() else { return }
     if c.kind is .Album {
         let first = data.playlists.len()
-        if find_in_collections(data.albums, c.id) is .None { insert_collection(mut data.albums, if at > first { at - first } else { 0u64 }, c) }
+        if find_in_collections(data.albums, c.id) is .None { insert_at(mut data.albums, if at > first { at - first } else { 0u64 }, c.clone()) }
     } else if find_in_collections(data.playlists, c.id) is .None {
-        insert_collection(mut data.playlists, at, c)
+        insert_at(mut data.playlists, at, c.clone())
     }
     s.library_data = .Some(move data)
 }
 
-priv fn hide_saved(mut s: AppState, id: str) -> Option<u64> {
+fn hide_saved(mut s: AppState, id: str) -> Option<u64> {
     let at = drop_collection(mut s.saved, id)
     if s.library_data.clone() is .Some(data) {
         let _ = drop_collection(mut data.playlists, id)
@@ -38,7 +33,7 @@ priv fn hide_saved(mut s: AppState, id: str) -> Option<u64> {
 }
 
 /// Where a new playlist goes: after "Liked Music".
-priv fn first_saved(s: AppState) -> u64 {
+fn first_saved(s: AppState) -> u64 {
     if !s.saved.is_empty() && s.saved[0].id == "LM" { 1u64 } else { 0u64 }
 }
 
@@ -46,7 +41,7 @@ priv fn retitle(mut list: Vec<ytm.model.Collection>, id: str, title: str) {
     for i in 0..list.len() { if list[i].id == id { list[i].title = title.clone() } }
 }
 
-priv fn show_title(mut s: AppState, id: str, title: str) {
+fn show_title(mut s: AppState, id: str, title: str) {
     retitle(mut s.saved, id, title)
     if s.library_data.clone() is .Some(data) {
         retitle(mut data.playlists, id, title)
@@ -58,7 +53,7 @@ priv fn show_title(mut s: AppState, id: str, title: str) {
     }
 }
 
-priv fn is_open(s: AppState, id: str) -> bool {
+fn is_open(s: AppState, id: str) -> bool {
     match s.collection { .Some(c) => c.id == id && s.page is .Collection, .None => false }
 }
 
@@ -76,7 +71,7 @@ priv fn forget_in_history(mut s: AppState, id: str) {
 }
 
 /// Leaves a deleted playlist for the last page that is not that playlist.
-priv fn leave_collection(mut s: AppState, id: str) {
+fn leave_collection(mut s: AppState, id: str) {
     let kept: Vec<HistoryEntry> = []
     for e in s.history {
         let same = match e.collection { .Some(c) => c.id == id, .None => false }
@@ -88,7 +83,7 @@ priv fn leave_collection(mut s: AppState, id: str) {
     restore_history(mut s)
 }
 
-pub fn add_to_playlist(mut s: AppState, id: str, title: str, track: ytm.model.Track) {
+fn add_to_playlist(mut s: AppState, id: str, title: str, track: ytm.model.Track) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     forget_in_history(mut s, id)
@@ -100,7 +95,7 @@ pub fn add_to_playlist(mut s: AppState, id: str, title: str, track: ytm.model.Tr
     push_edit(mut s, LibraryEdit.Add { id: id.clone(), title: title.clone(), track: track.clone() })
 }
 
-pub fn on_remove_from_playlist(mut s: AppState, id: str, index: u64) {
+fn on_remove_from_playlist(mut s: AppState, id: str, index: u64) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     let set_id = s.collection_controls.set_ids.get_cloned(index) ?? ""
@@ -110,21 +105,21 @@ pub fn on_remove_from_playlist(mut s: AppState, id: str, index: u64) {
     }
     let title = match s.collection { .Some(c) => c.title.clone(), .None => "" }
     let track = s.collection_tracks.remove(index) catch { std.NotFound { .. } => return }
-    let _ = s.collection_controls.set_ids.remove(index) catch { std.NotFound { .. } => "" }
+    let _ = s.collection_controls.set_ids.remove(index) catch { std.NotFound { .. } => return }
     forget_in_history(mut s, id)
     push_edit(mut s, LibraryEdit.Remove { id: id.clone(), title: title, track: track, set_id: set_id, at: index })
 }
 
-priv fn move_row(mut s: AppState, from: u64, to: u64) {
+fn move_row(mut s: AppState, from: u64, to: u64) {
     if from >= s.collection_tracks.len() || to >= s.collection_tracks.len() { return }
     let track = s.collection_tracks.remove(from) catch { std.NotFound { .. } => return }
-    insert_track(mut s.collection_tracks, to, track)
+    insert_at(mut s.collection_tracks, to, track.clone())
     let set_id = s.collection_controls.set_ids.remove(from) catch { std.NotFound { .. } => return }
-    s.collection_controls.set_ids.insert(to, set_id) catch { std.NotFound { .. } => () }
+    insert_at(mut s.collection_controls.set_ids, to, set_id)
 }
 
 /// Moves a playlist row up or down one place.
-pub fn on_move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
+fn on_move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     let ids = s.collection_controls.set_ids
@@ -144,7 +139,7 @@ pub fn on_move_in_playlist(mut s: AppState, id: str, from: u64, down: bool) {
 }
 
 /// Saves the open album or playlist to the library, or removes it.
-pub fn on_toggle_saved(mut s: AppState) {
+fn on_toggle_saved(mut s: AppState) {
     if refuse_signed_out(mut s, "change your library") { return }
     let .Some(c) = s.collection.clone() else { return }
     let .Some(save_id) = s.collection_controls.save_id.clone() else { return }
@@ -160,7 +155,7 @@ pub fn on_toggle_saved(mut s: AppState) {
     push_edit(mut s, LibraryEdit.Save { collection: c, save_id: save_id, save: save, at: at })
 }
 
-priv fn show_subscribed(mut s: AppState, page_id: str, on: bool) {
+fn show_subscribed(mut s: AppState, page_id: str, on: bool) {
     if s.artist_id != page_id { return }
     s.artist_subscribed = on
     if s.artist_page.clone() is .Some(page) {
@@ -169,7 +164,7 @@ priv fn show_subscribed(mut s: AppState, page_id: str, on: bool) {
     }
 }
 
-pub fn set_subscribed(mut s: AppState, on: bool) {
+fn set_subscribed(mut s: AppState, on: bool) {
     let .Some(page) = s.artist_page.clone() else { return }
     if refuse_signed_out(mut s, "subscribe") {
         s.artist_subscribed = false
@@ -181,13 +176,13 @@ pub fn set_subscribed(mut s: AppState, on: bool) {
 }
 
 /// Takes back a row that was shown before YouTube accepted it.
-priv fn drop_unnamed_row(mut s: AppState, track_id: str) {
+fn drop_unnamed_row(mut s: AppState, track_id: str) {
     let i = s.collection_tracks.len()
     while i > 0u64 {
         i -= 1u64
         if s.collection_tracks[i].id != track_id || !(s.collection_controls.set_ids.get_cloned(i) ?? "").is_empty() { continue }
         let _ = s.collection_tracks.remove(i) catch { std.NotFound { .. } => return }
-        let _ = s.collection_controls.set_ids.remove(i) catch { std.NotFound { .. } => "" }
+        let _ = s.collection_controls.set_ids.remove(i) catch { std.NotFound { .. } => return }
         return
     }
 }

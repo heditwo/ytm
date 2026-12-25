@@ -8,7 +8,7 @@ pub struct ArtUpload {
 }
 
 /// Everything that decides the wanted covers. Comparing it is cheap enough for every message.
-@derive(Eq, Copy)
+@derive(Eq)
 pub struct ArtView {
     page: Page = .Home
     filter: SearchFilter = .Top

@@ -11,7 +11,7 @@ priv fn keep_reported(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } 
 }
 
 /// Reports a start. `opened` gets the play's token before the ping goes out.
-pub fn send_play_started(session: ytm.auth.Session, id: str, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn send_play_started(session: ytm.auth.Session, id: str, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let status = ytm.innertube.report_playback(tracking, cpn, session.cookie_header, "") catch { _ => return false }
     if !is_accepted(status) { return false }
     keep_reported(id)
@@ -19,7 +19,7 @@ pub fn send_play_started(session: ytm.auth.Session, id: str, tracking: ytm.inner
 }
 
 /// Reports the time listened, when it is long enough to count.
-pub fn send_play_stopped(session: ytm.auth.Session, play: StoppedPlay, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn send_play_stopped(session: ytm.auth.Session, play: StoppedPlay, tracking: ytm.innertube.Tracking, cpn: str) -> bool needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let sent = ytm.innertube.report_watchtime(tracking, cpn, play.seconds, play.real_time, session.cookie_header, "") catch { _ => return false }
     let .Some(status) = sent else { return false }
     if !is_accepted(status) { return false }

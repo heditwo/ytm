@@ -197,4 +197,4 @@ pub struct AppState {
     pub signing_in: bool = false
 }
 
-pub fn has_query(s: AppState) -> bool { !s.query.trim().is_empty() }
+fn has_query(s: AppState) -> bool { !s.query.trim().is_empty() }

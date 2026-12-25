@@ -17,7 +17,7 @@ fn on_open_collection(mut s: AppState, c: ytm.model.Collection) {
     if s.live { request_collection(mut s, c.id) }
 }
 
-pub fn open_collection_by_id(mut s: AppState, id: str) {
+fn open_collection_by_id(mut s: AppState, id: str) {
     let c = find_collection(s, id) ?? ytm.model.Collection { id: id.clone(), kind: collection_kind_from_id(id), title: "", subtitle: "" }
     on_open_collection(mut s, c)
 }

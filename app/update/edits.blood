@@ -3,11 +3,10 @@
 namespace ytm
 
 // YouTube needs a moment before its lists show a change.
-const LIKED_REFRESH_MS: u64 = 4_000u64
-
-const SAVED_REFRESH_MS: u64 = 2_000u64
-const RELOAD_MS: u64 = 900u64
-const TOAST_MS: u64 = 4_000u64
+priv const LIKED_REFRESH_MS: u64 = 4_000u64
+priv const SAVED_REFRESH_MS: u64 = 2_000u64
+priv const RELOAD_MS: u64 = 900u64
+priv const TOAST_MS: u64 = 4_000u64
 
 fn refuse_signed_out(mut s: AppState, what: str) -> bool {
     if s.signed_in { return false }
@@ -119,9 +118,8 @@ priv fn edit_failed(mut s: AppState, edit: LibraryEdit, detail: str) {
         }
         .Remove { id, track, set_id, at, .. } => {
             if is_open(s, id) && s.collection_loaded {
-                let to = if at < s.collection_tracks.len() { at } else { s.collection_tracks.len() }
-                insert_track(mut s.collection_tracks, to, track)
-                s.collection_controls.set_ids.insert(to, set_id.clone()) catch { std.NotFound { .. } => () }
+                insert_at(mut s.collection_tracks, at, track.clone())
+                insert_at(mut s.collection_controls.set_ids, at, set_id.clone())
             }
             "Couldn’t remove from playlist"
         }

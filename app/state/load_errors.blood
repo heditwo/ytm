@@ -20,7 +20,7 @@ pub fn Part.key(part: Part) -> str {
     }
 }
 
-pub fn shown_part(s: AppState) -> Option<Part> {
+fn shown_part(s: AppState) -> Option<Part> {
     if has_query(s) { return .Some(.Search) }
     match s.page {
         .Home => .Some(.Home)
@@ -35,7 +35,7 @@ pub fn shown_part(s: AppState) -> Option<Part> {
     }
 }
 
-priv fn has_content(s: AppState, part: Part) -> bool {
+fn has_content(s: AppState, part: Part) -> bool {
     match part {
         .Home => !s.shelves.is_empty()
         .Saved => !s.saved.is_empty()
@@ -49,4 +49,4 @@ priv fn has_content(s: AppState, part: Part) -> bool {
     }
 }
 
-pub fn load_error(s: AppState, part: Part) -> Option<str> { s.load_errors.lookup(part.key()) }
+fn load_error(s: AppState, part: Part) -> Option<str> { s.load_errors.lookup(part.key()) }

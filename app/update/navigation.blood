@@ -1,6 +1,6 @@
 namespace ytm
 
-const HISTORY_KEPT: u64 = 32u64
+priv const HISTORY_KEPT: u64 = 32u64
 
 fn on_nav(mut s: AppState, page: Page) {
     if s.page != page || has_query(s) { push_history(mut s) }
@@ -34,7 +34,7 @@ fn on_back(mut s: AppState) {
     }
 }
 
-priv fn push_history(mut s: AppState) {
+fn push_history(mut s: AppState) {
     if s.history.len() >= HISTORY_KEPT { s.history = [s.history[i].clone() for i in 1u64..s.history.len()] }
     s.history.push(HistoryEntry {
         page: s.page

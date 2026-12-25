@@ -7,7 +7,7 @@ priv fn has_any(text: str, words: [str]) -> bool {
 }
 
 /// A short sentence for a failure of `what` ("your home page"). `detail` is an error as code shows it.
-pub fn failure_text(what: str, detail: str) -> str {
+fn failure_text(what: str, detail: str) -> str {
     if has_any(detail, ["NotYetValid", "CertError.Expired"]) { return "The secure connection failed. Check your computer’s date and time." }
     if has_any(detail, ["Tls"]) { return "Your computer or network blocked the secure connection to YouTube." }
     if has_any(detail, ["Dns", "Connect", "Timeout", "Transport", "BodyRead"]) { return "Can’t reach YouTube Music. Check your internet connection." }

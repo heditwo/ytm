@@ -3,12 +3,12 @@ namespace ytm
 
 const PREFETCH_BIT: u64 = 1u64 << 63u64
 
-pub fn is_prefetch_gen(gen: u64) -> bool { gen & PREFETCH_BIT != 0u64 }
+fn is_prefetch_gen(gen: u64) -> bool { gen & PREFETCH_BIT != 0u64 }
 
 /// A stream URL this close to its end is resolved again before it is needed.
 const EXPIRY_LEAD_SECS: u64 = 600u64
 
-const STREAMS_KEPT: u64 = 128u64
+priv const STREAMS_KEPT: u64 = 128u64
 
 /// Unix seconds, as in `Stream.expires_at`.
 fn stream_usable(s: AppState, id: str, lead: u64) -> bool {

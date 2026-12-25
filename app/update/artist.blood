@@ -60,7 +60,7 @@ fn on_artist_view(mut s: AppState, move m: ytm.views.artist.Msg) {
     }
 }
 
-pub fn request_artist(mut s: AppState, id: str) {
+fn request_artist(mut s: AppState, id: str) {
     s.artist_page = .None
     s.artist_loaded = false
     s.artist_failed = false

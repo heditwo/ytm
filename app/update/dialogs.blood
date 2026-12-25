@@ -13,11 +13,11 @@ fn on_open_delete_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, move 
     open_playlist_dialog(mut s, mut cmds, "delete", "", PlaylistDialog { id: id, title: title })
 }
 
-fn playlist_name_id() -> ui.Id {
+priv fn playlist_name_id() -> ui.Id {
     ui.key("root").child("dialog-layer2").child("dialog-card").child("playlist-field").child("playlist-name")
 }
 
-pub fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, text: str, move dialog: PlaylistDialog) {
+priv fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, text: str, move dialog: PlaylistDialog) {
     s.menu = .None
     if refuse_signed_out(mut s, "edit playlists") { return }
     s.dialog_open = kind.clone()
@@ -26,7 +26,7 @@ pub fn open_playlist_dialog(mut s: AppState, mut cmds: ui.Cmds<Msg>, kind: str, 
     if kind != "delete" { cmds.focus(playlist_name_id()) }
 }
 
-pub fn on_confirm_dialog(mut s: AppState) {
+fn on_confirm_dialog(mut s: AppState) {
     let kind = s.dialog_open.clone()
     let dialog = s.dialog.clone()
     let title = s.dialog_text.trim()

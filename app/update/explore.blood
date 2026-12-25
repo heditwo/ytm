@@ -49,7 +49,7 @@ fn on_explore_view(mut s: AppState, move m: ytm.views.explore.Msg) {
     }
 }
 
-pub fn request_explore(mut s: AppState) {
+fn request_explore(mut s: AppState) {
     if !s.live || s.explore_loaded { return }
     s.explore_seq += 1u64
     s.jobs.push(Job.Explore { seq: s.explore_seq, session: request_session(s) })

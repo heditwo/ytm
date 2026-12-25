@@ -1,5 +1,6 @@
 namespace ytm
 
+@derive(Copy)
 pub struct AccountLookup {
     pub seq: u64 = 0u64
     pub running: bool = false
@@ -12,7 +13,7 @@ pub struct AccountLookup {
     pub guessed: bool = false
 }
 
-pub fn account_known(s: AppState) -> bool {
+fn account_known(s: AppState) -> bool {
     match s.session { .Some(sess) => sess.auth_user is .Some(_), .None => false }
 }
 

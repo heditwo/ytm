@@ -45,13 +45,13 @@ pub fn Playback.volume_fraction(p: Playback) -> f32 {
     if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
 }
 
-pub fn effective_volume(s: AppState) -> f64 {
+fn effective_volume(s: AppState) -> f64 {
     if s.headless { return 0.0 }
     if s.playback.muted { return 0.0 }
     s.playback.volume.to_f64()
 }
 
-pub fn current_track_id(s: AppState) -> Option<str> {
+fn current_track_id(s: AppState) -> Option<str> {
     match s.playback.index() {
         .Some(i) => .Some(s.playback.queue[i].id.clone())
         .None => .None
@@ -59,7 +59,7 @@ pub fn current_track_id(s: AppState) -> Option<str> {
 }
 
 /// The track that follows the current one, as both a skip and a natural end pick it.
-pub fn next_index(s: AppState) -> Option<u64> {
+fn next_index(s: AppState) -> Option<u64> {
     let i = s.playback.index()?
     let n = s.playback.queue.len()
     if i + 1u64 < n { .Some(i + 1u64) } else if s.playback.repeat is .All { .Some(0u64) } else { .None }
@@ -79,7 +79,7 @@ pub fn SleepMode.index(m: SleepMode) -> u64 {
     }
 }
 
-pub fn sleep_mode_at(index: u64) -> SleepMode {
+fn sleep_mode_at(index: u64) -> SleepMode {
     match index {
         1u64 => .M15
         2u64 => .M30
@@ -90,7 +90,7 @@ pub fn sleep_mode_at(index: u64) -> SleepMode {
     }
 }
 
-pub fn format_clock(secs: u64) -> str {
+fn format_clock(secs: u64) -> str {
     let m = secs / 60u64
     let s = secs % 60u64
     if s < 10u64 { "$m:0$s" } else { "$m:$s" }

@@ -8,11 +8,6 @@ fn on_toggle_like(mut s: AppState) {
     }
 }
 
-fn insert_track(mut list: Vec<ytm.model.Track>, at: u64, track: ytm.model.Track) {
-    let to = if at < list.len() { at } else { list.len() }
-    list.insert(to, track.clone()) catch { std.NotFound { .. } => () }
-}
-
 priv fn drop_track(mut list: Vec<ytm.model.Track>, id: str) {
     list = [t.clone() for t in list if t.id != id]
 }
@@ -22,7 +17,7 @@ priv fn set_flags(mut s: AppState, id: str, liked: bool, disliked: bool) {
     if disliked { let _ = s.disliked_tracks.insert(id.clone()) } else { let _ = s.disliked_tracks.remove(id.clone()) }
 }
 
-pub fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube.Rating) {
+fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube.Rating) {
     s.menu = .None
     if refuse_signed_out(mut s, "like songs") { return }
     let undo = RatingUndo {
@@ -32,7 +27,7 @@ pub fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube
     }
     set_flags(mut s, track.id, rating is .Like, rating is .Dislike)
     if rating is .Like {
-        if undo.at is .None { insert_track(mut s.liked_list, 0u64, track) }
+        if undo.at is .None { insert_at(mut s.liked_list, 0u64, track.clone()) }
     } else {
         drop_track(mut s.liked_list, track.id)
     }
@@ -42,7 +37,7 @@ pub fn rate_track(mut s: AppState, track: ytm.model.Track, rating: ytm.innertube
     push_edit(mut s, LibraryEdit.Rate { track: track.clone(), rating: rating, undo: undo })
 }
 
-pub fn rate_by_id(mut s: AppState, id: str, rating: ytm.innertube.Rating) {
+fn rate_by_id(mut s: AppState, id: str, rating: ytm.innertube.Rating) {
     let track = find_track(s, id) ?? ytm.model.Track { id: id.clone(), title: "", artists: "" }
     rate_track(mut s, track, rating)
 }
@@ -56,7 +51,7 @@ priv fn forget_expected(mut s: AppState, id: str) {
     s.edit.liked_expected = [e.clone() for e in s.edit.liked_expected if e.0 != id]
 }
 
-priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
+fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
     // A later rating of the same song stays; it goes back to where this one started if it fails too.
     let newer = false
     for i in 0..s.edit.queue.len() {
@@ -68,7 +63,7 @@ priv fn undo_rating(mut s: AppState, track: ytm.model.Track, undo: RatingUndo) {
     if newer { return }
     set_flags(mut s, track.id, undo.liked, undo.disliked)
     drop_track(mut s.liked_list, track.id)
-    if undo.at is .Some(at) { insert_track(mut s.liked_list, at, track) }
+    if undo.at is .Some(at) { insert_at(mut s.liked_list, at, track.clone()) }
     if s.page is .Liked { show_browse(mut s) }
     forget_expected(mut s, track.id)
 }

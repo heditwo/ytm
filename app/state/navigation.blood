@@ -21,7 +21,7 @@ pub fn SearchFilter.label(f: SearchFilter) -> str {
     }
 }
 
-pub fn all_filters() -> [SearchFilter; 6] {
+fn all_filters() -> [SearchFilter; 6] {
     [SearchFilter.Top, SearchFilter.Songs, SearchFilter.Videos, SearchFilter.Albums, SearchFilter.Artists, SearchFilter.Playlists]
 }
 
@@ -63,15 +63,15 @@ pub struct HistoryEntry {
     pub artist_failed: bool = false
 }
 
-pub fn can_go_back(s: AppState) -> bool {
+fn can_go_back(s: AppState) -> bool {
     !s.history.is_empty() || has_query(s)
 }
 
-pub fn collection_kind_from_id(id: str) -> ytm.model.CollectionKind {
+fn collection_kind_from_id(id: str) -> ytm.model.CollectionKind {
     if id.starts_with("MPREb") { .Album } else if id.starts_with("RD") { .Mix } else if id.starts_with("UC") { .Artist } else { .Playlist }
 }
 
-pub fn collection_kind_label(kind: ytm.model.CollectionKind) -> str {
+fn collection_kind_label(kind: ytm.model.CollectionKind) -> str {
     match kind {
         .Album => "Album"
         .Playlist => "Playlist"

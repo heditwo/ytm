@@ -1,7 +1,7 @@
 namespace ytm
 
 /// Sends one edit; returns the id of a new playlist, else "".
-pub fn perform_edit(session: ytm.auth.Session, edit: LibraryEdit) -> str needs { http.Client, std.sys.Clock } fails { ytm.innertube.Error } {
+fn perform_edit(session: ytm.auth.Session, edit: LibraryEdit) -> str needs { http.Client, std.sys.Clock } fails { ytm.innertube.Error } {
     match edit {
         .Rate { track, rating, .. } => ytm.innertube.set_rating(session, .Video { id: track.id.clone() }, rating)?,
         .Create { title, track } => {
@@ -23,7 +23,7 @@ pub fn perform_edit(session: ytm.auth.Session, edit: LibraryEdit) -> str needs {
     ""
 }
 
-pub fn edit_error_text(err: ytm.innertube.Error) -> str {
+fn edit_error_text(err: ytm.innertube.Error) -> str {
     match err {
         .Action { detail } => detail.clone()
         .Transport { .. } => "can’t reach YouTube"

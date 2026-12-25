@@ -2,7 +2,7 @@
 /// the time listened when it ends, is skipped or is stopped.
 namespace ytm
 
-const TRACKING_KEPT: u64 = 200u64
+priv const TRACKING_KEPT: u64 = 200u64
 
 /// Screenshots and smoke runs play without sound; those are not plays.
 priv fn report_session(s: AppState) -> Option<ytm.auth.Session> {

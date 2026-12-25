@@ -1,8 +1,8 @@
 namespace ytm
 
 /// How long the text must stay the same before a search starts.
-const TYPING_PAUSE_MS: u64 = 250u64
-const CHOSEN_PAUSE_MS: u64 = 180u64
+priv const TYPING_PAUSE_MS: u64 = 250u64
+priv const CHOSEN_PAUSE_MS: u64 = 180u64
 
 fn on_query_changed(mut s: AppState, move text: str) {
     reset_list(mut s, .Search)
@@ -169,7 +169,7 @@ fn request_search(mut s: AppState) {
     if has_query(s) { push_search(mut s, s.query.clone()) }
 }
 
-priv fn clear_search_state(mut s: AppState) {
+fn clear_search_state(mut s: AppState) {
     s.query = ""
     s.results = .None
     s.search_seq += 1u64
@@ -178,18 +178,18 @@ priv fn clear_search_state(mut s: AppState) {
     s.pending_query = ""
 }
 
-pub fn request_suggestions(mut s: AppState) {
+fn request_suggestions(mut s: AppState) {
     if !s.live || !s.query_focused || !has_query(s) { return }
     s.jobs.push(Job.Suggestions { seq: s.search_seq, query: s.query.trim().clone() })
 }
 
 /// The main search lists a few albums, artists and playlists; the filtered searches list the rest.
-fn fill_search(mut s: AppState) {
+priv fn fill_search(mut s: AppState) {
     for f in [SearchFilter.Albums, SearchFilter.Artists, SearchFilter.Playlists] { request_filter(mut s, f) }
     if s.filter is .Videos { request_filter(mut s, .Videos) }
 }
 
-fn request_filter(mut s: AppState, filter: SearchFilter) {
+priv fn request_filter(mut s: AppState, filter: SearchFilter) {
     if !s.live || !has_query(s) || filter is .Top || filter is .Songs { return }
     for f in s.search_filled { if f == filter { return } }
     s.search_filled.push(filter)

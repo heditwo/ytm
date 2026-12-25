@@ -26,7 +26,7 @@ fn on_lyrics_view(mut s: AppState, move m: ytm.views.lyrics.Msg) {
 }
 
 /// Asks for the lyrics of the song that plays, when their tab is open.
-pub fn ensure_lyrics(mut s: AppState) {
+fn ensure_lyrics(mut s: AppState) {
     if !(s.right_tab is .Lyrics) { return }
     let id = current_track_id(s) ?? ""
     if id.is_empty() || s.lyrics_track_id != id {
@@ -43,7 +43,7 @@ pub fn ensure_lyrics(mut s: AppState) {
     }
 }
 
-pub fn update_lyrics_position(mut s: AppState) {
+fn update_lyrics_position(mut s: AppState) {
     let ms = s.playback.elapsed * 1000.0
     if ms < 0.0 {
         s.lyrics_position_ms = 0u32

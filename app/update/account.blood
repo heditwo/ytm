@@ -5,7 +5,7 @@ namespace ytm
 
 const ACCOUNT_HOLD_MS: u64 = 4_000u64
 const ACCOUNT_RETRY_MS: u64 = 5_000u64
-const ACCOUNT_RETRY_MAX_MS: u64 = 300_000u64
+priv const ACCOUNT_RETRY_MAX_MS: u64 = 300_000u64
 
 /// Call after the session changed and before its first requests.
 fn start_account_lookup(mut s: AppState) {
@@ -93,7 +93,7 @@ fn ready_jobs(mut s: AppState) -> Vec<Job> {
     out
 }
 
-priv fn filled(session: ytm.auth.Session, known: Option<ytm.auth.Session>) -> ytm.auth.Session {
+fn filled(session: ytm.auth.Session, known: Option<ytm.auth.Session>) -> ytm.auth.Session {
     if session.auth_user is .None && known is .Some(k) && k.auth_user is .Some(user) {
         return ytm.auth.with_account_of(session, ytm.auth.Account { auth_user: user.clone(), page_id: k.page_id.clone() })
     }

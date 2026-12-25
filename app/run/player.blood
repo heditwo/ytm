@@ -1,6 +1,6 @@
 namespace ytm
 
-pub fn open_player_engine(mut s: AppState) needs { ytm.player.Player } {
+fn open_player_engine(mut s: AppState) needs { ytm.player.Player } {
     let ao = if s.headless { "null" } else { "" }
     let options = ytm.player.Options {
         ao: ao

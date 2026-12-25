@@ -117,7 +117,7 @@ fn request_library(mut s: AppState) {
     s.jobs.push(Job.Library { seq: s.library_seq, session: session })
 }
 
-pub fn request_library_data(mut s: AppState) {
+fn request_library_data(mut s: AppState) {
     if !s.live || s.library_data_loaded { return }
     if s.library_local && !s.signed_in { return }
     s.library_data_seq += 1u64

@@ -1,7 +1,7 @@
 namespace ytm
 
 /// The choices of the settings page, smallest first.
-const CACHE_LIMITS: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
+priv const CACHE_LIMITS: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
 
 fn on_set_audio_quality(mut s: AppState, quality: ytm.model.AudioQuality) {
     s.audio_quality = quality
@@ -104,6 +104,6 @@ fn on_settings_view(mut s: AppState, move m: ytm.views.settings.Msg) {
     }
 }
 
-pub fn open_url(mut s: AppState, url: str) {
+fn open_url(mut s: AppState, url: str) {
     if s.live { s.jobs.push(Job.OpenUrl { url: url.clone() }) }
 }

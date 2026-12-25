@@ -1,6 +1,7 @@
 /// Changes to the account's library that are on their way to YouTube.
 namespace ytm
 
+@derive(Copy)
 pub struct RatingUndo {
     pub liked: bool = false
     pub disliked: bool = false
@@ -50,8 +51,8 @@ pub struct PlaylistDialog {
     pub track: Option<ytm.model.Track> = .None
 }
 
-pub fn is_liked(s: AppState, id: str) -> bool { s.signed_in && s.liked_tracks.contains(id) }
+fn is_liked(s: AppState, id: str) -> bool { s.signed_in && s.liked_tracks.contains(id) }
 
-pub fn current_liked(s: AppState) -> bool {
+fn current_liked(s: AppState) -> bool {
     match current_track_id(s) { .Some(id) => is_liked(s, id), .None => false }
 }

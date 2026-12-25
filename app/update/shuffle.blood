@@ -33,7 +33,7 @@ fn shuffle_upcoming(mut s: AppState) {
     shuffle_from(mut s.playback.queue, first, s.now_ms)
 }
 
-pub fn toggle_shuffle(mut s: AppState) {
+fn toggle_shuffle(mut s: AppState) {
     s.playback.shuffle = !s.playback.shuffle
     if s.playback.shuffle {
         shuffle_upcoming(mut s)
@@ -110,11 +110,11 @@ fn queue_insert_next(mut s: AppState, track: ytm.model.Track) {
             }
             .None => 0u64
         }
-        insert_track(mut original, at, track)
+        insert_at(mut original, at, track.clone())
         s.playback.shuffle_original = .Some(move original)
     }
     let at = match s.playback.index() { .Some(i) => i + 1u64, .None => 0u64 }
-    insert_track(mut s.playback.queue, at, track)
+    insert_at(mut s.playback.queue, at, track.clone())
 }
 
 /// Adds one song that the user chose at the end; it keeps its place.

@@ -35,7 +35,7 @@ fn on_autoplay_failed(mut s: AppState, seq: u64, move message: str) {
 }
 
 /// Asks for the radio that follows the queue's track `index`.
-priv fn request_autoplay(mut s: AppState, index: u64) {
+fn request_autoplay(mut s: AppState, index: u64) {
     s.autoplay_seq += 1u64
     s.autoplay_loading = true
     s.autoplay_for = s.playback.queue[index].id.clone()

@@ -182,7 +182,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-fn on_tick(mut s: AppState) {
+priv fn on_tick(mut s: AppState) {
     tick_hover(mut s)
     tick_checks(mut s)
     tick_account(mut s)
