@@ -4,15 +4,16 @@ namespace ytm.offline
 pub struct FakeCfg {
     pub size: u64 = 0u64
     pub seed: u8 = 0u8
-    pub delay_ms: u64 = 0u64
-    pub stall_first_play_ms: u64 = 0u64
-    pub cut_first_body: u64 = 0u64
-    pub short_first_len: u64 = 0u64
+    /// These replies wait for `fake_release`: the first one from byte 0, those from later bytes, and the check of the last byte.
+    pub hold_first_play: bool = false
+    pub hold_later: bool = false
+    pub hold_probe: bool = false
+    /// Ends every reply from byte 0 after this many bytes. Every one, because any hedged request can win.
+    pub cut_from_zero: u64 = 0u64
     pub refuse_from: u64 = 0u64
     pub refuse_last_byte: bool = false
     pub allow_probe_last: bool = true
     pub require_fresh: bool = false
-    pub probe_delay_ms: u64 = 0u64
     pub cut_soft: bool = false
 }
 
@@ -21,8 +22,9 @@ pub struct FakeState {
     pub starts: Vec<u64> = []
     pub stalled_play: bool = false
     pub stopped: bool = false
-    pub cut_done: bool = false
-    pub short_done: bool = false
+    pub released: bool = false
+    /// A reply waited until its limit, so the code under test does not get by without it.
+    pub hold_expired: bool = false
 }
 
 pub fn fake_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
@@ -95,6 +97,24 @@ fn fake_request_range(head: str) -> Option<str> {
     range
 }
 
+const HOLD_LIMIT_MS: u64 = 20_000u64
+
+priv fn hold(state: std.sync.Shared<std.sync.Mutex<FakeState>>) needs { std.tasks.Tasks } {
+    for _ in 0u64..HOLD_LIMIT_MS / 5u64 {
+        if std.sync.Shared.with_mutex<FakeState, bool>(state, { st => st.released }) { return }
+        std.tasks.sleep(std.time.millis(5i64)) catch { _ => return }
+    }
+    std.sync.Shared.with_mutex<FakeState, ()>(state, { mut st => st.hold_expired = true })
+}
+
+/// Lets the held replies go. False when one was held to its limit, so something waited for it.
+pub fn fake_release(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> bool {
+    std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
+        st.released = true
+        !st.hold_expired
+    })
+}
+
 priv fn fake_handle(raw: i32, state: std.sync.Shared<std.sync.Mutex<FakeState>>, cfg: FakeCfg) needs { std.sys.Net, std.tasks.Tasks } {
     let head = match fake_recv_head(raw) {
         .Some(v) => v,
@@ -160,48 +180,14 @@ Connection: close
         fake_close(raw)
         return
     }
-    if is_probe && cfg.probe_delay_ms > 0u64 {
-        std.tasks.sleep(std.time.millis(cfg.probe_delay_ms.to_i64())) catch { _ => () }
-    }
-    if cfg.stall_first_play_ms > 0u64 && start == 0u64 {
-        let should_stall = std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
-            if !st.stalled_play {
-                st.stalled_play = true
-                true
-            } else {
-                false
-            }
-        })
-        if should_stall {
-            std.tasks.sleep(std.time.millis(cfg.stall_first_play_ms.to_i64())) catch { _ => () }
-        }
-    }
-    if cfg.delay_ms > 0u64 {
-        std.tasks.sleep(std.time.millis(cfg.delay_ms.to_i64())) catch { _ => () }
-    }
-    if cfg.short_first_len > 0u64 && !is_probe {
-        let should_short = std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
-            if !st.short_done {
-                st.short_done = true
-                true
-            } else {
-                false
-            }
-        })
-        if should_short {
-            let n = umin(cfg.short_first_len, end - start + 1u64)
-            end = start + n - 1u64
-        }
-    }
-    let length = end - start + 1u64
-    let should_cut = cfg.cut_first_body > 0u64 && !is_probe && std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
-        if !st.cut_done {
-            st.cut_done = true
-            true
-        } else {
-            false
-        }
+    let first_play = cfg.hold_first_play && start == 0u64 && std.sync.Shared.with_mutex<FakeState, bool>(state, { mut st =>
+        let first = !st.stalled_play
+        st.stalled_play = true
+        first
     })
+    if first_play || (cfg.hold_probe && is_probe) || (cfg.hold_later && start > 0u64 && !is_probe) { hold(state) }
+    let length = end - start + 1u64
+    let should_cut = cfg.cut_from_zero > 0u64 && start == 0u64 && !is_probe
     let soft_cut = should_cut && cfg.cut_soft
     let status = if ranged { "206 Partial Content" } else { "200 OK" }
     let head_text = if ranged {
@@ -222,7 +208,7 @@ Connection: close
         return
     }
     if should_cut {
-        let n = umin(cfg.cut_first_body, length)
+        let n = umin(cfg.cut_from_zero, length)
         let mut_pos = start
         let sent = 0u64
         while sent < n {
