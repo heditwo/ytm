@@ -44,6 +44,7 @@ fn on_auth_loaded(mut s: AppState, move session: Option<ytm.auth.Session>) {
     let changed = cookies_of(session) != cookies_of(s.session) || s.signed_in != signed
     let was_signing = s.signing_in
     s.session = move session
+    reset_renewal(mut s)
     s.signing_in = false
     if changed { invalidate_session_state(mut s, false) }
     s.signed_in = signed
@@ -72,15 +73,10 @@ priv fn cookies_of(session: Option<ytm.auth.Session>) -> str {
     match session { .Some(sess) => sess.cookie_header.clone(), .None => "" }
 }
 
-fn on_session_updated(mut s: AppState, move session: ytm.auth.Session) {
-    if !s.signed_in || s.session is .None { return }
-    // The reply's request can be older than the answer about the account.
-    s.session = .Some(filled(session, s.session))
-}
-
 fn on_session_expired(mut s: AppState) {
     s.menu = .None
     end_session(mut s, "Session expired")
+    if s.live { s.jobs.push(Job.ClearSessionCaches) }
     s.toast = "Session expired. Sign in again."
     request_home(mut s)
 }
@@ -89,6 +85,7 @@ priv fn end_session(mut s: AppState, status: str) {
     s.signed_in = false
     s.signing_in = false
     s.session = .None
+    reset_renewal(mut s)
     s.status = status.clone()
     invalidate_session_state(mut s, true)
     s.query = ""

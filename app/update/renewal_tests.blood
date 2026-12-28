@@ -1,0 +1,70 @@
+namespace ytm
+
+priv fn renewal_state() -> AppState {
+    let s = AppState { live: true, signed_in: true, now_ms: 100u64 }
+    s.session = .Some(ytm.auth.Session { cookie_header: "SID=old", auth_user: .Some("2") })
+    reset_renewal(mut s)
+    s
+}
+
+test "hourly renewal is single flight and does not reset playback" {
+    let s = renewal_state()
+    s.play_gen = 42u64
+    s.now_ms += RENEW_INTERVAL_MS - 1u64
+    tick_renewal(mut s)
+    assert s.jobs.is_empty()
+    s.now_ms += 1u64
+    tick_renewal(mut s)
+    tick_renewal(mut s)
+    assert s.jobs.len() == 1u64 && s.jobs[0] is .RenewSession { .. }
+    let fresh = ytm.auth.Session { cookie_header: "SID=fresh" }
+    on_renewed(mut s, s.renewal.generation, .Verified { session: fresh })
+    assert s.signed_in && !s.renewal.running && s.play_gen == 42u64
+    assert s.jobs.len() == 2u64 && s.jobs[1] is .SaveSession { .. }
+    assert s.session is .Some(active) && active.cookie_header == "SID=fresh" && active.auth_user is .Some("2")
+}
+
+test "rejected reads wait together and replay with verified cookies only once" {
+    let s = renewal_state()
+    let .Some(sent) = s.session.clone() else { assert false; return }
+    on_session_rejected(mut s, sent, .Home { seq: 7u64, session: .None })
+    on_session_rejected(mut s, sent, .Search { seq: 9u64, query: "song", session: .None })
+    assert s.signed_in && s.jobs.len() == 1u64 && s.renewal.waiting.len() == 2u64
+    let fresh = ytm.auth.Session { cookie_header: "SID=fresh" }
+    on_renewed(mut s, sent.generation, .Verified { session: fresh })
+    let n = s.jobs.len()
+    assert s.jobs[n - 2u64] is .Home { seq: 7u64, session: .Some(active) } && active.replayed && active.cookie_header == "SID=fresh"
+    assert s.jobs[n - 1u64] is .Search { seq: 9u64, query: "song", session: .Some(active) } && active.cookie_header == "SID=fresh"
+    on_session_updated(mut s, sent, sent)
+    assert s.session is .Some(current) && current.cookie_header == "SID=fresh"
+    assert s.renewal.waiting.is_empty() && s.jobs.len() == n
+}
+
+test "an offline browser backs off without signing out and sign-out ignores late renewals" {
+    let s = renewal_state()
+    let .Some(sent) = s.session.clone() else { assert false; return }
+    on_session_rejected(mut s, sent, .Home { seq: 1u64, session: .None })
+    on_renewed(mut s, sent.generation, .RetryLater)
+    assert s.signed_in && s.renewal.deferred && s.renewal.waiting.is_empty()
+    assert s.renewal.due_ms == s.now_ms + RENEW_RETRY_MS
+    s.now_ms = s.renewal.due_ms
+    tick_renewal(mut s)
+    assert s.renewal.running
+    on_sign_out(mut s)
+    let n = s.jobs.len()
+    on_renewed(mut s, sent.generation, .Verified { session: sent.clone() })
+    on_session_updated(mut s, sent, sent)
+    assert s.jobs.len() == n && !s.signed_in && s.session is .None
+}
+
+test "a missing profile does not end a working session" {
+    let s = renewal_state()
+    let .Some(sent) = s.session.clone() else { assert false; return }
+    s.now_ms = s.renewal.due_ms
+    tick_renewal(mut s)
+    on_renewed(mut s, sent.generation, .NoProfile)
+    assert s.signed_in && s.renewal.due_ms == 0u64
+    on_session_rejected(mut s, sent, .Home { seq: 1u64, session: .None })
+    on_renewed(mut s, sent.generation, .NoProfile)
+    assert !s.signed_in && s.toast.contains("Sign in again")
+}

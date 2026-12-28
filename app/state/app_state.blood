@@ -23,6 +23,7 @@ pub struct AppState {
     pub live: bool = false
     pub headless: bool = false
     pub session: Option<ytm.auth.Session> = .None
+    pub renewal: Renewal = Renewal {}
     pub jobs: Vec<Job> = []
     pub player_ops: Vec<PlayerOp> = []
     pub home_seq: u64 = 0

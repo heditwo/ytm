@@ -112,17 +112,18 @@ test "answers for an earlier session do not count, and a late reply keeps the ac
     on(mut s, Msg.AccountFound { seq: old, account: .Some(second_account()) }, mut cmds)
     assert !account_known(s)
     account_reply(mut s, .Some(second_account()))
-    on(mut s, Msg.SessionUpdated { session: ytm.auth.Session { cookie_header: "SID=3" } }, mut cmds)
+    let .Some(sent) = s.session.clone() else { assert false; return }
+    let reply = ytm.auth.merge_set_cookies(sent, ["SID=3; Domain=.youtube.com; Path=/"], "https://music.youtube.com/", 0i64)
+    on(mut s, Msg.SessionUpdated { sent, session: reply }, mut cmds)
     assert s.session is .Some(sess) && sess.cookie_header == "SID=3" && sess.auth_user is .Some("2")
 }
 
 test "after a dead session the app shows the signed-out home page" {
     let s = first_launch()
-    let cmds = ui.Cmds.new<Msg>()
     let _ = jobs_after(mut s, 0u64)
     account_reply(mut s, .None)
     let _ = jobs_after(mut s, 10u64)
-    on(mut s, Msg.SessionExpired, mut cmds)
+    on_session_expired(mut s)
     assert !s.signed_in && s.toast.contains("Sign in again")
     assert job_names(jobs_after(mut s, 10u64)) == ["home:out"]
     assert job_names(jobs_after(mut s, 1_000_000u64)).is_empty()

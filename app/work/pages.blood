@@ -19,7 +19,7 @@ priv fn home_first(session: Option<ytm.auth.Session>) -> (ytm.innertube.HomePage
 }
 
 priv fn run_home(seq: u64, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
-    let found = try { ask_signed_in(session, results, { => home_first(session)? })? } catch {
+    let found = try { ask_signed_in(session, results, { => Job.Home { seq, session: .None } }, { active => home_first(active)? })? } catch {
         err => return tell(results, Msg.HomeFailed { seq: seq, message: failed("your home page", std.text.show(err)) }),
     }
     let .Some(first) = found else { return }
@@ -36,7 +36,7 @@ priv fn run_home(seq: u64, session: Option<ytm.auth.Session>, results: std.sync.
 priv fn run_search(seq: u64, query: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
     let found: Option<ytm.model.SearchResults> = try {
         match session {
-            .Some(sess) => ask_signed_in(session, results, { => ytm.innertube.search_signed_in_meta(sess, query)? })?,
+            .Some(sess) => ask_signed_in(session, results, { => Job.Search { seq, query: query.clone(), session: .None } }, { active => ytm.innertube.search_signed_in_meta(active ?? sess.clone(), query)? })?,
             .None => .Some(ytm.innertube.search(query)?),
         }
     } catch {
@@ -79,7 +79,7 @@ priv fn run_suggestions(seq: u64, query: str, results: std.sync.Channel<Msg>) ne
 }
 
 priv fn run_collection(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
-    let found = try { ask_signed_in(session, results, { => ytm.innertube.collection_page_meta(id, session)? })? } catch {
+    let found = try { ask_signed_in(session, results, { => Job.Collection { seq, id: id.clone(), session: .None } }, { active => ytm.innertube.collection_page_meta(id, active)? })? } catch {
         err => return tell(results, Msg.CollectionFailed { seq: seq, id: id.clone(), message: failed("this page", std.text.show(err)) }),
     }
     let .Some(first) = found else { return }
@@ -94,12 +94,12 @@ priv fn run_track_page(token: str, session: Option<ytm.auth.Session>, results: s
             return tell(results, Msg.TrackPageFailed { token: token.clone() })
         },
     }
-    if session is .Some(sess) { let _ = keep_cookies(sess, meta, results) }
+    if session is .Some(sess) && !(meta.logged_in is .Some(false)) { keep_cookies(sess, updated_cookies(sess, meta), results) }
     tell(results, Msg.TrackPageLoaded { token: token.clone(), page: more.page, next: more.continuation })
 }
 
 priv fn run_artist(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
-    let found = try { ask_signed_in(session, results, { => ytm.innertube.artist_meta(id, session)? })? } catch {
+    let found = try { ask_signed_in(session, results, { => Job.Artist { seq, id: id.clone(), session: .None } }, { active => ytm.innertube.artist_meta(id, active)? })? } catch {
         err => return tell(results, Msg.ArtistFailed { seq: seq, message: failed("this artist", std.text.show(err)) }),
     }
     if found is .Some(page) { tell(results, Msg.ArtistLoaded { seq: seq, page: page.clone() }) }
@@ -119,10 +119,10 @@ priv fn run_genre(seq: u64, params: str, results: std.sync.Channel<Msg>) needs {
     tell(results, Msg.GenreLoaded { seq: seq, shelves: shelves })
 }
 
-priv fn run_lyrics(track_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+priv fn run_lyrics(seq: u64, track_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
     let found: Option<Option<ytm.model.Lyrics>> = try {
         match session {
-            .Some(sess) => ask_signed_in(session, results, { => ytm.innertube.lyrics_signed_in_meta(sess, track_id)? })?,
+            .Some(sess) => ask_signed_in(session, results, { => Job.Lyrics { seq, track_id: track_id.clone(), session: .None } }, { active => ytm.innertube.lyrics_signed_in_meta(active ?? sess.clone(), track_id)? })?,
             .None => .Some(ytm.innertube.lyrics(track_id)?),
         }
     } catch {

@@ -38,7 +38,10 @@ priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
     match move job {
         Job.ReloadAuth => run_reload_auth(results),
         Job.FindAccount { seq, session } => run_find_account(seq, session, results),
+        Job.RenewSession { session } => run_renew(session, results),
+        Job.SaveSession { session } => run_save_session(session),
         Job.SignInBrowser => run_sign_in(results),
+        Job.ClearSessionCaches => ytm.auth.clear_session_caches() catch { err => ignored("clear session caches", std.text.show(err)) },
         Job.SignOutCleanup => run_sign_out(results),
 
         Job.Home { seq, session } => run_home(seq, session, results),
@@ -50,7 +53,7 @@ priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
         Job.Artist { seq, id, session } => run_artist(seq, id, session, results),
         Job.Explore { seq, .. } => run_explore(seq, results),
         Job.Genre { seq, id, .. } => run_genre(seq, id, results),
-        Job.Lyrics { track_id, session, .. } => run_lyrics(track_id, session, results),
+        Job.Lyrics { seq, track_id, session } => run_lyrics(seq, track_id, session, results),
         Job.Autoplay { seq, video_id, session } => run_autoplay(seq, video_id, session, results),
         Job.Artwork { key } => run_artwork(key, results),
 

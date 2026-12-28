@@ -84,6 +84,7 @@ fn first_state(headless: bool, query: Option<str>) -> AppState needs { DiskNeeds
         status: if signed { "Signed in" } else { "Signed out" }
         now_ms: std.sys.Clock.now() / 1_000_000u64
     }
+    reset_renewal(mut s)
     apply_loaded_settings(mut s)
     start_account_lookup(mut s)
     request_home(mut s)

@@ -3,11 +3,12 @@ namespace ytm
 
 /// A click must never wait behind an older resolve, the next track's prefetch and two hovered rows.
 const STREAM_WORKERS: u64 = 6u64
-/// Browser sign-in takes minutes, and home, a search and a page can load together.
+/// Home, a search and a page can load together.
 const BROWSE_WORKERS: u64 = 4u64
 const JOB_WAIT_NS: u64 = 50_000_000u64
 
 pub struct Lanes {
+    auth: std.sync.Channel<Job>
     stream: std.sync.Channel<Job>
     browse: std.sync.Channel<Job>
     art: std.sync.Channel<Job>
@@ -24,6 +25,7 @@ pub struct Lanes {
 
 pub fn Lanes.open(move proxy: ytm.offline.Proxy) -> Lanes {
     Lanes {
+        auth: std.sync.Channel.unbounded<Job>()
         stream: std.sync.Channel.unbounded<Job>()
         browse: std.sync.Channel.unbounded<Job>()
         art: std.sync.Channel.unbounded<Job>()
@@ -40,12 +42,14 @@ pub fn Lanes.open(move proxy: ytm.offline.Proxy) -> Lanes {
 /// Works until `stop`.
 pub fn Lanes.run(lanes: Lanes) needs { LaneNeeds } {
     scope {
+        let auth = fork { work_through(lanes.auth, lanes) }
         let stream = fork { run_workers(STREAM_WORKERS, lanes.stream, lanes) }
         let browse = fork { run_workers(BROWSE_WORKERS, lanes.browse, lanes) }
         let art = fork { run_workers(ART_WORKERS, lanes.art, lanes) }
         let disk = fork { work_through(lanes.disk, lanes) }
         let presence = fork { ytm.discord.run_presence(lanes.presence) }
         let proxy = fork { ytm.offline.Proxy.serve(lanes.proxy) }
+        let _ = std.tasks.Task.join_ok<()>(move auth)
         let _ = std.tasks.Task.join_ok<()>(move stream)
         let _ = std.tasks.Task.join_ok<()>(move browse)
         let _ = std.tasks.Task.join_ok<()>(move art)
@@ -87,6 +91,7 @@ priv fn work_through(jobs: std.sync.Channel<Job>, lanes: Lanes) needs { LaneNeed
 /// Ends the workers after their current job. Jobs that still wait are dropped.
 pub fn Lanes.stop(lanes: Lanes) needs { std.sys.Net } {
     std.sync.Atomic.store(lanes.quit, true, std.sync.Ordering.Release)
+    std.sync.Channel.close(lanes.auth)
     std.sync.Channel.close(lanes.stream)
     std.sync.Channel.close(lanes.browse)
     std.sync.Channel.close(lanes.art)
@@ -96,7 +101,8 @@ pub fn Lanes.stop(lanes: Lanes) needs { std.sys.Net } {
 }
 
 pub fn Lanes.close(move lanes: Lanes) needs { std.sys.Net } {
-    let Lanes { stream, browse, art, disk, presence, results, proxy, .. } = move lanes
+    let Lanes { auth, stream, browse, art, disk, presence, results, proxy, .. } = move lanes
+    std.sync.Channel.release(move auth)
     std.sync.Channel.release(move stream)
     std.sync.Channel.release(move browse)
     std.sync.Channel.release(move art)
@@ -127,6 +133,7 @@ pub fn flush_jobs(mut s: AppState, lanes: Lanes) {
         match job {
             .Discord { now_playing } => { let _ = lanes.presence.try_send(ytm.discord.PresenceEvent.Update { now_playing: now_playing.clone() }) },
             .ResolveStream { .. } | .WarmPlayer => { let _ = lanes.stream.try_send(move job) },
+            .SignInBrowser | .ClearSessionCaches | .SignOutCleanup | .SaveSession { .. } | .RenewSession { .. } | .ReloadAuth => { let _ = lanes.auth.try_send(move job) },
             .Artwork { .. } => { let _ = lanes.art.try_send(move job) },
             .RecordPlay { .. } | .SetLiked { .. } | .Keep { .. } | .DownloadTrack { .. } | .DownloadCollection { .. } | .RemoveDownload { .. }
                 | .RemoveCollectionDownload { .. } | .RefreshDownloads | .RefreshCache { .. } | .ClearCache => { let _ = lanes.disk.try_send(move job) },

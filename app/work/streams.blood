@@ -33,8 +33,8 @@ priv fn run_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, q
     }
     let prefetch = is_prefetch_gen(gen)
     let found = try {
-        ask_signed_in(session, results, { =>
-            let answer = resolve_stream(video_id, session, quality, force, prefetch)?
+        ask_signed_in(session, results, { => Job.ResolveStream { gen, video_id: video_id.clone(), session: .None, quality, force } }, { active =>
+            let answer = resolve_stream(video_id, active, quality, force, prefetch)?
             let meta = stream_meta(answer)
             (answer, meta)
         })?

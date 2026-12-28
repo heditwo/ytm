@@ -34,6 +34,15 @@ test "the cookie reader is headless, on the same profile, and opens no website" 
     for f in flags { assert !f.contains("https://") }
 }
 
+test "background renewal visits only YouTube Music without a debug port" {
+    let flags = renewal_args("/data/profile")
+    assert flags.contains("--user-data-dir=/data/profile")
+    assert flags.contains("--headless=new")
+    assert flags.contains("https://music.youtube.com/")
+    assert !flags.contains("--disable-background-networking")
+    for f in flags { assert !f.contains("remote-debugging") }
+}
+
 test "History shows a YouTube Music visit only after the window opened" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = "/tmp/opencode/ytm-history-${std.sys.Process.pid()}"
@@ -153,7 +162,7 @@ priv fn write_script(path: str, text: str) needs { std.sys.Fs } fails { std.sys.
     std.sys.AtomicFile.commit(move f)?
 }
 
-test "sign-in runs without DevTools, reads the cookies afterwards and removes the profile" {
+test "sign-in runs without DevTools, reads the cookies afterwards and keeps the profile for renewal" {
     provide {
         std.sys.SystemEnv,
         std.sys.SystemFs,
@@ -188,7 +197,16 @@ test "sign-in runs without DevTools, reads the cookies afterwards and removes th
         assert log.contains("accounts.google.com /webdriver=false")
         assert !log.contains("webdriver=true")
         assert log.contains("music.youtube.com /\n")
-        assert !(std.sys.Fs.exists("$root/profile")?)
+        assert std.sys.Fs.exists("$root/profile/Default/Preferences")?
+        let port = read_port_file("$root/port")?
+        for c in cookies { if c.name == "SAPISID" { assert c.value == "test-sapisid" } }
+        std.sys.Fs.write("$root/renew", std.bytes.of_str("ready"))?
+        visit_music(browser, "$root/profile", test_flags(port))?
+        let renewed = read_cookies(browser, "$root/profile")?
+        assert has_login_cookie(renewed)
+        let changed = false
+        for c in renewed { if c.name == "SAPISID" && c.value == "refreshed" { changed = true } }
+        assert changed
         assert profile_processes("$root/profile").is_empty()
 
         let late = try_sign_in(browser, root, "https://accounts.google.com/stay", 3_000u64)
@@ -241,7 +259,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         body = b"ok"
         if host.startswith("music."):
-            for name, value in (("LOGIN_INFO", "test-login"), ("SAPISID", "test-sapisid")):
+            renew = os.path.exists(os.path.join(os.path.dirname(sys.argv[0]), "renew"))
+            sid = "refreshed" if renew and "LOGIN_INFO=test-login" in self.headers.get("Cookie", "") else "test-sapisid"
+            for name, value in (("LOGIN_INFO", "test-login"), ("SAPISID", sid)):
                 self.send_header("Set-Cookie", name + "=" + value + "; Path=/; Domain=.youtube.com; Secure; Max-Age=86400")
             body = b"<title>YouTube Music</title>ok"
         elif self.path == "/ServiceLogin":

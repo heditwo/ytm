@@ -22,7 +22,7 @@ priv fn ask_through(seen: Vec<bool>, data_dir: str) -> (Option<u64>, u64, Vec<Ms
     }
     let asked = 0u64
     let found: Option<u64> = provide { http.Client.Stub(move config), std.sys.Env.Fixed(move env) } {
-        ask_signed_in(.Some(session), results, { =>
+        ask_signed_in(.Some(session), results, { => Job.Home { seq: 1u64, session: .None } }, { _ =>
             let signed_in = seen[asked]
             asked += 1u64
             (asked, ytm.innertube.SignedInMeta { set_cookies: [], logged_in: .Some(signed_in) })
@@ -34,7 +34,7 @@ priv fn ask_through(seen: Vec<bool>, data_dir: str) -> (Option<u64>, u64, Vec<Ms
     (found, asked, told)
 }
 
-test "one signed-out answer is asked again, and the session ends only after the second" {
+test "one signed-out answer is asked again, and recovery starts after confirmation" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("ytm-session")?
         defer { std.r#test.TempDir.close_quiet(move dir) }
@@ -44,6 +44,6 @@ test "one signed-out answer is asked again, and the session ends only after the 
         assert retried.0 is .Some(2u64) && retried.2.is_empty()
         let ended = ask_through([false, false], dir.path())
         assert ended.0 is .None && ended.1 == 2u64
-        assert ended.2.len() == 1u64 && ended.2[0] is .SessionExpired
+        assert ended.2.len() == 1u64 && ended.2[0] is .SessionRejected { .. }
     }
 }

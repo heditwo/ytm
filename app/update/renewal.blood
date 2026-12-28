@@ -1,0 +1,125 @@
+namespace ytm
+
+const RENEW_INTERVAL_MS: u64 = 3_600_000u64
+const RENEW_RETRY_MS: u64 = 300_000u64
+
+pub enum RenewalResult {
+    Verified { session: ytm.auth.Session }
+    NoProfile
+    SignedOut
+    RetryLater
+}
+
+pub struct Renewal {
+    generation: u64 = 0u64
+    first: u64 = 0u64
+    due_ms: u64 = 0u64
+    running: bool = false
+    deferred: bool = false
+    reload_after_retry: bool = false
+    waiting: Vec<Job> = []
+}
+
+fn reset_renewal(mut s: AppState) {
+    let generation = s.renewal.generation + 1u64
+    s.renewal = Renewal { generation, first: generation, due_ms: s.now_ms + RENEW_INTERVAL_MS }
+    if s.session is .Some(current) {
+        let fresh = current.clone()
+        fresh.generation = generation
+        s.session = .Some(fresh)
+    }
+}
+
+fn tick_renewal(mut s: AppState) {
+    if !s.live || s.headless || !s.signed_in || s.renewal.running { return }
+    if s.renewal.due_ms != 0u64 && s.now_ms >= s.renewal.due_ms { start_renewal(mut s) }
+}
+
+priv fn start_renewal(mut s: AppState) {
+    let .Some(session) = s.session.clone() else { return }
+    s.renewal.running = true
+    s.jobs.push(Job.RenewSession { session })
+}
+
+fn on_session_updated(mut s: AppState, sent: ytm.auth.Session, reply: ytm.auth.Session) {
+    if !s.signed_in || sent.generation != s.renewal.generation { return }
+    let .Some(current) = s.session else { return }
+    let merged = ytm.auth.reconcile(current, sent, reply, s.now_secs.to_i64())
+    if merged.cookies == current.cookies { return }
+    s.jobs.push(Job.SaveSession { session: merged.clone() })
+    s.session = .Some(merged)
+}
+
+fn on_session_rejected(mut s: AppState, sent: ytm.auth.Session, move job: Job) {
+    if !s.signed_in || sent.generation < s.renewal.first { return }
+    let .Some(current) = s.session else { return }
+    if s.headless {
+        on_session_expired(mut s)
+        return
+    }
+    if sent.generation != current.generation || sent.cookie_header != current.cookie_header || s.renewal.deferred {
+        replay_request(mut s, move job)
+        return
+    }
+    s.renewal.waiting.push(move job)
+    if !s.renewal.running { start_renewal(mut s) }
+}
+
+fn on_renewed(mut s: AppState, generation: u64, move outcome: RenewalResult) {
+    if !s.signed_in || !s.renewal.running || generation != s.renewal.generation { return }
+    s.renewal.running = false
+    s.renewal.deferred = false
+    let reload = s.renewal.reload_after_retry
+    let recovering = !s.renewal.waiting.is_empty()
+    match move outcome {
+        .Verified { session } => {
+            let renewed = filled(session, s.session)
+            s.renewal.generation += 1u64
+            renewed.generation = s.renewal.generation
+            s.renewal.due_ms = s.now_ms + RENEW_INTERVAL_MS
+            s.jobs.push(Job.SaveSession { session: renewed.clone() })
+            s.session = .Some(renewed)
+            if reload {
+                s.renewal.reload_after_retry = false
+                request_home(mut s)
+            }
+            if recovering || reload {
+                request_library(mut s)
+                request_library_data(mut s)
+                request_liked(mut s)
+            }
+        },
+        .RetryLater => {
+            s.renewal.reload_after_retry = recovering || reload
+            s.renewal.deferred = true
+            s.renewal.due_ms = s.now_ms + RENEW_RETRY_MS
+        },
+        .NoProfile | .SignedOut => {
+            if recovering {
+                on_session_expired(mut s)
+                return
+            }
+            s.renewal.due_ms = 0u64
+        },
+    }
+    for job in std.mem.replace(mut s.renewal.waiting, []) {
+        replay_request(mut s, job.clone())
+    }
+}
+
+/// Only read requests can be repeated. Keep their original sequence numbers.
+priv fn replay_request(mut s: AppState, move job: Job) {
+    let .Some(fresh) = s.session.clone() else { return }
+    fresh.replayed = true
+    let session = Option.Some(fresh)
+    let again = match move job {
+        .Home { seq, .. } => Job.Home { seq, session },
+        .Search { seq, query, .. } => Job.Search { seq, query, session },
+        .Collection { seq, id, .. } => Job.Collection { seq, id, session },
+        .Artist { seq, id, .. } => Job.Artist { seq, id, session },
+        .Lyrics { seq, track_id, .. } => Job.Lyrics { seq, track_id, session },
+        .ResolveStream { gen, video_id, quality, force, .. } => Job.ResolveStream { gen, video_id, quality, force, session },
+        _ => return,
+    }
+    s.jobs.push(again)
+}

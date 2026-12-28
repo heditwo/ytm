@@ -23,6 +23,7 @@ test "a reply says whether the session is signed in" {
     assert logged_in(yes) is .Some(true)
     let no = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
     assert logged_in(no) is .Some(false)
+    assert logged_in(no.replace("0", "unknown")) is .None
     assert logged_in(r#"{"responseContext":{}}"#) is .None
     assert logged_in("not json") is .None
 }

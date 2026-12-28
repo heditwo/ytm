@@ -265,6 +265,8 @@ pub fn merge_set_cookies(session: Session, headers: Vec<str>, url: str, now_secs
         let _ = apply_set_cookie_header(mut jar, header, url, now_secs)
     }
     let merged = session_from_jar(move jar, Option.Some(now_secs))
+    merged.generation = session.generation
+    merged.replayed = session.replayed
     merged.auth_user = session.auth_user.clone()
     merged.page_id = session.page_id.clone()
     merged
@@ -286,4 +288,33 @@ pub fn merge_and_persist_session(session: Session, headers: Vec<str>, url: str, 
     let updated = merge_set_cookies(session, headers, url, now_secs)
     persist_session(updated)?
     updated
+}
+
+priv fn matching_cookie(jar: Vec<Cookie>, key: Cookie) -> Option<Cookie> {
+    for c in jar {
+        if same_key(c, key.domain, key.path, key.name) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Apply a response only to cookies that have not changed since its request.
+pub fn reconcile(current: Session, sent: Session, reply: Session, now: i64) -> Session {
+    let jar: Vec<Cookie> = []
+    for c in current.cookies {
+        if matching_cookie(sent.cookies, c) is .Some(old) && old == c {
+            if matching_cookie(reply.cookies, c) is .Some(next) { jar.push(next.clone()) }
+        } else {
+            jar.push(c.clone())
+        }
+    }
+    for c in reply.cookies {
+        if matching_cookie(sent.cookies, c) is .None && matching_cookie(current.cookies, c) is .None {
+            jar.push(c.clone())
+        }
+    }
+    let merged = session_from_jar(prune_expired(jar, now), .Some(now))
+    merged.auth_user = current.auth_user.clone()
+    merged.page_id = current.page_id.clone()
+    merged.generation = current.generation
+    merged
 }

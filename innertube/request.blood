@@ -244,7 +244,11 @@ priv fn read_logged_in(root: std.json.Pull) -> Option<bool> fails { std.json.Bad
         let in_params = false
         while next_item(mut params, mut in_params)? {
             if string_in(params, "key")? is .Some("logged_in") {
-                return if string_in(params, "value")? is .Some(value) { .Some(value == "1") } else { .None }
+                return match string_in(params, "value")? {
+                    .Some("1") => .Some(true),
+                    .Some("0") => .Some(false),
+                    _ => .None,
+                }
             }
         }
     }

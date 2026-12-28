@@ -39,37 +39,82 @@ pub fn meta_expired(first: Option<bool>, retry: Option<bool>, account: Option<bo
     verdict is ytm.auth.SessionVerdict.Expired
 }
 
-priv fn merge_cookies(session: ytm.auth.Session, cookies: Vec<str>) -> ytm.auth.Session needs { DiskNeeds } {
+priv fn updated_cookies(session: ytm.auth.Session, meta: ytm.innertube.SignedInMeta) -> ytm.auth.Session needs { std.sys.Clock } {
+    if meta.set_cookies.is_empty() { return session.clone() }
     let now = std.time.wall_ns() / 1_000_000_000i64
-    try {
-        ytm.auth.merge_and_persist_session(session, cookies, "https://music.youtube.com/", now)?
-    } catch {
-        std.sys.IoError { .. } => session.clone(),
+    ytm.auth.merge_set_cookies(session, meta.set_cookies, "https://music.youtube.com/", now)
+}
+
+priv fn keep_cookies(sent: ytm.auth.Session, updated: ytm.auth.Session, results: std.sync.Channel<Msg>) {
+    if sent.cookies != updated.cookies {
+        tell(results, Msg.SessionUpdated { sent: sent.clone(), session: updated.clone() })
     }
 }
 
-/// Keeps the cookies of an answer.
-priv fn keep_cookies(session: ytm.auth.Session, meta: ytm.innertube.SignedInMeta, results: std.sync.Channel<Msg>) -> ytm.auth.Session needs { DiskNeeds } {
-    if meta.set_cookies.is_empty() { return session.clone() }
-    let updated = merge_cookies(session, meta.set_cookies)
-    tell(results, Msg.SessionUpdated { session: updated.clone() })
-    updated
-}
-
-/// Asks YouTube, and asks again when the answer is for a signed-out user, which can happen once with a
-/// good session. `.None` means that the session ended; the UI has been told.
-priv fn ask_signed_in<T>(session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>, ask: () -> (T, ytm.innertube.SignedInMeta) fails E) -> Option<T> needs { WebNeeds } fails E {
-    let first = ask()?
+priv fn ask_signed_in<T>(
+    session: Option<ytm.auth.Session>,
+    results: std.sync.Channel<Msg>,
+    retry: () -> Job,
+    ask: (Option<ytm.auth.Session>) -> (T, ytm.innertube.SignedInMeta) fails E,
+) -> Option<T> needs { WebNeeds } fails E {
+    let first = ask(session)?
     let .Some(sess) = session else { return .Some(first.0) }
-    let (answer, meta) = if first.1.logged_in is .Some(false) { ask()? } else { first }
-    let updated = keep_cookies(sess, meta, results)
-    if meta.logged_in is .Some(false) && meta_expired(.Some(false), .Some(false), ytm.innertube.account_menu(updated)) {
-        ytm.auth.clear_session_caches() catch { err => ignored("clear session caches", std.text.show(err)) }
-        ytm.platform.log("session: YouTube says that these cookies are signed out")
-        tell(results, Msg.SessionExpired)
-        return .None
+    let updated = updated_cookies(sess, first.1)
+    if !(first.1.logged_in is .Some(false)) {
+        keep_cookies(sess, updated, results)
+        return .Some(first.0)
+    }
+    let (answer, meta) = ask(.Some(updated.clone()))?
+    let latest = updated_cookies(updated, meta)
+    if meta.logged_in is .Some(false) {
+        if !sess.replayed && meta_expired(first.1.logged_in, meta.logged_in, ytm.innertube.account_menu(latest)) {
+            let job = retry()
+            ytm.platform.log("session: request rejected twice, account menu signed out")
+            tell(results, Msg.SessionRejected { sent: sess.clone(), job })
+            return .None
+        }
+    } else if meta.logged_in is .Some(true) {
+        keep_cookies(sess, latest, results)
     }
     .Some(answer)
+}
+
+priv fn run_save_session(session: ytm.auth.Session) needs { DiskNeeds } {
+    ytm.auth.persist_session(session) catch { std.sys.IoError { .. } => ytm.platform.log("session: could not save cookie updates") }
+}
+
+priv fn run_renew(session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { LaneNeeds } {
+    let candidate = try { ytm.auth.renew_in_browser()? } catch {
+        ytm.auth.SignInError { message } => {
+            ytm.platform.log("session: renewal deferred: $message")
+            return tell(results, Msg.Renewed { generation: session.generation, outcome: .RetryLater })
+        },
+        std.sys.IoError { .. } => {
+            ytm.platform.log("session: could not open the sign-in profile")
+            return tell(results, Msg.Renewed { generation: session.generation, outcome: .RetryLater })
+        },
+    }
+    let outcome: RenewalResult = if candidate is .Some(fresh) {
+        let checked = filled(fresh, .Some(session.clone()))
+        match ytm.innertube.account_menu(checked) {
+            .Some(true) => {
+                ytm.platform.log("session: browser renewal verified")
+                RenewalResult.Verified { session: checked }
+            },
+            .Some(false) => {
+                ytm.platform.log("session: browser session also signed out")
+                RenewalResult.SignedOut
+            },
+            .None => {
+                ytm.platform.log("session: could not verify the browser session")
+                RenewalResult.RetryLater
+            },
+        }
+    } else {
+        ytm.platform.log("session: no saved sign-in browser profile")
+        RenewalResult.NoProfile
+    }
+    tell(results, Msg.Renewed { generation: session.generation, outcome })
 }
 
 priv fn run_reload_auth(results: std.sync.Channel<Msg>) needs { DiskNeeds } {

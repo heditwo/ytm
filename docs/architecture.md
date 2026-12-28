@@ -138,9 +138,11 @@ Order for a track: download, audio cache, URL cache, player API, yt-dlp. The nex
 
 ## Sign-in
 
-Google blocks sign-in in embedded views, so ytm opens a real browser with a private profile, reads its cookies after sign-in, and deletes the profile. Only youtube.com cookies are kept.
+ytm opens a Chromium browser with a separate profile for sign-in. The profile retains Google sign-in data. Only YouTube cookies go into `cookies.txt`.
 
-- `Set-Cookie` headers from YouTube update `cookies.txt`, which keeps the session alive.
+- The desktop app opens YouTube Music in that profile without a window once an hour. It verifies the new cookies with the account menu before it saves them.
+- If a read request and its retry report a signed-out session, ytm checks the account menu. If that also reports a signed-out session, ytm tries browser renewal and retries the read once. A temporary browser or network error delays renewal for five minutes.
+- One worker handles the profile and cookie file. Updates from earlier sessions are ignored. A late response can update only cookies that have not changed since the request.
 - A browser session can hold several Google accounts. `account.json` says which one is active.
 - Sign-out removes the cookies and everything that came with the session. Settings, library and downloads stay.
 

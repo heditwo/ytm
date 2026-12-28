@@ -53,6 +53,8 @@ ytm login cookies.txt   # Netscape cookies.txt file, for machines without a brow
 ytm logout
 ```
 
+ytm keeps a separate browser profile for Google sign-in. While the desktop app runs, it opens YouTube Music in the background once an hour and when YouTube rejects a session. Sign out to delete the profile. If you signed in with v0.2.0 or imported cookies, sign out and use **Sign in** once to enable renewal.
+
 ### Updates
 
 ytm looks for a new release at start and every 6 hours, checks it against `SHA256SUMS`, installs it and shows **Restart**. Turn this off in Settings, or run `ytm update`.
@@ -70,7 +72,7 @@ Update ytm. If that does not help, install or update `yt-dlp`: ytm uses it when 
 | Linux | Windows | Contents |
 | --- | --- | --- |
 | `~/.local/share/ytm/` | `%LOCALAPPDATA%\ytm\` | Your data (owner-only) |
-| `… cookies.txt`, `account.json` | | Session |
+| `… cookies.txt`, `account.json`, `sign-in-browser/` | | Session |
 | `… settings.json` | | Settings |
 | `… library.db` | | Play history and liked songs (SQLite) |
 | `… downloads/` | | Downloaded tracks |

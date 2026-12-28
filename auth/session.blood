@@ -2,6 +2,8 @@
 namespace ytm.auth
 
 pub struct Session {
+    pub generation: u64 = 0u64
+    pub replayed: bool = false
     /// `Cookie` header value for youtube.com requests (name=value; ...).
     pub cookie_header: str
     pub sapisid: Option<str> = .None
@@ -173,6 +175,7 @@ fn save_new_cookies(cookies_txt: str) needs { std.sys.Env, std.sys.Fs } fails { 
 /// Imports a cookies.txt file, dropping expired cookies.
 pub fn import_cookies_file_at(path: str, now_secs: i64) -> Session needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
     let session = load_at(path, now_secs)?
+    std.sys.Fs.remove_tree(sign_in_profile_dir())?
     save_new_cookies(to_netscape(session.cookies))?
     session
 }

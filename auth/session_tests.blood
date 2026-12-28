@@ -75,7 +75,9 @@ test "imported cookies are a filtered private file and rejects bad input" {
         let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
         defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
         let jar = ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\ta\n.google.com\tTRUE\t/\tTRUE\t0\tSID\tb\n"
+        ytm.platform.write_private("$root/ytm/sign-in-browser/Default/Preferences", "old")?
         let session = import_text(jar)?
+        assert !std.sys.Fs.exists(sign_in_profile_dir())?
         assert session.cookie_header == "SID=a"
         let path = std.path.join(std.path.join(root, "ytm"), "cookies.txt")
         let written = std.sys.Fs.read_text(path)?
@@ -255,4 +257,14 @@ test "a new sign-in replaces the session that a Rust version saved" {
         assert std.sys.Fs.read_text("$data/cookies.txt")?.contains("SID\ta")
         assert !std.sys.Fs.exists("$data/rustypipe_cache.json")?
     }
+}
+
+test "a late response can update unrelated cookies without reverting rotation" {
+    let sent = parse_cookies_txt(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\told\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\told\n")?
+    let url = "https://music.youtube.com/"
+    let now = 1000i64
+    let current = merge_set_cookies(sent, ["SID=rotated; Domain=.youtube.com; Path=/"], url, now)
+    let reply = merge_set_cookies(sent, ["SID=stale; Domain=.youtube.com; Path=/", "PREF=changed; Domain=.youtube.com; Path=/"], url, now)
+    let merged = reconcile(current, sent, reply, now)
+    assert merged.cookie_header == "SID=rotated; PREF=changed"
 }

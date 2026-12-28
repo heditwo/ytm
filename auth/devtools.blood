@@ -171,6 +171,7 @@ priv fn read_cookies(browser: str, profile: str) -> Vec<Cookie>
     } catch {
         err => Result.Err(err),
     }
+    let _ = std.sys.IoChild.wait_within(mut child, 2_000_000_000u64) catch { std.sys.IoError { .. } => .None }
     std.sys.IoChild.abort(move child)
     match outcome {
         Result.Ok(cookies) => cookies,

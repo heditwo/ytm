@@ -35,7 +35,10 @@ pub enum Job {
     OpenLog
     WarmPlayer
     ReloadAuth
+    RenewSession { session: ytm.auth.Session }
+    SaveSession { session: ytm.auth.Session }
     SignInBrowser
+    ClearSessionCaches
     SignOutCleanup
     ClearUrlCache
     Discord { now_playing: Option<ytm.discord.DiscordNowPlaying> }

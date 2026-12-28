@@ -162,8 +162,9 @@ pub enum Msg {
     AutoplayFailed { seq: u64, message: str }
     DownloadsUpdated { snapshot: ytm.model.DownloadsSnapshot }
     CacheUpdated { bytes: u64, notice: str }
-    SessionUpdated { session: ytm.auth.Session }
-    SessionExpired
+    SessionUpdated { sent: ytm.auth.Session, session: ytm.auth.Session }
+    SessionRejected { sent: ytm.auth.Session, job: Job }
+    Renewed { generation: u64, outcome: RenewalResult }
     AccountFound { seq: u64, account: Option<ytm.auth.Account> }
     Retry { part: Part }
     SignInFailed { message: str }

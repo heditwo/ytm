@@ -1,6 +1,6 @@
 /// Sign-in in a Chromium-family browser with a private profile under ytm. The user signs in in a
 /// plain window (browser_window.blood); after it closes, a headless browser on the same profile gives
-/// the cookies over the DevTools protocol, and the profile is removed.
+/// the cookies over the DevTools protocol. Keep the profile to renew the session.
 namespace ytm.auth
 
 pub const SIGN_IN_URL: str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
@@ -29,9 +29,11 @@ pub struct BrowserLaunch {
     pub timeout_ms: u64 = GIVE_UP_MS
 }
 
-priv fn profile_args(profile: str) -> Vec<str> {
+priv fn profile_args(profile: str, online: bool = false) -> Vec<str> {
     let flags: Vec<str> = ["--user-data-dir=${ytm.platform.native_path(profile)}"]
-    for f in COMMON_FLAGS { flags.push(f.clone()) }
+    for f in COMMON_FLAGS {
+        if !online || f != "--disable-background-networking" { flags.push(f.clone()) }
+    }
     flags
 }
 
@@ -84,8 +86,7 @@ priv fn window_then_cookies(launch: BrowserLaunch) -> Vec<Cookie>
     cookies
 }
 
-/// Shows the sign-in page and returns the youtube.com cookies once signed in. Always kills the
-/// profile's processes and deletes the profile.
+/// Shows the sign-in page and returns the youtube.com cookies once signed in. Discard failed profiles.
 pub fn collect_youtube_cookies(move launch: BrowserLaunch) -> Vec<Cookie>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Fs }
     fails { SignInError, std.sys.IoError } {
@@ -99,10 +100,12 @@ pub fn collect_youtube_cookies(move launch: BrowserLaunch) -> Vec<Cookie>
         std.sys.IoError { kind, path } => Result<Vec<Cookie>, SignInError>.Err(SignInError { message: "${path}: ${kind.message()}" }),
     }
     kill_profile_processes(launch.profile, 3_000u64)
-    let _ = try { remove_profile(launch.profile)?; true } catch { std.sys.IoError { .. } => false }
     match outcome {
         Result.Ok(cookies) => cookies,
-        Result.Err(err) => fail err,
+        Result.Err(err) => {
+            remove_profile(launch.profile)?
+            fail err
+        },
     }
 }
 
@@ -133,4 +136,42 @@ pub fn sign_in_with_browser() -> Session
         app_url: SIGN_IN_URL.clone(),
     })?
     persist_session_from_cookies(cookies)?
+}
+
+/// The site runs in its own browser process. Only the offline reader uses DevTools.
+fn renewal_args(profile: str) -> Vec<str> {
+    let flags = profile_args(profile, true)
+    flags.push("--headless=new")
+    flags.push("--dump-dom")
+    flags.push("--virtual-time-budget=10000")
+    flags.push("https://music.youtube.com/")
+    flags
+}
+
+fn visit_music(browser: str, profile: str, extra_flags: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { SignInError, std.sys.IoError } {
+    let flags = renewal_args(profile)
+    for flag in extra_flags { flags.push(flag.clone()) }
+    let child = spawn_browser(browser, flags)?
+    defer std.sys.IoChild.abort(move child)
+    let .Some(exit) = std.sys.IoChild.wait_within(mut child, 25_000_000_000u64)? else {
+        fail SignInError { message: "the background browser timed out" }
+    }
+    if !(exit is .Code { code: 0u8 }) { fail SignInError { message: "the background browser failed" } }
+}
+
+/// A missing profile is normal after a cookie import or an upgrade from v0.2.0.
+pub fn renew_in_browser() -> Option<Session>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { SignInError, std.sys.IoError } {
+    let profile = sign_in_profile_dir()
+    if !std.sys.Fs.exists(std.path.join(profile, "Default/Preferences"))? { return .None }
+    let .Some(browser) = find_browser() else { fail SignInError { message: "browser unavailable" } }
+    if !profile_processes(profile).is_empty() { fail SignInError { message: "browser profile busy" } }
+    visit_music(browser, profile, [])?
+    let cookies = read_cookies(browser, profile)?
+    let now = std.time.wall_ns() / 1_000_000_000i64
+    let session = parse_cookies_txt_at(to_netscape(cookies), now) catch {
+        _ => fail SignInError { message: "browser did not return usable cookies" },
+    }
+    .Some(session)
 }
