@@ -17,7 +17,7 @@ test "jobs go to their lanes and the newest search and stream are remembered" {
             Job.Search { seq: 4u64, query: "daft", session: .None },
             Job.Search { seq: 5u64, query: "daft p", session: .None },
             Job.Home { seq: 1u64, session: .None },
-            Job.Keep { id: "a" },
+            Job.RemoveDownload { id: "a" },
             Job.Discord { now_playing: .None },
         ]
         flush_jobs(mut s, lanes)
@@ -29,7 +29,7 @@ test "jobs go to their lanes and the newest search and stream are remembered" {
         assert next_is(lanes.browse, { job => job is .Search { seq: 4u64, .. } })
         assert next_is(lanes.browse, { job => job is .Search { seq: 5u64, .. } })
         assert next_is(lanes.browse, { job => job is .Home { .. } })
-        assert next_is(lanes.disk, { job => job is .Keep { .. } })
+        assert next_is(lanes.disk, { job => job is .RemoveDownload { .. } })
         assert lanes.presence.try_recv() is .Ok(event) && event is .Update { now_playing: .None }
         Lanes.close(move lanes)
     }

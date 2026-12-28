@@ -74,7 +74,6 @@ priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
         Job.ResolveStream { gen, video_id, session, quality, force } => if !lanes.stream_is_old(gen) {
             run_stream(gen, video_id, session, quality, force, lanes.proxy, results)
         },
-        Job.Keep { id } => run_keep(lanes.proxy, id),
         Job.WarmPlayer => ytm.innertube.warm_player(),
         Job.ClearUrlCache => run_clear_url_cache(),
 
@@ -102,7 +101,6 @@ priv fn job_label(job: Job) -> str {
     match job {
         .ResolveStream { gen, video_id, force, .. } => "stream gen=$gen id=$video_id force=$force"
         .Artwork { key } => "art $key"
-        .Keep { id } => "keep $id"
         .Autoplay { video_id, .. } => "autoplay $video_id"
         .Collection { id, .. } => "collection $id"
         .Home { .. } => "home"

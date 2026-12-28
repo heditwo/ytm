@@ -25,7 +25,6 @@ pub enum Job {
     RemoveDownload { id: str }
     RemoveCollectionDownload { id: str }
     RefreshDownloads
-    Keep { id: str }
     RefreshCache { limit: u64 }
     ClearCache
     CheckUpdates

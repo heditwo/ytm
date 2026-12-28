@@ -124,7 +124,7 @@ priv fn serve_track(
         send_error(raw, "404 Not Found")
         return
     }
-    let up = Upstream { track_id: id.clone() }
+    let up = Upstream { track_id: id.clone(), client: raw }
     let opening = Opening { total: source.total }
     if source.total == 0u64 { opening = open_unsized(p, mut up, raw, range) ?? return }
     let Opening { total, fetched: ready } = move opening
@@ -170,6 +170,7 @@ priv fn send_range(
     while pos <= plan.end {
         if client_gone(raw) { return }
         let fetched = Upstream.fetch(mut up, p, pos, std.num.min(pos + chunk - 1u64, plan.end))
+        if fetched is .Err(FETCH_CANCELLED) { return }
         if fetched is .Ok(got) && got.start != pos { return }
         if fetched is .Ok(got) && !got.body.is_empty() {
             let len = std.num.min(got.body.len(), plan.end - pos + 1u64)
@@ -280,38 +281,4 @@ pub fn Proxy.stop(p: Proxy) needs { std.sys.Net } {
         }
         std.sys.Net.close_quiet(move wake)
     }
-}
-
-/// Fetches the whole track into the audio cache now (blocking); `true` when cached.
-pub fn Proxy.keep(
-    p: Proxy,
-    id: str,
-) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, StreamRefresher } {
-    let (root, limit) = proxy_cache(p)
-    if is_cached(root, id) { return true }
-    let source = get_source(p, id) ?? return false
-    let up = Upstream { track_id: id.clone() }
-    let total = source.total
-    let ready: Option<FetchedRange> = .None
-    if total == 0u64 {
-        let .Ok(first) = Upstream.fetch(mut up, p, 0u64, PROXY_FIRST_CHUNK - 1u64) else { return false }
-        total = if first.total > 0u64 { first.total } else { first.body.len() }
-        ready = .Some(first)
-    }
-    let .Some(writer) = AudioWriter.begin(root, id, source.ext, source.gain_db, total, limit) else { return is_cached(root, id) }
-    let pos = 0u64
-    while pos < total {
-        let next: std.Result<FetchedRange, u64> = match std.mem.replace(mut ready, Option<FetchedRange>.None) {
-            .Some(first) => .Ok(first),
-            .None => Upstream.fetch(mut up, p, pos, std.num.min(pos + PROXY_MAX_CHUNK, total) - 1u64),
-        }
-        let .Ok(fetched) = next else { break }
-        if fetched.start != pos || fetched.body.is_empty() { break }
-        if fetched.total > 0u64 { total = fetched.total }
-        let len = std.num.min(fetched.body.len(), total - pos)
-        if !keep_bytes(mut writer, pos, fetched.body.view_of()[0u64..len]) { break }
-        pos += len
-    }
-    AudioWriter.abort(mut writer)
-    pos >= total && is_cached(root, id)
 }

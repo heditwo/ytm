@@ -7,8 +7,7 @@ priv const HOVER_DELAY_MS: u64 = 150u64
 priv const MAX_HOVER_PREFETCHES: u64 = 2u64
 
 fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.model.Stream, move path: str) {
-    let key = if stream.cache_key.is_empty() { id.clone() } else { stream.cache_key.clone() }
-    let reusable = stream.cache_key.is_empty() || key == ytm.innertube.stream_key(id, s.audio_quality, s.signed_in)
+    let reusable = stream.cache_key.is_empty() || stream.cache_key == ytm.innertube.stream_key(id, s.audio_quality, s.signed_in)
     let current = current_track_id(s) is .Some(playing) && playing == id
     if is_prefetch_gen(gen) {
         if (gen & ~PREFETCH_BIT) <= s.prefetch_floor { return }
@@ -30,7 +29,6 @@ fn on_stream_ready(mut s: AppState, gen: u64, move id: str, move stream: ytm.mod
     if gen != s.play_gen || !current || (s.player_loaded_id == id && s.player_loaded_gen == gen) { return }
     if reusable { stream_put(mut s, id.clone(), stream.clone()) }
     s.player_ops.push(PlayerOp.Load { stream: stream, id: id.clone(), gen: gen })
-    if path.starts_with("proxy-") { s.jobs.push(Job.Keep { id: key }) }
     s.resolve_path = path
 }
 

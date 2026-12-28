@@ -135,7 +135,7 @@ pub fn flush_jobs(mut s: AppState, lanes: Lanes) {
             .ResolveStream { .. } | .WarmPlayer => { let _ = lanes.stream.try_send(move job) },
             .SignInBrowser | .ClearSessionCaches | .SignOutCleanup | .SaveSession { .. } | .RenewSession { .. } | .ReloadAuth => { let _ = lanes.auth.try_send(move job) },
             .Artwork { .. } => { let _ = lanes.art.try_send(move job) },
-            .RecordPlay { .. } | .SetLiked { .. } | .Keep { .. } | .DownloadTrack { .. } | .DownloadCollection { .. } | .RemoveDownload { .. }
+            .RecordPlay { .. } | .SetLiked { .. } | .DownloadTrack { .. } | .DownloadCollection { .. } | .RemoveDownload { .. }
                 | .RemoveCollectionDownload { .. } | .RefreshDownloads | .RefreshCache { .. } | .ClearCache => { let _ = lanes.disk.try_send(move job) },
             _ => { let _ = lanes.browse.try_send(move job) },
         }

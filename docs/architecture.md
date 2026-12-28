@@ -132,7 +132,7 @@ sequenceDiagram
 - While ytm prepares a new version, tracks use the previous one. If there is no previous version, signed-in playback waits for preparation. It tries an anonymous stream only if the signed-in request fails.
 - If the player API fails, ytm runs `yt-dlp` from its own folder or `PATH`. yt-dlp wants a JavaScript runtime of its own: `deno`, `node` or `bun` from `PATH`, or `qjs.exe` in the Windows zip.
 
-A stream goes through a local proxy, which asks for ranges twice when the first answer is slow, gets a new URL after a 403, and continues after an early end.
+The local proxy caches audio as mpv reads it. It cancels the current request when mpv disconnects. Only the opening range can have parallel requests if the response is slow. The proxy gets a new URL after a 403 and continues after an early end.
 
 Order for a track: download, audio cache, URL cache, player API, yt-dlp. The next track and rows under the pointer resolve in advance. The proxy and both caches use a separate key for each quality setting and sign-in state.
 

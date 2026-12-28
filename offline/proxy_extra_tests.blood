@@ -104,7 +104,7 @@ fn extra_get(url: str, range: Option<str>) -> ExtraResp needs { std.sys.Net, std
     ExtraResp { status, head, body, first_byte_ns: first_ns, total_ns }
 }
 
-fn extra_skip(url: str) needs { std.sys.Net } {
+fn extra_skip(url: str, state: std.sync.Shared<std.sync.Mutex<FakeState>>) needs { std.sys.Net, std.tasks.Tasks } {
     if !url.starts_with("http://") { return }
     let slash = extra_slash(url, 7u64)
     let hostport = substr(url, 7u64, slash)
@@ -120,7 +120,10 @@ fn extra_skip(url: str) needs { std.sys.Net } {
     let _ = extra_post(raw, std.bytes.of_str(req))
     let buf = std.bytes.Bytes.with_capacity(1024)
     let _ = extra_recv(raw, mut buf, 512u64)
-    let _ = extra_recv(raw, mut buf, 512u64)
+    for _ in 0u64..1000u64 {
+        if fake_starts(state).contains(PROXY_FIRST_CHUNK) { break }
+        std.tasks.sleep(std.time.millis(5i64)) catch { _ => break }
+    }
     let f = std.os.from_raw(raw)
     std.sys.Net.close_quiet(move f)
 }
@@ -501,7 +504,7 @@ test "skipped track stops upstream range fetches and leaves no cache" {
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
         defer std.sync.Shared.release_mutex(move fstate)
-        let cfg = FakeCfg { size, seed: 4u8 }
+        let cfg = FakeCfg { size, seed: 4u8, hold_later: true }
         scope {
             let fake_task = fork {
                 let sp = stop.share()
@@ -512,15 +515,17 @@ test "skipped track stops upstream range fetches and leaves no cache" {
             }
             let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: 0.0, expires_at: 0u64 }
             let purl = Proxy.url_for(proxy, "skipTrack01", stream)
+            Proxy.mark_validated(proxy, "skipTrack01")
             let server = fork { Proxy.serve_n(proxy, 1u64) }
-            extra_skip(purl)
+            extra_skip(purl, fstate)
             let _ = std.tasks.Task.join_ok<()>(move server)
+            let cancelled = fake_release(fstate)
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)
             let starts = fake_starts(fstate)
-            assert starts[0] == 0u64
-            // How many small chunks are on their way when the client leaves depends on socket buffers.
-            for at in starts { assert at < size / 2u64 }
+            assert cancelled
+            assert starts.contains(PROXY_FIRST_CHUNK)
+            assert !starts.contains(262144u64)
             assert !is_cached(root, "skipTrack01")
             assert !ytm.platform.is_file(std.path.join(root, "skipTrack01.webm.part"))
             assert !ytm.platform.is_file(std.path.join(root, "skipTrack01.webm"))
@@ -549,7 +554,6 @@ test "invalid ids are rejected by the proxy and do not escape the cache root" {
         assert Proxy.url_for(proxy, "short", stream) == ""
         assert Proxy.url_for(proxy, "dQw4w9WgXcQ", stream) != ""
         assert Proxy.source_url(proxy, "../escape01") is .None
-        assert Proxy.keep(proxy, "../escape01") == false
         assert !ytm.platform.is_file(std.path.join(td.path().clone(), "escape01.webm"))
         assert !is_cache_part_escape(root)
     }
@@ -604,7 +608,7 @@ test "proxy throughput and allocation metrics" {
     }
 }
 
-test "proxy keep caches the whole track and cached playback bypasses upstream" {
+test "full playback caches the track and replay bypasses upstream" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), TestRefreshTo("http://127.0.0.1:1/none") } {
         let td = std.r#test.TempDir.with_prefix("ytm-keep")?
         defer { std.r#test.TempDir.close_quiet(move td) }
@@ -631,8 +635,11 @@ test "proxy keep caches the whole track and cached playback bypasses upstream" {
                 std.sync.Shared.release_mutex(move st)
             }
             let stream = ytm.model.Stream { url: url0, user_agent: Option.Some("agent"), gain_db: -1.5, expires_at: 0u64 }
-            let _ = Proxy.url_for(proxy, "keepTrack01", stream)
-            assert Proxy.keep(proxy, "keepTrack01")
+            let first = Proxy.url_for(proxy, "keepTrack01", stream)
+            let playback = fork { Proxy.serve_n(proxy, 1u64) }
+            let loaded = extra_get(first, .None)
+            let _ = std.tasks.Task.join_ok<()>(move playback)
+            assert loaded.body.len() == size
             assert is_cached(root, "keepTrack01")
             fake_stop(stop, fake_port)
             let _ = std.tasks.Task.join_ok<()>(move fake_task)

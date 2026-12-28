@@ -107,8 +107,7 @@ priv fn read_range(resp: http.ClientResponse, url: str, start: u64) -> std.Resul
 const HEDGE_MAX_SPAN: u64 = 1048576u64
 const HEDGE_DELAYS_MS: [i64; 3] = [0i64, 120i64, 280i64]
 
-/// Ranged upstream GET in hedged attempts starting at 0, 120 and 280 ms. A range over 1 MiB is
-/// asked for once: extra attempts would only split the bandwidth.
+/// Hedge only the opening range. Duplicate requests for later ranges can starve playback.
 pub fn fetch_range_hedged(
     url: str,
     user_agent: Option<str>,
@@ -116,7 +115,7 @@ pub fn fetch_range_hedged(
     end: u64,
 ) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks } {
     if end < start { return .Err(FETCH_BAD_REQUEST) }
-    if end - start >= HEDGE_MAX_SPAN { return fetch_range_once(url, user_agent, start, end, false) }
+    if start > 0u64 || end - start >= HEDGE_MAX_SPAN { return fetch_range_once(url, user_agent, start, end, false) }
     std.tasks.race_n_ok<FetchedRange, u64>(3u64, 3u64, { i =>
         if i > 0u64 {
             std.tasks.sleep(std.time.millis(HEDGE_DELAYS_MS[i])) catch { std.tasks.Cancelled { .. } => return .Err(FETCH_CANCELLED) }

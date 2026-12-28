@@ -112,6 +112,7 @@ fn refresh_source(p: Proxy, track_id: str, seen: str) -> bool needs { StreamRefr
 
 /// A connection's fetches of one track. It asks for a new URL only so often.
 struct Upstream {
+    client: i32
     track_id: str
     refreshes: u64 = 0u64
 }
@@ -122,18 +123,19 @@ fn Upstream.fetch(
     p: Proxy,
     start: u64,
     end: u64,
-) -> std.Result<FetchedRange, u64> needs { http.Client, std.tasks.Tasks, StreamRefresher } {
+) -> std.Result<FetchedRange, u64> needs { http.Client, std.sys.Net, std.tasks.Tasks, StreamRefresher } {
     let attempts = 0u64
     let failure = 0u64
     loop {
         attempts += 1u64
         let source = get_source(p, up.track_id) ?? return .Err(failure)
-        match fetch_range_hedged(source.url, source.user_agent, start, end) {
+        match fetch_for_client(up.client, source.url, source.user_agent, start, end) {
             .Ok(fetched) => {
                 if fetched.url != source.url || fetched.total != source.total { update_source(p, up.track_id, fetched) }
                 return .Ok(fetched)
             },
             .Err(code) => {
+                if code == FETCH_CANCELLED { return .Err(code) }
                 failure = code
                 if (is_stale_code(code) || attempts >= 2u64) && up.refreshes < MAX_REFRESHES {
                     up.refreshes += 1u64
@@ -192,4 +194,15 @@ fn claim_validation(p: Proxy, track_id: str) -> bool {
         st.sources[i].validated = true
         first
     })
+}
+
+priv fn fetch_for_client(raw: i32, url: str, agent: Option<str>, start: u64, end: u64) -> std.Result<FetchedRange, u64> needs { http.Client, std.sys.Net, std.tasks.Tasks } {
+    let result = std.tasks.race_n_ok<std.Result<FetchedRange, u64>, u64>(2u64, 2u64, { i =>
+        if i == 0u64 { return .Ok(fetch_range_hedged(url, agent, start, end)) }
+        loop {
+            std.tasks.sleep(std.time.millis(40i64)) catch { _ => return .Err(FETCH_CANCELLED) }
+            if client_gone(raw) { return .Ok(.Err(FETCH_CANCELLED)) }
+        }
+    })
+    match move result { .Ok(answer) => answer, .Err(code) => .Err(code) }
 }

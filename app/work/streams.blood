@@ -63,12 +63,6 @@ priv fn run_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, q
     if !(result.path is .Cache) && key == requested { ytm.innertube.cache_stream(key, result.stream) }
 }
 
-priv fn run_keep(proxy: ytm.offline.Proxy, id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {
-    // The proxy saves the track while mpv reads it; downloading it twice would slow the start down.
-    std.tasks.sleep(std.time.millis(1500i64)) catch { std.tasks.Cancelled {} => return }
-    let _ = ytm.offline.Proxy.keep(proxy, id)
-}
-
 priv fn run_clear_url_cache() needs { DiskNeeds } {
     ytm.platform.remove_if_exists(ytm.innertube.url_cache_path()) catch { err => ignored("clear stream URLs", std.text.show(err)) }
 }
