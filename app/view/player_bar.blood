@@ -129,7 +129,10 @@ priv fn play_button(mut v: ui.View<Msg>, playing: bool) {
                     v.rect("right", bounds)
                 })
             } else {
-                ytm.icons.draw(mut v, "glyph", .Play, 22.0, pal.bg)
+                v.canvas_static("glyph", ui.Size { w: 44.0, h: 44.0 }, |mut c| {
+                    // The triangle's centroid is the centre of the button.
+                    c.tri_solid(ui.canvas.Pt.new(18.0, 15.0), ui.canvas.Pt.new(30.0, 22.0), ui.canvas.Pt.new(18.0, 29.0), pal.bg, 0u32)
+                })
             }
         },
     )

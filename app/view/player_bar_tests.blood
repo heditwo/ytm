@@ -9,26 +9,32 @@ test "player buttons stay centred between the sides at every width" {
     assert x3 + CONTROLS_W * 0.5 == 340.0 && w3 == 0.0
 }
 
+priv fn button_pixels(playing: bool, scale: u64) -> buf<u8> needs { ui.WindowHost } {
+    let backing = if scale == 2000u64 { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
+    let sh = ui.Window.open(44.0, 44.0, "playback", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: backing })
+    assert sh.is_open()
+    defer sh.close()
+    if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
+    let sc = ui.Scene.new<Msg>(44.0, 44.0)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, playing, mut sh, |active, mut v| play_button(mut v, active))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    let w = 44u64 * scale / 1000u64
+    let size = w * w * 4u64
+    let px = std.buf.filled<u8>(size, 0u8)
+    let n = {
+        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
+        sh.read_pixels(mut dst)
+    }
+    assert n == size
+    px
+}
+
 test "pause button has two solid bars at desktop display scales" {
     provide { ui.WindowHost } {
         for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
-            let backing = if scale == 2000u64 { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
-            let sh = ui.Window.open(44.0, 44.0, "pause", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: backing })
-            assert sh.is_open()
-            defer sh.close()
-            if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
-            let sc = ui.Scene.new<Msg>(44.0, 44.0)
-            sc.invalidate()
-            let kind = ui.Scene.step_host_with(mut sc, true, mut sh, |playing, mut v| play_button(mut v, playing))
-            let _ = ui.Window.present(mut sh, mut sc, kind, false)
+            let px = button_pixels(true, scale)
             let w = 44u64 * scale / 1000u64
-            let size = w * w * 4u64
-            let px = std.buf.filled<u8>(size, 0u8)
-            let n = {
-                let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
-                sh.read_pixels(mut dst)
-            }
-            assert n == size
             let edge = 16u64 * scale / 1000u64
             let stride = 8u64 * scale / 1000u64
             for y in edge..(w - edge) {
@@ -48,6 +54,38 @@ test "pause button has two solid bars at desktop display scales" {
                     } else {
                         assert green > 235u8
                     }
+                }
+            }
+        }
+    }
+}
+
+test "play triangle is symmetric and tapers to a single tip at desktop display scales" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
+            let px = button_pixels(false, scale)
+            let w = 44u64 * scale / 1000u64
+            let edge = 18u64 * scale / 1000u64
+            let tip = (30u64 * scale + 999u64) / 1000u64
+            for x in (edge - 1u64)..(tip + 1u64) {
+                let center = px[(w / 2u64 * w + x) * 4u64 + 1u64]
+                if x < edge || x >= tip {
+                    assert center > 235u8
+                }
+                let last = center
+                for y in (w / 2u64)..(30u64 * scale / 1000u64) {
+                    let lower = px[(y * w + x) * 4u64 + 1u64]
+                    let upper = px[((w - 1u64 - y) * w + x) * 4u64 + 1u64]
+                    assert (lower.to_i64() - upper.to_i64()).abs() <= 1
+                    if x > edge && x < tip {
+                        let dx = 30.0 * scale.to_f32() / 1000.0 - (x.to_f32() + 0.5)
+                        let dy = y.to_f32() + 0.5 - w.to_f32() * 0.5
+                        let inside = dx * 7.0 / 12.0 - dy
+                        if inside > 0.6 { assert lower < 25u8 }
+                        if inside < -0.6 { assert lower > 235u8 }
+                    }
+                    assert lower >= last
+                    last = lower
                 }
             }
         }
