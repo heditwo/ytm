@@ -22,3 +22,16 @@ test "url cache saves, loads and drops what expired" {
 
     }
 }
+
+test "a cached URL matches only its quality and sign-in state" {
+    provide { std.sys.MemFs } {
+        let path = "/cache/urls.json"
+        let id = "track000001"
+        let normal = stream_key(id, .Normal, true)
+        save_url(path, normal, UrlEntry { url: "https://example.test/normal", expires_at: 2000 }, 1000)?
+        assert load_url(path, normal, 1000) is .Some(_)
+        assert load_url(path, stream_key(id, .Normal, false), 1000) is .None
+        assert load_url(path, stream_key(id, .High, true), 1000) is .None
+        assert load_url(path, stream_key(id, .Auto, true), 1000) is .None
+    }
+}

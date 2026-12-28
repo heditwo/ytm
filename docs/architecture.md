@@ -129,12 +129,12 @@ sequenceDiagram
 
 - The solver is yt-dlp's [ejs](https://github.com/yt-dlp/ejs) (`js/ejs`), compiled into the program with QuickJS-ng.
 - Player code runs in the ytm process, but gets no file, network or process functions. A deadline and a memory limit stop bad code.
-- While ytm prepares a new version, tracks use the previous one. With none, a signed-in user gets a signed-out stream.
+- While ytm prepares a new version, tracks use the previous one. If there is no previous version, signed-in playback waits for preparation. It tries an anonymous stream only if the signed-in request fails.
 - If the player API fails, ytm runs `yt-dlp` from its own folder or `PATH`. yt-dlp wants a JavaScript runtime of its own: `deno`, `node` or `bun` from `PATH`, or `qjs.exe` in the Windows zip.
 
 A stream goes through a local proxy, which asks for ranges twice when the first answer is slow, gets a new URL after a 403, and continues after an early end.
 
-Order for a track: download, audio cache, URL cache, player API, yt-dlp. The next track and rows under the pointer resolve in advance.
+Order for a track: download, audio cache, URL cache, player API, yt-dlp. The next track and rows under the pointer resolve in advance. The proxy and both caches use a separate key for each quality setting and sign-in state.
 
 ## Sign-in
 
@@ -158,7 +158,7 @@ The formats are those of v0.1.x, which was written in Rust. Keep them readable f
 | `library.db` | Same schema, WAL mode. |
 | `downloads/tracks/ID.json` | One record per audio file. v0.1.x deletes audio without one. |
 | `downloads/collections.json`, `queue.json` | Collections and waiting downloads. |
-| `cache/audio/ID.json` | Gain. `played_at` is ours; without it the file's time counts. |
+| `cache/audio/ID-QUALITY.json` | Gain. `played_at` is ours; without it the file's time counts. |
 | `cache/players/ID.js`, `ID.sts` | Prepared player code and its timestamp. |
 | `rustypipe_cache.json` | Second copy of the v0.1.x session. Read for the active account; removed on sign-out and sign-in. |
 

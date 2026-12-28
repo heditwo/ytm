@@ -66,17 +66,17 @@ fn sleep_segments(mut v: ui.View<Msg>, selected: u64) {
     })
 }
 
-priv fn segments_box(mut v: ui.View<Msg>, w: ui.Sizing) -> ui.Box {
+priv fn segments_box(mut v: ui.View<Msg>, w: ui.Sizing, height: f32 = 30.0) -> ui.Box {
     let st = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x1B1C1Eu32, 1.0))
         radius: 9.0
         border_w: 1.0
         border: .Some(ui.Color.from_rgb(0x333437u32, 1.0))
     })
-    ui.Box { w, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(1.0), align: .Center, style: st }
+    ui.Box { w, h: .Fixed { pt: height }, pad: ui.Insets.all(1.0), align: .Center, style: st }
 }
 
-priv fn segment(mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width: ui.Sizing, move msg: Msg) {
+priv fn segment(mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width: ui.Sizing, move msg: Msg, caption: str = "") {
     let pal = ytm.theme.palette()
     let (st, text_st) = if selected {
         (
@@ -89,14 +89,42 @@ priv fn segment(mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width:
             v.style(ui.Style { font: body_font(), color: .Some(ui.Color.from_rgb(0xA9ABADu32, 1.0)), hover_color: .Some(pal.text) }),
         )
     }
-    let b = ui.Box { w: width, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }
-    ytm.theme.click_row_ix(mut v, ix, b, move msg, |mut v| v.label_styled(label, text_st))
+    let height: f32 = if caption.is_empty() { 28.0 } else { 48.0 }
+    let b = ui.Box { w: width, h: .Fixed { pt: height }, align: .Center, justify: .Center, style: st }
+    ytm.theme.click_row_ix(mut v, ix, b, move msg, |mut v| {
+        if caption.is_empty() {
+            v.label_styled(label, text_st)
+        } else {
+            v.col("choice", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }, |mut v| {
+                v.label_styled(label, text_st)
+                ytm.theme.label(mut v, caption, ytm.theme.font(11.0, 500u16), if selected { pal.accent } else { pal.text_secondary })
+            })
+        }
+    })
 }
 
-fn crossfade_slider(mut v: ui.View<Msg>, crossfade_seconds: f32) {
+fn quality_segments(mut v: ui.View<Msg>, selected: u64, width: f32) {
+    if width < 328.0 {
+        quality_row(mut v, "quality-segments", selected, 0u64, 2u64)
+        quality_row(mut v, "quality-segments-low", selected, 2u64, 4u64)
+    } else {
+        quality_row(mut v, "quality-segments", selected, 0u64, 4u64)
+    }
+}
+
+priv fn quality_row(mut v: ui.View<Msg>, key: str, selected: u64, start: u64, end: u64) {
+    v.row(key, segments_box(mut v, .Fill, 50.0), |mut v| {
+        for i in start..end {
+            segment(mut v, i, QUALITY_LABELS[i], i == selected, .Fill, Msg.PickAudioQuality { index: i }, QUALITY_TARGETS[i])
+        }
+    })
+}
+
+fn crossfade_slider(mut v: ui.View<Msg>, crossfade_seconds: f32, width: f32) {
+    let slider_w = if width > SLIDER_W { SLIDER_W } else if width < 14.0 { 14.0 } else { width }
     let seconds = clamp_crossfade(crossfade_seconds)
     let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-    v.stack("settings-crossfade-slider", ui.Box { w: .Fixed { pt: SLIDER_W }, h: .Fixed { pt: 20.0 }, style: root_st }, |mut v| {
+    v.stack("settings-crossfade-slider", ui.Box { w: .Fixed { pt: slider_w }, h: .Fixed { pt: 20.0 }, style: root_st }, |mut v| {
         let longer = Msg.SetCrossfade { seconds: snapped_crossfade(seconds + 1.0), done: true }
         v.button_box("action", "Crossfade", .Fill, .Fill, ytm.theme.slider_action_style(mut v), move longer)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -110,7 +138,7 @@ fn crossfade_slider(mut v: ui.View<Msg>, crossfade_seconds: f32) {
             shadow_dy: 0.5
             shadow_alpha: 0.24
         })
-        ytm.theme.slider_visual(mut v, seconds / MAX_CROSSFADE, SLIDER_W, 14.0, ui.Color.from_rgb(0x242426u32, 1.0), knob_st)
+        ytm.theme.slider_visual(mut v, seconds / MAX_CROSSFADE, slider_w, 14.0, ui.Color.from_rgb(0x242426u32, 1.0), knob_st)
     })
 }
 

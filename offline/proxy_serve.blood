@@ -191,7 +191,7 @@ priv fn requested_track(p: Proxy, target: str) -> Option<str> {
     let end = target.find("?") catch { std.NotFound { .. } => target.len() }
     let path: str = target[0u64..end].clone()
     let parts = [part.clone() for part in path.split("/") if !part.is_empty()]
-    if parts.len() != 2u64 || !is_valid_video_id(parts[1]) || parts[0] != proxy_token(p) { return .None }
+    if parts.len() != 2u64 || !valid_audio_key(parts[1]) || parts[0] != proxy_token(p) { return .None }
     .Some(parts[1].clone())
 }
 

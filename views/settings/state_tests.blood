@@ -270,3 +270,20 @@ pub fn fixture_settings() -> State {
         signing_in: false
     }
 }
+
+test "audio details use measured values and handle unavailable properties" {
+    let s = State {}
+    assert update(mut s, .ToggleAudioDetails) is .Some(.ShowAudioDetails { open: true })
+    assert s.audio_details_open
+    assert bitrate_label("264057") == "264 kbps"
+    assert bitrate_label("128930") == "129 kbps"
+    assert bitrate_label("") == "Unavailable"
+    assert bitrate_label("0") == "Unavailable"
+    assert rate_label("44100") == "44.1 kHz"
+    assert rate_label("48000") == "48 kHz"
+    assert rate_label("unknown") == "Unavailable"
+    assert codec_label("opus") == "Opus"
+    assert codec_label("aac") == "AAC"
+    assert update(mut s, .ToggleAudioDetails) is .Some(.ShowAudioDetails { open: false })
+    assert !s.audio_details_open
+}

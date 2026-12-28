@@ -28,8 +28,12 @@ fn window_loop(mut r: ui.app.Runner<ui.app.Main, Msg>, lanes: Lanes, w: f32, h: 
         },
         { _, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds =>
+            let sample = msg is .Tick
+            let transition = s.crossfading
             step_message(mut s, move msg, mut cmds, lanes)
+            if s.audio_details_open && s.page is .Settings && transition != s.crossfading { s.ui_rev += 1u64 }
             persist_if_dirty(mut s)
+            if sample { sample_audio(mut s) }
         },
     ) {
         upload_artwork(mut r, mut state)
@@ -44,6 +48,40 @@ fn window_loop(mut r: ui.app.Runner<ui.app.Main, Msg>, lanes: Lanes, w: f32, h: 
     close_player(mut state)
     let _ = ytm.media.MediaControls.close()
     if state.restarting && !ytm.platform.relaunch(std.os.args()) { ytm.platform.log("update: couldn't start the new version") }
+}
+
+fn reset_audio_reading(mut s: AppState) {
+    s.audio_reading = .None
+    s.audio_sample_ms = 0u64
+    s.audio_logged = false
+}
+
+fn audio_sample_due(s: AppState) -> bool {
+    if s.player_handle == 0u64 || s.player_loaded_id.is_empty() || s.crossfading || s.stopped { return false }
+    if s.playback.paused || s.playback.elapsed < 1.0 || s.now_ms < s.audio_sample_ms { return false }
+    !s.audio_logged || (s.audio_details_open && s.page is .Settings && !has_query(s))
+}
+
+priv fn sample_audio(mut s: AppState) needs { ytm.player.Player, DiskNeeds } {
+    if !audio_sample_due(s) { return }
+    s.audio_sample_ms = s.now_ms + 1_000u64
+    let h = s.player_handle
+    let codec = ytm.player.Player.property(h, "audio-codec-name")
+    let rate = ytm.player.Player.property(h, "audio-params/samplerate")
+    let bitrate = ytm.player.Player.property(h, "audio-bitrate")
+    if (codec.is_empty() || bitrate.is_empty() || rate.is_empty()) && s.playback.elapsed < 4.0 { return }
+    if !s.audio_logged {
+        s.audio_logged = true
+        ytm.platform.log("audio: codec=${audio_value(codec)} bitrate_bps=${audio_value(bitrate)} sample_rate_hz=${audio_value(rate)}")
+    }
+    let reading = ytm.views.settings.AudioReading { codec, sample_rate: rate, bitrate }
+    if s.audio_reading is .Some(last) && last == reading { return }
+    s.audio_reading = .Some(reading)
+    if s.audio_details_open && s.page is .Settings { s.ui_rev += 1u64 }
+}
+
+priv fn audio_value(value: str) -> str {
+    if value.is_empty() { "unknown" } else { value.clone() }
 }
 
 priv fn persist_if_dirty(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {

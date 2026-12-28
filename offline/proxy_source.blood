@@ -42,7 +42,7 @@ priv fn source_index(st: ProxyState, track_id: str) -> Option<u64> {
 
 /// Registers (or refreshes) a resolved stream as an upstream source for `track_id`.
 pub fn Proxy.ensure_source(p: Proxy, track_id: str, stream: ytm.model.Stream) -> bool {
-    if !is_valid_video_id(track_id) { return false }
+    if !valid_audio_key(track_id) { return false }
     let source = source_of(track_id, stream)
     std.sync.Shared.with_mutex<ProxyState, ()>(p.state, { mut st =>
         if source_index(st, track_id) is .Some(i) && st.sources[i].origin_url == source.origin_url {
@@ -90,7 +90,7 @@ priv fn claim_refresh(p: Proxy, track_id: str, seen: str) -> RefreshClaim {
 /// Replaces the URL `seen` for a track. Playback and the background check can both find it stale;
 /// one resolves and the other uses the result.
 fn refresh_source(p: Proxy, track_id: str, seen: str) -> bool needs { StreamRefresher, std.tasks.Tasks } {
-    if !is_valid_video_id(track_id) { return false }
+    if !valid_audio_key(track_id) { return false }
     loop {
         match claim_refresh(p, track_id, seen) {
             .Mine => break,

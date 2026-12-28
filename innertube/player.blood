@@ -200,11 +200,6 @@ priv fn latest_player_id() -> str needs { http.Client } fails { Error } {
     id
 }
 
-/// Whether signed-in streams, which always carry challenges, can be answered without preparing first.
-priv fn solver_ready() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && file_exists(solver_path(id))
-}
-
 /// The player version for a request. Signed-out streams need nothing else from the player.
 priv fn load_player_impl(mut prof: Prof) -> Player needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } {
     if fresh_player_current(ytm.platform.unix_secs(), PLAYER_MAX_AGE_SECS) is .Some(id) && cached_player(players_dir(), id) is .Some(hit) {

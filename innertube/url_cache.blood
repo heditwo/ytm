@@ -1,6 +1,13 @@
 /// Stream URLs on disk, so a track that played before starts without a request.
 namespace ytm.innertube
 
+/// Keep anonymous audio and lower quality choices out of signed-in playback.
+pub fn stream_key(id: str, quality: ytm.model.AudioQuality, signed: bool) -> str {
+    let account = if signed { "s" } else { "g" }
+    let level = match quality { .Auto => "a", .High => "h", .Normal => "n", .DataSaver => "d" }
+    "$id-$account$level"
+}
+
 pub fn url_cache_path() -> str needs { std.sys.Env } {
     std.path.join(ytm.platform.cache_dir(), "streams/urls.json")
 }

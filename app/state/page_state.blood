@@ -119,6 +119,11 @@ pub fn settings_state(s: AppState) -> ytm.views.settings.State {
         .Error { message } => .Error { message: message.clone() }
     }
     ytm.views.settings.State {
+        audio_details_open: s.audio_details_open
+        has_audio: !s.player_loaded_id.is_empty() && !s.stopped
+        paused: s.playback.paused
+        crossfading: s.crossfading
+        reading: s.audio_reading.clone()
         audio_quality: s.audio_quality
         crossfade_seconds: s.playback.crossfade_seconds
         normalize_volume: s.normalize_volume

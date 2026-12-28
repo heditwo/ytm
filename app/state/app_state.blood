@@ -40,6 +40,10 @@ pub struct AppState {
     pub player_handle: u64 = 0
     pub player_fd: i32 = -1
     pub player_loaded_id: str = ""
+    pub audio_details_open: bool = false
+    pub audio_reading: Option<ytm.views.settings.AudioReading> = .None
+    pub audio_sample_ms: u64 = 0u64
+    pub audio_logged: bool = false
     pub player_loaded_gen: u64 = 0
     pub engine: ytm.player.Engine = ytm.player.Engine {}
     pub prefetch_gen: u64 = 0

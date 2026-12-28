@@ -153,6 +153,7 @@ fn on_crossfade_switched(mut s: AppState) {
     if next >= s.playback.queue.len() { return }
     s.play_retries = 0u32
     show_from_start(mut s, next)
+    reset_audio_reading(mut s)
     s.player_loaded_id = s.playback.queue[next].id.clone()
     s.player_loaded_gen = s.play_gen
     report_play_started(mut s)

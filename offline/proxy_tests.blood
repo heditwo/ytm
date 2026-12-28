@@ -108,6 +108,10 @@ test "proxy serves exact bytes and writes full sequential read to cache" {
         defer std.sync.Shared.release_mutex(move stop)
         let fstate = fake_state()
         defer std.sync.Shared.release_mutex(move fstate)
+        let key = ytm.innertube.stream_key("trackA00001", .High, true)
+        let guest = ytm.innertube.stream_key("trackA00001", .High, false)
+        std.sys.Fs.write("$root/$guest.webm", std.bytes.of_str("guest"))?
+        std.sys.Fs.write("$root/trackA00001.webm", std.bytes.of_str("old"))?
         scope {
             let fake_task = fork {
                 let sp = stop.share()
@@ -122,7 +126,7 @@ test "proxy serves exact bytes and writes full sequential read to cache" {
                 gain_db: -1.5,
                 expires_at: 0u64,
             }
-            let purl = Proxy.url_for(proxy, "trackA00001", stream)
+            let purl = Proxy.url_for(proxy, key, stream)
             let server = fork { Proxy.serve_n(proxy, 1u64) }
             let resp = test_get(purl, Option.Some("bytes=0-"))
             let _ = std.tasks.Task.join_ok<()>(move server)
@@ -139,9 +143,10 @@ test "proxy serves exact bytes and writes full sequential read to cache" {
                     assert false
                 }
             }
-            assert is_cached(root, "trackA00001")
-            let cpath = cached_path(root, "trackA00001") ?? ""
-            assert cpath.ends_with("trackA00001.webm")
+            assert is_cached(root, key)
+            let cpath = cached_path(root, key) ?? ""
+            assert cpath.ends_with("$key.webm")
+            assert std.sys.Fs.read_text("$root/$guest.webm")? == "guest"
             let cached = std.sys.Fs.read(cpath)?
             assert cached.len() == size
             for i in 0..size {

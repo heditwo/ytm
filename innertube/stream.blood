@@ -7,6 +7,7 @@ pub enum ResolvePath { Cache, Direct, Challenge, YtDlp }
 @derive(Eq)
 pub struct StreamResult {
     pub stream: ytm.model.Stream
+    pub account_stream: bool = false
     pub path: ResolvePath
     pub direct_error: Option<str> = .None
     /// Set-Cookie headers from a signed-in player response, for ytm.auth keep-alive.
@@ -33,6 +34,7 @@ priv fn valid_video_id(id: str) -> bool {
 /// A stream from YouTube itself.
 priv struct Resolved {
     stream: ytm.model.Stream
+    account_stream: bool = false
     challenged: bool
     meta: SignedInMeta = SignedInMeta {}
 }
@@ -56,7 +58,7 @@ priv fn use_player_reply(
     set_visitor(visitor_kind, state)
     let stream = stream_from_response(url, reply.text, user_agent, DEFAULT_LIFETIME_SECS)?
     prof_mark(mut prof, "resolved")
-    Resolved { stream: stream, challenged: format_challenged(format), meta: reply.meta.clone() }
+    Resolved { stream: stream, account_stream: visitor_kind == "web" && !(reply.meta.logged_in is .Some(false)), challenged: format_challenged(format), meta: reply.meta.clone() }
 }
 
 priv fn resolve_visionos(
@@ -171,12 +173,6 @@ priv fn resolve_direct(
     let .Some(s) = session else {
         return resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch { err => fail Unresolved { detail: std.text.show(err) } }
     }
-    // Until the solver is prepared, a signed-out stream now beats a signed-in one in up to 40 s.
-    let ready = solver_ready()
-    if !ready {
-        let early: Option<Resolved> = try { .Some(resolve_signed_out(video_id, quality, fresh, must_validate, mut prof)?) } catch { _ => .None }
-        if early is .Some(hit) { return hit }
-    }
     let web_error = try {
         let hit = resolve_web(s, video_id, quality, fresh, mut prof)?
         if !must_validate || validate(hit.stream) { return hit }
@@ -184,7 +180,6 @@ priv fn resolve_direct(
     } catch {
         err => std.text.show(err),
     }
-    if !ready { fail Unresolved { detail: web_error } }
     resolve_signed_out(video_id, quality, fresh, must_validate, mut prof) catch {
         err => fail Unresolved { detail: "web failed: $web_error; anon failed: ${std.text.show(err)}" },
     }
@@ -199,14 +194,16 @@ priv fn stream_detailed_impl(
     mut prof: Prof,
 ) -> StreamResult needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } fails { Error } {
     if !valid_video_id(video_id) { fail Error.NoStream { id: video_id.clone(), reason: "invalid video id" } }
-    if !fresh && cached_stream(video_id) is .Some(hit) {
+    let signed = session is .Some(_)
+    if !fresh && cached_stream(stream_key(video_id, quality, signed)) is .Some(hit) {
         prof_mark(mut prof, "url_cache")
-        return StreamResult { stream: hit, path: .Cache }
+        return StreamResult { stream: hit, path: .Cache, account_stream: signed }
     }
     let direct_error = try {
         let hit = resolve_direct(video_id, session, quality, fresh, must_validate, mut prof)?
         return StreamResult {
             stream: hit.stream,
+            account_stream: hit.account_stream,
             path: if hit.challenged { .Challenge } else { .Direct },
             set_cookies: hit.meta.set_cookies,
             logged_in: hit.meta.logged_in,

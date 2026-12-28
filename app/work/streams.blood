@@ -28,8 +28,11 @@ priv fn run_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, q
     if ytm.offline.offline_stream(ytm.offline.downloads_root(), video_id) is .Some(local) {
         return tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local.clone(), path: "download" })
     }
-    if ytm.offline.cached_stream(ytm.offline.audio_root(), video_id) is .Some(local) {
-        return tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: local.clone(), path: "local" })
+    let requested = ytm.innertube.stream_key(video_id, quality, session is .Some(_))
+    if !force && ytm.offline.cached_stream(ytm.offline.audio_root(), requested) is .Some(local) {
+        let cached = local.clone()
+        cached.cache_key = requested.clone()
+        return tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: cached, path: "local" })
     }
     let prefetch = is_prefetch_gen(gen)
     let found = try {
@@ -39,14 +42,25 @@ priv fn run_stream(gen: u64, video_id: str, session: Option<ytm.auth.Session>, q
             (answer, meta)
         })?
     } catch {
-        err => return tell(results, Msg.StreamFailed { gen: gen, id: video_id.clone(), message: failed("this song", std.text.show(err)), path: "yt-dlp" }),
+        err => {
+            if !force && ytm.offline.cached_stream(ytm.offline.audio_root(), video_id) is .Some(old) {
+                ytm.platform.log("audio: using an older cached copy because streaming failed")
+                let cached = old.clone()
+                cached.cache_key = video_id.clone()
+                return tell(results, Msg.StreamReady { gen, id: video_id.clone(), stream: cached, path: "local" })
+            }
+            return tell(results, Msg.StreamFailed { gen: gen, id: video_id.clone(), message: failed("this song", std.text.show(err)), path: "yt-dlp" })
+        },
     }
     let .Some(result) = found else { return }
-    let proxied = ytm.offline.Proxy.proxied_stream(proxy, video_id, result.stream)
-    if prefetch || force { ytm.offline.Proxy.mark_validated(proxy, video_id) }
+    let key = ytm.innertube.stream_key(video_id, quality, result.account_stream)
+    if key != requested { ytm.platform.log("audio: signed-in stream unavailable; using fallback") }
+    let proxied = ytm.offline.Proxy.proxied_stream(proxy, key, result.stream)
+    proxied.cache_key = key.clone()
+    if prefetch || force { ytm.offline.Proxy.mark_validated(proxy, key) }
     tell(results, Msg.StreamReady { gen: gen, id: video_id.clone(), stream: proxied, path: path_name(result.path) })
-    if prefetch { ytm.offline.Proxy.preload(proxy, video_id) }
-    if !(result.path is .Cache) { ytm.innertube.cache_stream(video_id, result.stream) }
+    if prefetch { ytm.offline.Proxy.preload(proxy, key) }
+    if !(result.path is .Cache) && key == requested { ytm.innertube.cache_stream(key, result.stream) }
 }
 
 priv fn run_keep(proxy: ytm.offline.Proxy, id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ytm.offline.StreamRefresher } {

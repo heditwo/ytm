@@ -43,7 +43,7 @@ pub fn read_sidecar(path: str) -> GainSidecar needs { std.sys.Fs } {
 
 /// Cached audio file for `track_id` (.webm first, then .m4a).
 pub fn cached_path(root: str, track_id: str) -> Option<str> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id) { return .None }
+    if !valid_audio_key(track_id) { return .None }
     for ext in AUDIO_EXTS {
         let path = std.path.join(root, "$track_id.$ext")
         if ytm.platform.is_file(path) { return .Some(path) }
@@ -153,7 +153,7 @@ pub fn AudioWriter.inactive(root: str, limit: u64) -> AudioWriter {
 
 /// Claims a `.part` file for a full track; `None` when cached or already being written.
 pub fn AudioWriter.begin(root: str, track_id: str, ext: str, gain_db: f64, total: u64, limit: u64) -> Option<AudioWriter> needs { std.sys.Fs } {
-    if !is_valid_video_id(track_id) { return .None }
+    if !valid_audio_key(track_id) { return .None }
     if total == 0u64 || total > MAX_AUDIO_TRACK_BYTES { return .None }
     let final_path = std.path.join(root, "$track_id.${if ext == "m4a" { "m4a" } else { "webm" }}")
     let part_path = "$final_path.part"

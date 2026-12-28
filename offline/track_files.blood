@@ -94,3 +94,20 @@ fn append_file(path: str, data: [u8]) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => false,
     }
 }
+
+/// Only the proxy and audio cache accept a suffix. Downloads still require an exact video ID.
+fn stream_parts(key: str) -> Option<(str, ytm.model.AudioQuality, bool)> {
+    if key.len() != VIDEO_ID_LEN + 3u64 { return .None }
+    let id = key[0u64..VIDEO_ID_LEN]
+    if !is_valid_video_id(id) { return .None }
+    let signed = key.byte(VIDEO_ID_LEN + 1u64) == 's'
+    let levels: [ytm.model.AudioQuality; 4] = [.Auto, .High, .Normal, .DataSaver]
+    for quality in levels {
+        if key == ytm.innertube.stream_key(id, quality, signed) { return .Some((id.clone(), quality, signed)) }
+    }
+    .None
+}
+
+fn valid_audio_key(key: str) -> bool {
+    is_valid_video_id(key) || stream_parts(key) is .Some(_)
+}

@@ -184,3 +184,30 @@ test "play resolves streams and caches them" {
     assert s.jobs.len() == 1u64
     assert s.player_ops.len() == ops_before + 1u64
 }
+
+test "quality changes discard old streams and prefetch replies without stopping playback" {
+    let s = playing_live(3u64)
+    prefetch(mut s, "track1", false)
+    let pending = PREFETCH_BIT | s.prefetch_gen
+    let gen = s.play_gen
+    on_set_audio_quality(mut s, .High)
+    assert s.player_loaded_id == "track0" && s.play_gen == gen
+    assert s.streams.is_empty() && s.prefetching.is_empty()
+    on_stream_ready(mut s, pending, "track1", stream_for("track1"), "proxy-direct")
+    assert s.streams.is_empty()
+    s.jobs = []
+    prefetch(mut s, "track1", false)
+    assert s.jobs.len() == 1u64 && s.jobs[0] is .ResolveStream { quality: .High, .. }
+}
+
+test "guest fallback is playable but cannot replace a signed-in stream in memory" {
+    let s = playing_live(2u64)
+    s.signed_in = true
+    s.streams.clear()
+    s.player_loaded_id = ""
+    let stream = stream_for("track0")
+    stream.cache_key = ytm.innertube.stream_key("track0", .Auto, false)
+    on_stream_ready(mut s, s.play_gen, "track0", move stream, "proxy-direct")
+    assert loads(s, "track0")
+    assert s.streams.is_empty()
+}

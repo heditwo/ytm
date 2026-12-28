@@ -75,6 +75,7 @@ pub struct SearchResults {
 /// A playable audio URL.
 @derive(Eq)
 pub struct Stream {
+    pub cache_key: str = ""
     pub url: str
     /// googlevideo.com can refuse a URL fetched with another client's user agent.
     pub user_agent: Option<str> = .None

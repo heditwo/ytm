@@ -1,6 +1,6 @@
 namespace ytm.views.settings
 
-pub fn view(s: State, mut v: ui.View<Msg>, _w: f32) {
+pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
     let pal = ytm.theme.palette()
     let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
     v.col("settings", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: root_st }, |mut v| {
@@ -15,7 +15,7 @@ pub fn view(s: State, mut v: ui.View<Msg>, _w: f32) {
                 },
                 |mut v| {
                     ytm.theme.label(mut v, "Settings", ytm.theme.font(22.0, 700u16), pal.text)
-                    playback_section(s, mut v)
+                    playback_section(s, mut v, w - 80.0)
                     sleep_section(s, mut v)
                     integrations_section(s, mut v)
                     storage_section(s, mut v)
@@ -28,7 +28,7 @@ pub fn view(s: State, mut v: ui.View<Msg>, _w: f32) {
     })
 }
 
-priv fn playback_section(s: State, mut v: ui.View<Msg>) {
+priv fn playback_section(s: State, mut v: ui.View<Msg>, width: f32) {
     let pal = ytm.theme.palette()
     section(mut v, "section-playback", "Playback", |mut v| {
         v.col(
@@ -37,17 +37,40 @@ priv fn playback_section(s: State, mut v: ui.View<Msg>) {
             |mut v| {
                 name_and_value(mut v, "crossfade-head", "Crossfade", format_crossfade(s.crossfade_seconds))
                 paragraph(mut v, "crossfade-desc", "Blend the end of a track into the next one.", label_font(), pal.text_secondary)
-                crossfade_slider(mut v, s.crossfade_seconds)
+                crossfade_slider(mut v, s.crossfade_seconds, width)
             },
         )
         separator(mut v, "sep-playback-1")
         v.col("setting-quality", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 13.0), gap: 8.0 }, |mut v| {
-            ytm.theme.label(mut v, "Audio quality", body_font(), pal.text)
-            paragraph(mut v, "quality-desc", "High prefers Premium's 256 kbps stream. Data saver lowers the bitrate.", label_font(), pal.text_secondary)
-            segments(mut v, "quality-segments", QUALITY_LABELS, quality_index(s.audio_quality), |i| Msg.PickAudioQuality { index: i })
+            v.row("quality-head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                ytm.theme.label(mut v, "Audio quality", body_font(), pal.text)
+                link(mut v, "toggle-audio-details", if s.audio_details_open { "Hide audio details" } else { "Show audio details" }, Msg.ToggleAudioDetails)
+            })
+            quality_segments(mut v, quality_index(s.audio_quality), width)
+            paragraph(mut v, "quality-desc", quality_description(s.audio_quality), label_font(), pal.text_secondary)
+            if s.audio_details_open { audio_details(s, mut v) }
         })
         separator(mut v, "sep-playback-2")
         toggle_row(mut v, "setting-normalize", "Normalize volume", "Apply YouTube's loudness gain so tracks play at a similar level.", s.normalize_volume, Msg.ToggleNormalize)
+    })
+}
+
+priv fn audio_details(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { bg: .Some(pal.bg), radius: 8.0 })
+    v.col("audio-details", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 7.0, style: st }, |mut v| {
+        if s.crossfading {
+            paragraph(mut v, "audio-transition", "Waiting for the crossfade to finish…", label_font(), pal.text_secondary)
+        } else if !s.has_audio {
+            paragraph(mut v, "audio-idle", "Play a track to see its audio details.", label_font(), pal.text_secondary)
+        } else if s.reading is .Some(r) {
+            name_and_value(mut v, "bitrate", if s.paused { "Bitrate · Paused" } else { "Live bitrate" }, bitrate_label(r.bitrate))
+            name_and_value(mut v, "codec", "Codec", codec_label(r.codec))
+            name_and_value(mut v, "sample-rate", "Sample rate", rate_label(r.sample_rate))
+            paragraph(mut v, "audio-note", "Bitrate varies during playback. The quality buttons show target rates.", label_font(), pal.text_secondary)
+        } else {
+            paragraph(mut v, "audio-pending", if s.paused { "Resume playback to measure the bitrate." } else { "Measuring bitrate…" }, label_font(), pal.text_secondary)
+        }
     })
 }
 

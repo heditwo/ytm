@@ -31,3 +31,34 @@ test "player ops drive Player.Memory and MediaControls.Fake" {
         close_player(mut s)
     }
 }
+
+test "only open audio details refresh after the first player reading" {
+    let s = fixtures.settings_scene()
+    s.player_handle = 1u64
+    s.player_loaded_id = "track"
+    s.playback.elapsed = 5.0
+    s.playback.paused = false
+    s.stopped = false
+    s.now_ms = 5000u64
+    assert audio_sample_due(s)
+    s.audio_logged = true
+    s.audio_reading = .Some(ytm.views.settings.AudioReading { bitrate: "257304", codec: "opus", sample_rate: "48000" })
+    assert !audio_sample_due(s)
+    on_settings_view(mut s, .ToggleAudioDetails)
+    assert settings_state(s).reading is .Some(r) && r.bitrate == "257304"
+    assert audio_sample_due(s)
+    s.audio_sample_ms = 6000u64
+    assert !audio_sample_due(s)
+    s.now_ms = 6000u64
+    assert audio_sample_due(s)
+    s.playback.paused = true
+    assert !audio_sample_due(s)
+    s.playback.paused = false
+    s.crossfading = true
+    assert !audio_sample_due(s)
+    s.crossfading = false
+    s.page = .Home
+    assert !audio_sample_due(s)
+    reset_audio_reading(mut s)
+    assert settings_state(s).reading is .None && !s.audio_logged
+}

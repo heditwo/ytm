@@ -4,6 +4,14 @@ namespace ytm
 priv const CACHE_LIMITS: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
 
 fn on_set_audio_quality(mut s: AppState, quality: ytm.model.AudioQuality) {
+    if s.audio_quality != quality {
+        s.streams.clear()
+        s.stream_lru.clear()
+        s.prefetch_floor = s.prefetch_gen
+        s.prefetching.clear()
+        s.hover_prefetching.clear()
+        s.next_check_ms = 0u64
+    }
     s.audio_quality = quality
     s.settings_dirty = true
     if s.live { s.player_ops.push(PlayerOp.SetQuality { quality: quality }) }
@@ -84,6 +92,10 @@ fn on_settings_view(mut s: AppState, move m: ytm.views.settings.Msg) {
     let st = settings_state(s)
     let .Some(wanted) = ytm.views.settings.update(mut st, move m) else { return }
     match wanted {
+        .ShowAudioDetails { open } => {
+            s.audio_details_open = open
+            s.audio_sample_ms = 0u64
+        },
         .SetAudioQuality { quality } => on_set_audio_quality(mut s, quality),
         .SetCrossfade { seconds, .. } => on_set_crossfade(mut s, seconds),
         .SetNormalizeVolume { on } => if s.normalize_volume != on { on_toggle_normalize_volume(mut s) },

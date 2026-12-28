@@ -229,3 +229,25 @@ test "audio cache refuses tracks above the per-track byte cap" {
         assert AudioWriter.begin(root, "capTrack003", "webm", 0.0, MAX_AUDIO_TRACK_BYTES, DEFAULT_AUDIO_LIMIT) is .Some(_)
     }
 }
+
+test "audio cache keys separate quality and sign-in state without accepting arbitrary paths" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ytm-quality")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let root = td.path().clone()
+        let id = "track000001"
+        let high = ytm.innertube.stream_key(id, .High, true)
+        assert stream_parts(high) is .Some((video, .High, true)) && video == id
+        assert !is_valid_video_id(high)
+        assert !valid_audio_key("track000001/sa")
+        assert !valid_audio_key("track000001-sx")
+        assert !valid_audio_key("../ck000001-sa")
+        for key in [id.clone(), ytm.innertube.stream_key(id, .High, false), ytm.innertube.stream_key(id, .DataSaver, true)] {
+            std.sys.Fs.write("$root/$key.webm", std.bytes.of_str("old"))?
+            assert is_cached(root, key)
+            assert !is_cached(root, high)
+        }
+        std.sys.Fs.write("$root/$high.m4a", std.bytes.of_str("new"))?
+        assert cached_path(root, high) is .Some(path) && path == "$root/$high.m4a"
+    }
+}

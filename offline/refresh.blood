@@ -8,19 +8,23 @@ pub service StreamRefresher {
 /// Re-resolves through ytm.innertube after dropping the stale URL-cache entry.
 pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     fn refresh(track_id: str) -> Option<ytm.model.Stream> {
+        let parts = stream_parts(track_id)
+        let (id, quality, signed) = parts ?? (track_id.clone(), ytm.model.AudioQuality.Auto, true)
+        let saved = try ytm.auth.load(ytm.auth.cookies_path())
+        let session: Option<ytm.auth.Session> = if signed && saved is .Ok(found) { .Some(ytm.auth.identify(found)) } else { .None }
+        let key = ytm.innertube.stream_key(id, quality, session is .Some(_))
         let path = ytm.innertube.url_cache_path()
         let urls = ytm.innertube.load_urls(path)
-        // The visitor ID that got a refused URL mostly gets another one.
-        let refused = urls.remove(track_id) is .Some(_)
+        let refused = urls.remove(key) is .Some(_)
         if refused { let _ = try { ytm.innertube.save_urls(path, urls)?; true } catch { std.sys.IoError { .. } => false } }
-        let saved = try ytm.auth.load(ytm.auth.cookies_path())
-        let session: Option<ytm.auth.Session> = if saved is .Ok(found) { .Some(ytm.auth.identify(found)) } else { .None }
-        if !refused {
-            let first = try ytm.innertube.stream_detailed(track_id, session)
+        if parts is .None && !refused {
+            let first = try ytm.innertube.stream_detailed_with_quality(id, session, quality)
             let .Ok(found) = first else { return .None }
             if found.path is .YtDlp || ytm.innertube.validate(found.stream) { return .Some(found.stream) }
         }
-        let fresh = try ytm.innertube.stream_fresh(track_id, session)
-        if fresh is .Ok(found) { .Some(found.stream) } else { .None }
+        let fresh = try ytm.innertube.stream_fresh_with_quality(id, session, quality)
+        let .Ok(found) = fresh else { return .None }
+        if parts is .Some(_) && signed && !found.account_stream { return .None }
+        .Some(found.stream)
     }
 }

@@ -16,7 +16,53 @@ pub enum UpdateState {
     Error { message: str }
 }
 
+@derive(Eq)
+pub struct AudioReading {
+    pub codec: str = ""
+    pub bitrate: str = ""
+    pub sample_rate: str = ""
+}
+
+pub const QUALITY_TARGETS: [str; 4] = ["Best available", "256 kbps", "128 kbps", "48–64 kbps"]
+
+fn quality_description(quality: ytm.model.AudioQuality) -> str {
+    match quality {
+        .Auto => "Selects the highest bitrate available, including Premium."
+        .High => "Prefers 256 kbps with Premium. Uses the best available stream otherwise."
+        .Normal => "Prefers 128 kbps to reduce data use."
+        .DataSaver => "Prefers 48–64 kbps to use less data."
+    }
+}
+
+fn bitrate_label(raw: str) -> str {
+    let n = std.num.parse_u64(raw) ?? 0u64
+    if n == 0u64 { return "Unavailable" }
+    "${(n + 500u64) / 1000u64} kbps"
+}
+
+fn rate_label(raw: str) -> str {
+    let hz = std.num.parse_u64(raw) ?? 0u64
+    if hz == 0u64 { return "Unavailable" }
+    if hz % 1000u64 == 0u64 { return "${hz / 1000u64} kHz" }
+    if hz % 100u64 == 0u64 { return "${hz / 1000u64}.${hz % 1000u64 / 100u64} kHz" }
+    "$hz Hz"
+}
+
+fn codec_label(raw: str) -> str {
+    match raw {
+        "" => "Unavailable"
+        "opus" => "Opus"
+        "aac" => "AAC"
+        _ => raw.clone()
+    }
+}
+
 pub struct State {
+    pub audio_details_open: bool = false
+    pub reading: Option<AudioReading> = .None
+    pub has_audio: bool = false
+    pub paused: bool = false
+    pub crossfading: bool = false
     pub audio_quality: ytm.model.AudioQuality = .Auto
     pub crossfade_seconds: f32 = 0.0
     pub normalize_volume: bool = true
@@ -37,6 +83,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    ToggleAudioDetails
     PickAudioQuality { index: u64 }
     SetCrossfade { seconds: f32, done: bool }
     ToggleNormalize
@@ -67,6 +114,7 @@ pub enum Msg {
 }
 
 pub enum Intent {
+    ShowAudioDetails { open: bool }
     SetAudioQuality { quality: ytm.model.AudioQuality }
     SetCrossfade { seconds: f32, done: bool }
     SetNormalizeVolume { on: bool }
@@ -191,6 +239,10 @@ pub fn update_status(s: State) -> str {
 
 pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
     match move m {
+        Msg.ToggleAudioDetails => {
+            s.audio_details_open = !s.audio_details_open
+            .Some(Intent.ShowAudioDetails { open: s.audio_details_open })
+        }
         Msg.PickAudioQuality { index } => {
             let q = quality_from_index(index)
             s.audio_quality = q

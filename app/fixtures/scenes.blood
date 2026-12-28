@@ -188,6 +188,13 @@ pub fn state_for(name: str) -> ytm.AppState {
         "lyrics" => lyrics_scene(),
         "seek-hover" => seek_hover_scene(),
         "settings" => settings_scene(),
+        "audio-details" => {
+            let st = settings_scene()
+            st.audio_details_open = true
+            st.player_loaded_id = st.playback.queue[1u64].id.clone()
+            st.audio_reading = .Some(ytm.views.settings.AudioReading { codec: "opus", bitrate: "264057", sample_rate: "48000" })
+            st
+        },
         "library" => library_scene(),
         "library-page" => library_page_scene(),
         "library-page-songs" => library_page_songs_scene(),

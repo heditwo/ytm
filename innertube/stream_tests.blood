@@ -72,9 +72,9 @@ priv fn signed_in_requests(prepared: bool) -> (u64, u64, str) needs { std.sys.Fs
     }
 }
 
-test "a signed-in track does not wait for the solver, and otherwise uses the active account" {
+test "a signed-in track uses the active account even before the solver is ready" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
-        assert signed_in_requests(false) == (1u64, 0u64, "")
+        assert signed_in_requests(false) == (0u64, 1u64, "2/77")
         assert signed_in_requests(true) == (0u64, 1u64, "2/77")
     }
 }

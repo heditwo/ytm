@@ -43,6 +43,7 @@ pub fn flush_player_ops(mut s: AppState) needs { ytm.player.Player } {
                     continue
                 }
                 if ytm.player.engine_load(mut s.engine, stream, now_ns) {
+                    reset_audio_reading(mut s)
                     s.player_loaded_id = id
                     s.player_loaded_gen = gen
                     if !ytm.player.engine_set_volume(mut s.engine, effective_volume(s), now_ns) {

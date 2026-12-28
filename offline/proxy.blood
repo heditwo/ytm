@@ -94,7 +94,7 @@ fn proxy_cache(p: Proxy) -> (str, u64) {
 
 /// Loopback URL mpv opens for `track_id`; registers the stream as its upstream source.
 pub fn Proxy.url_for(p: Proxy, track_id: str, stream: ytm.model.Stream) -> str {
-    if !is_valid_video_id(track_id) { return "" }
+    if !valid_audio_key(track_id) { return "" }
     let _ = Proxy.ensure_source(p, track_id, stream)
     "http://127.0.0.1:${Proxy.port(p)}/${proxy_token(p)}/$track_id"
 }
