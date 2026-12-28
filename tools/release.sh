@@ -1,30 +1,40 @@
 #!/usr/bin/env bash
-# Sets the version, commits and pushes to main; CI builds and publishes v<version>, and every
-# installed copy with "Install updates automatically" on updates to it.
-# Usage: tools/release.sh 0.2.0
 set -euo pipefail
-version=${1:?usage: tools/release.sh <version>}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3" >&2; exit 1; }
-root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root"
-if [[ $(git branch --show-current) != main ]]; then
-    echo "switch to main first: CI publishes only from there" >&2
-    exit 1
-fi
-if [[ -n $(git status --porcelain) ]]; then
-    echo "commit or stash your changes first" >&2
-    exit 1
-fi
-if gh release view "v$version" > /dev/null 2>&1; then
-    echo "v$version is released already" >&2
-    exit 1
-fi
+
+die() { echo "$*" >&2; exit 1; }
+[[ $# == 2 && -s $2 ]] || die "usage: tools/release.sh <patch|minor|major|X.Y.Z> <notes-file>"
+notes=$(cat "$2")
+[[ $notes =~ [^[:space:]] ]] || die "Release notes are empty."
+cd "$(dirname "$0")/.."
+[[ $(git branch --show-current) == main ]] || die "Switch to main first."
+[[ -z $(git status --porcelain) ]] || die "Commit or stash your changes first."
 current=$(tools/version.sh)
-if [[ $current == "$version" || $(printf '%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then
-    echo "v$version is not newer than v$current, so nobody would update to it" >&2
-    exit 1
-fi
-tools/version.sh "$version" > /dev/null
-git commit -q -m "Release v$version" model/version.blood
-git push -q origin HEAD
-echo "Pushed v$version. Follow the build: gh run watch \$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+IFS=. read -r major minor patch <<< "$current"
+case $1 in
+    patch) version=$major.$minor.$((patch+1)) ;;
+    minor) version=$major.$((minor+1)).0 ;;
+    major) version=$((major+1)).0.0 ;;
+    *) version=$1 ;;
+esac
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "Invalid version: $version"
+tag=v$version
+[[ $current != "$version" && $(printf '%s\n' "$current" "$version" | sort -V | tail -1) == "$version" ]] || die "$tag must be newer than v$current."
+git fetch -q --no-tags origin main
+git merge-base --is-ancestor FETCH_HEAD HEAD || die "Update main first."
+existing=$(git ls-remote origin "refs/tags/$tag")
+[[ -z $existing ]] || die "$tag already exists."
+latest=$(gh release view --json tagName --jq .tagName)
+[[ $latest == "v$current" ]] || die "Latest release is $latest. Check the release of v$current first."
+
+tools/version.sh "$version" >/dev/null
+git commit -m "Release $tag" -m "$notes" -- model/version.blood
+sha=$(git rev-parse HEAD)
+git push origin HEAD:main
+for attempt in {1..30}; do
+    run=$(gh run list --workflow release.yml --event push --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+    [[ -z $run ]] || break
+    sleep 2
+done
+[[ -n $run ]] || die "No CI run found for $sha. Check GitHub Actions."
+gh run watch "$run" --interval 15 --exit-status
+tools/verify-release.sh "$tag" "$sha"

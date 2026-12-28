@@ -94,12 +94,14 @@ Do not put addresses, keys or passwords of a machine in the repository.
 
 ## Release
 
-On `main`:
+Commit the changes on `main`. Write the release notes in Markdown outside the repository. Run:
 
 ```sh
-tools/release.sh 0.3.0
+tools/release.sh patch /path/to/notes.md
 ```
 
-This sets the version in `model/version.blood`, commits and pushes. CI tests, builds and publishes `v0.3.0`. Installed copies then update to it.
+Use `patch`, `minor`, `major`, or a version such as `0.3.0`. The command checks the remote branch and latest release, commits the version with the notes, pushes, and follows CI for that commit. CI publishes only when the subject is `Release vX.Y.Z` for the current version on `main`. It runs the tests and checks both archive layouts before publication.
+
+The command then checks the tag, downloads, checksums, and public update feed. If CI fails, inspect the run and rerun the failed jobs. To repeat only the public checks, run `tools/verify-release.sh vX.Y.Z COMMIT` from the repository root.
 
 To take a release back, publish a higher version. Installed copies never go to a lower one. Do not change the names of the archives or their content: see [Updates](architecture.md#updates).
