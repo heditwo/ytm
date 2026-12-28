@@ -1,0 +1,91 @@
+namespace ytm.views.menus
+
+test "update banner labels and intents" {
+    assert update_display_version("v0.3.0") == "0.3.0"
+    assert update_display_version("0.3.0") == "0.3.0"
+    match update_banner_label(.Available { version: "v0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Update available · v0.3.0",
+        .None => assert false,
+    }
+    match update_banner_label(.Downloading { pct: 42u8 }) {
+        .Some(label) => assert label == "Downloading 42%",
+        .None => assert false,
+    }
+    match update_banner_label(.Ready { version: "0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Restart to update",
+        .None => assert false,
+    }
+    match update_banner_label(.NotifyOnly { version: "0.3.0", notes_url: "" }) {
+        .Some(label) => assert label == "Update available · v0.3.0",
+        .None => assert false,
+    }
+    assert update_banner_label(.Idle) is .None
+    assert update_banner_label(.Checking) is .None
+    assert update_banner_label(.Error { message: "x" }) is .None
+
+    let avail = update_available_fixture()
+    assert update_banner_is_actionable(avail.status)
+    match update_banner_update(mut avail, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.Install { version, notes_url }) => {
+            assert version == "0.3.0"
+            assert notes_url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+        _ => assert false,
+    }
+    let ready = update_ready_fixture()
+    assert update_banner_is_actionable(ready.status)
+    match update_banner_update(mut ready, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.Restart { version, notes_url: _ }) => assert version == "0.3.0",
+        _ => assert false,
+    }
+    let notify = update_notify_fixture()
+    assert update_banner_is_actionable(notify.status)
+    match update_banner_update(mut notify, UpdateBannerMsg.Activate) {
+        .Some(UpdateBannerIntent.OpenReleaseNotes { url }) => {
+            assert url == "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+        _ => assert false,
+    }
+    let downloading = update_downloading_fixture()
+    assert !update_banner_is_actionable(downloading.status)
+    match update_banner_update(mut downloading, UpdateBannerMsg.Activate) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    let idle = UpdateBannerState {}
+    match update_banner_update(mut idle, UpdateBannerMsg.Activate) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+}
+
+pub fn update_available_fixture() -> UpdateBannerState {
+    UpdateBannerState {
+        status: .Available {
+            version: "0.3.0"
+            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+    }
+}
+
+pub fn update_downloading_fixture() -> UpdateBannerState {
+    UpdateBannerState { status: .Downloading { pct: 42u8 } }
+}
+
+pub fn update_ready_fixture() -> UpdateBannerState {
+    UpdateBannerState {
+        status: .Ready {
+            version: "0.3.0"
+            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+    }
+}
+
+pub fn update_notify_fixture() -> UpdateBannerState {
+    UpdateBannerState {
+        status: .NotifyOnly {
+            version: "0.3.0"
+            notes_url: "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+        }
+    }
+}

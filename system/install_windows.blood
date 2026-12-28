@@ -30,11 +30,11 @@ pub fn windows_paths_for(local_app_data: str, app_data: str) -> WindowsPaths {
 }
 
 pub fn windows_paths_from_env() -> WindowsPaths needs { std.sys.Env } fails { InstallError } {
-    let local = match ytm.auth.local_app_data() {
+    let local = match ytm.platform.local_app_data() {
         Option.Some(v) => v,
         Option.None => fail InstallError { message: "LOCALAPPDATA is not set" },
     }
-    let roaming = match ytm.auth.env_dir("APPDATA") {
+    let roaming = match ytm.platform.env_dir("APPDATA") {
         Option.Some(v) => v,
         Option.None => fail InstallError { message: "APPDATA is not set" },
     }
@@ -43,12 +43,12 @@ pub fn windows_paths_from_env() -> WindowsPaths needs { std.sys.Env } fails { In
 
 /// Name and value pairs for the uninstall key.
 pub fn uninstall_entries(paths: WindowsPaths, version: str) -> Vec<(str, str)> {
-    let exe = ytm.auth.native_path_in(true, paths.exe)
+    let exe = ytm.platform.native_path_in(true, paths.exe)
     [
         ("DisplayName", DISPLAY_NAME.clone()),
         ("DisplayIcon", "\"$exe\",0"),
         ("UninstallString", "\"$exe\" uninstall"),
-        ("InstallLocation", ytm.auth.native_path_in(true, paths.install_dir)),
+        ("InstallLocation", ytm.platform.native_path_in(true, paths.install_dir)),
         ("Publisher", PUBLISHER.clone()),
         ("DisplayVersion", version.clone()),
     ]
@@ -56,13 +56,13 @@ pub fn uninstall_entries(paths: WindowsPaths, version: str) -> Vec<(str, str)> {
 
 /// `cmd.exe` command that removes `dir` a moment after uninstall exits.
 pub fn delayed_rmdir_command(dir: str) -> str {
-    let native = ytm.auth.native_path_in(true, dir)
+    let native = ytm.platform.native_path_in(true, dir)
     "ping -n 3 127.0.0.1 >NUL & rmdir /S /Q \"$native\""
 }
 
 fn same_windows_path(a: str, b: str) -> bool {
-    let left = ytm.auth.slash_path_in(true, a)
-    let right = ytm.auth.slash_path_in(true, b)
+    let left = ytm.platform.slash_path_in(true, a)
+    let right = ytm.platform.slash_path_in(true, b)
     std.text.eq_ignore_ascii_case(left, right)
 }
 
@@ -97,7 +97,7 @@ fn windows_runtime_sources(exe: str) -> Vec<FileCopy> needs { std.sys.Fs } fails
     files
 }
 
-pub fn windows_install_at(paths: WindowsPaths, exe: str, version: str) needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { InstallError } {
+pub fn windows_install_at(paths: WindowsPaths, exe: str, version: str) needs { ytm.platform.Native, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { InstallError } {
     if !same_windows_path(exe, paths.exe) {
         let files = windows_runtime_sources(exe)?
         std.sys.Fs.make_dir_all(paths.install_dir) catch {
@@ -112,27 +112,27 @@ pub fn windows_install_at(paths: WindowsPaths, exe: str, version: str) needs { N
             std.sys.IoError { kind, path } => fail io_error("create", path, kind),
         }
     }
-    let shortcut_code = Native.create_shortcut(Shortcut {
-        path: ytm.auth.native_path_in(true, paths.shortcut),
-        target: ytm.auth.native_path_in(true, paths.exe),
-        dir: ytm.auth.native_path_in(true, paths.install_dir),
+    let shortcut_code = ytm.platform.Native.create_shortcut(ytm.platform.Shortcut {
+        path: ytm.platform.native_path_in(true, paths.shortcut),
+        target: ytm.platform.native_path_in(true, paths.exe),
+        dir: ytm.platform.native_path_in(true, paths.install_dir),
         description: DISPLAY_NAME.clone(),
         app_id: APP_ID.clone(),
     })
     if shortcut_code != 0i32 { fail InstallError { message: "Couldn't create the Start menu shortcut (${shortcut_code})" } }
     for (name, value) in uninstall_entries(paths, version) {
-        let code = Native.reg_set(WINDOWS_UNINSTALL_KEY, name, value)
+        let code = ytm.platform.Native.reg_set(WINDOWS_UNINSTALL_KEY, name, value)
         if code != 0i32 { fail InstallError { message: "Couldn't register the uninstall entry (${code})" } }
     }
 }
 
 /// Shows the version of an updated install in Settings > Apps.
-fn refresh_uninstall_version() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn refresh_uninstall_version() needs { ytm.platform.Native, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let paths = windows_paths_from_env() catch { InstallError { .. } => return }
-    let exe = ytm.auth.exe_path() ?? return
+    let exe = ytm.platform.exe_path() ?? return
     // The shortcut tells an install from a copy that someone put into the folder.
     let installed = same_windows_path(exe, paths.exe) && (std.sys.Fs.exists(paths.shortcut) catch { std.sys.IoError { .. } => false })
-    if installed { let _ = Native.reg_set(WINDOWS_UNINSTALL_KEY, "DisplayVersion", current_version()) }
+    if installed { let _ = ytm.platform.Native.reg_set(WINDOWS_UNINSTALL_KEY, "DisplayVersion", current_version()) }
 }
 
 /// Removes every file in `dir` except `keep`, which is running and cannot be deleted.
@@ -146,17 +146,17 @@ priv fn remove_all_but(dir: str, keep: str) needs { std.sys.Fs } {
 }
 
 priv fn schedule_rmdir(dir: str) needs { std.sys.Env, std.sys.Process } fails { InstallError } {
-    let root = ytm.auth.env_dir("SystemRoot") ?? "C:/Windows"
-    let cmd = std.sys.Command.win_shell(ytm.auth.native_path_in(true, std.path.join(root, "System32/cmd.exe")), delayed_rmdir_command(dir))
+    let root = ytm.platform.env_dir("SystemRoot") ?? "C:/Windows"
+    let cmd = std.sys.Command.win_shell(ytm.platform.native_path_in(true, std.path.join(root, "System32/cmd.exe")), delayed_rmdir_command(dir))
     // The folder cannot be removed while it is a process's working directory.
     std.sys.in_dir(mut cmd, root)
-    if !spawn_detached(cmd) { fail InstallError { message: "Couldn't schedule removal of ${dir}" } }
+    if !ytm.platform.spawn_detached(cmd) { fail InstallError { message: "Couldn't schedule removal of ${dir}" } }
 }
 
 /// Returns true when the install folder is removed shortly after this process exits.
-pub fn windows_uninstall_at(paths: WindowsPaths, exe: str, purge: bool) -> bool needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
+pub fn windows_uninstall_at(paths: WindowsPaths, exe: str, purge: bool) -> bool needs { ytm.platform.Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
     remove_quiet(paths.shortcut)?
-    let code = Native.reg_delete(WINDOWS_UNINSTALL_KEY)
+    let code = ytm.platform.Native.reg_delete(WINDOWS_UNINSTALL_KEY)
     if code != 0i32 { fail InstallError { message: "Couldn't remove the uninstall entry (${code})" } }
     let running_installed = same_windows_path(exe, paths.exe)
     if running_installed {
@@ -170,21 +170,21 @@ pub fn windows_uninstall_at(paths: WindowsPaths, exe: str, purge: bool) -> bool 
 }
 
 priv fn running_exe() -> str needs { std.sys.Process } fails { InstallError } {
-    match ytm.auth.exe_path() {
+    match ytm.platform.exe_path() {
         Option.Some(v) => v,
         Option.None => fail InstallError { message: "Couldn't find ytm.exe" },
     }
 }
 
 /// Installs the running copy and returns the message for the user.
-pub fn windows_install() -> str needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
+pub fn windows_install() -> str needs { ytm.platform.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
     let paths = windows_paths_from_env()?
     windows_install_at(paths, running_exe()?, current_version())?
-    "Installed to ${ytm.auth.native_path_in(true, paths.install_dir)}."
+    "Installed to ${ytm.platform.native_path_in(true, paths.install_dir)}."
 }
 
 /// Uninstalls and returns the message for the user.
-pub fn windows_uninstall(purge: bool) -> str needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
+pub fn windows_uninstall(purge: bool) -> str needs { ytm.platform.Native, std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallError } {
     let paths = windows_paths_from_env()?
     let deferred = windows_uninstall_at(paths, running_exe()?, purge)?
     let out: str = if purge { "Uninstalled ytm. Data removed." } else { "Uninstalled ytm. Data kept." }

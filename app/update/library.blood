@@ -1,0 +1,151 @@
+/// The sidebar, the library page, and the lists of recent and liked songs.
+namespace ytm
+
+fn on_library_loaded(mut s: AppState, seq: u64, move playlists: Vec<ytm.model.Collection>) {
+    if seq != s.library_seq || !s.signed_in { return }
+    s.saved = move playlists
+    s.saved_loaded = true
+    load_worked(mut s, .Saved)
+}
+
+fn on_library_failed(mut s: AppState, seq: u64, message: str) {
+    if seq == s.library_seq { load_failed(mut s, .Saved, message) }
+}
+
+fn on_library_data_loaded(mut s: AppState, seq: u64, move data: ytm.model.LibraryData) {
+    if seq != s.library_data_seq || !s.signed_in { return }
+    s.saved = data.playlists.clone()
+    for album in data.albums { s.saved.push(album.clone()) }
+    s.library_data = .Some(move data)
+    s.library_data_loaded = true
+    s.saved_loaded = true
+    load_worked(mut s, .Library)
+    load_worked(mut s, .Saved)
+}
+
+fn on_local_library_loaded(mut s: AppState, seq: u64, move data: ytm.model.LibraryData) {
+    if seq != s.library_data_seq || s.signed_in { return }
+    s.saved.clear()
+    s.library_data = .Some(move data)
+    s.library_data_loaded = true
+    s.library_local = true
+}
+
+fn on_library_data_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.library_data_seq { return }
+    s.library_data_loaded = true
+    load_failed(mut s, .Library, message)
+}
+
+fn on_recent_loaded(mut s: AppState, seq: u64, move tracks: Vec<ytm.model.Track>) {
+    if seq != s.recent_seq { return }
+    s.recent_loaded = true
+    s.recent_list = move tracks
+    show_browse(mut s)
+    load_worked(mut s, .Recent)
+}
+
+fn on_recent_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.recent_seq { return }
+    s.recent_loaded = true
+    load_failed(mut s, .Recent, message)
+}
+
+fn on_liked_loaded(mut s: AppState, seq: u64, move tracks: Vec<ytm.model.Track>) {
+    if seq != s.liked_seq { return }
+    s.liked_loaded = true
+    s.edit.liked_expected.clear()
+    set_liked_list(mut s, move tracks)
+    load_worked(mut s, .Liked)
+}
+
+fn on_liked_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.liked_seq { return }
+    s.liked_loaded = true
+    load_failed(mut s, .Liked, message)
+}
+
+fn on_set_library_section(mut s: AppState, section: LibrarySection) {
+    s.library_section = section
+}
+
+fn on_set_library_sort(mut s: AppState, sort: LibrarySort) {
+    s.library_sort = sort
+}
+
+fn on_play_browse_at(mut s: AppState, index: u64) {
+    if s.browse_tracks.get_cloned(index) is .Some(track) { play_with_radio(mut s, track) }
+}
+
+fn on_play_library_songs(mut s: AppState, index: u64) {
+    let .Some(data) = s.library_data.clone() else { return }
+    play_queue_from(mut s, ytm.views.library.ordered_tracks(data.songs, library_sort_to_view(s.library_sort)), index)
+}
+
+fn on_play_library_uploads(mut s: AppState, index: u64) {
+    let .Some(data) = s.library_data.clone() else { return }
+    play_queue_from(mut s, ytm.views.library.ordered_tracks(data.upload_tracks, library_sort_to_view(s.library_sort)), index)
+}
+
+fn on_library_view(mut s: AppState, move m: ytm.views.library.Msg) {
+    if m is .Scroll { max, .. } { s.library_scroll_max = max }
+    let st = library_state(s)
+    let intent = ytm.views.library.update(mut st, move m)
+    s.library_section = library_section_from_view(st.section)
+    s.library_sort = library_sort_from_view(st.sort)
+    s.library_scroll = st.scroll
+    let .Some(wanted) = intent else { return }
+    match wanted {
+        .OpenCollection { id, kind } => on_open_collection(mut s, ytm.model.Collection { id: id, kind: kind, title: "", subtitle: "" }),
+        .OpenArtist { id, .. } => on_open_artist(mut s, id),
+        .PlayTrack { id } => on_play_track_id(mut s, id),
+        .PlayAt { list, index } => match list {
+            .Songs => on_play_library_songs(mut s, index),
+            .Uploads => on_play_library_uploads(mut s, index),
+            .Liked => on_play_browse_at(mut s, index),
+        },
+        .ChangeSort { sort } => on_set_library_sort(mut s, library_sort_from_view(sort)),
+        .LoadMore => s.status = "All items loaded",
+        .OpenMenu { track_id, x, y } => on_open_track_menu_id(mut s, track_id, .List, 0u64, "", x, y),
+    }
+}
+
+fn request_library(mut s: AppState) {
+    if !s.live { return }
+    let .Some(session) = request_session(s) else { return }
+    s.library_seq += 1u64
+    s.jobs.push(Job.Library { seq: s.library_seq, session: session })
+}
+
+fn request_library_data(mut s: AppState) {
+    if !s.live || s.library_data_loaded { return }
+    if s.library_local && !s.signed_in { return }
+    s.library_data_seq += 1u64
+    let seq = s.library_data_seq
+    s.jobs.push(match request_session(s) {
+        .Some(session) => Job.LibraryData { seq: seq, session: session }
+        .None => Job.LibraryLocal { seq: seq }
+    })
+}
+
+fn request_recent(mut s: AppState) {
+    if !s.live || s.recent_loaded { return }
+    s.recent_seq += 1u64
+    s.jobs.push(Job.Recent { seq: s.recent_seq })
+}
+
+fn request_liked(mut s: AppState) {
+    if !s.live || s.liked_loaded { return }
+    s.liked_seq += 1u64
+    let seq = s.liked_seq
+    s.jobs.push(match request_session(s) {
+        .Some(session) => Job.Liked { seq: seq, session: session }
+        .None => Job.LikedLocal { seq: seq }
+    })
+}
+
+/// Puts the cached songs of the current page on screen.
+fn show_browse(mut s: AppState) {
+    if s.page is .Recent { s.browse_tracks = s.recent_list.clone() }
+    if s.page is .Liked { s.browse_tracks = s.liked_list.clone() }
+}

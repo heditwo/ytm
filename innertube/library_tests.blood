@@ -7,7 +7,9 @@ priv fn test_session() -> ytm.auth.Session {
 test "parses synthetic library playlists fixture" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_playlists.json")?
-        let (lists, token) = parse_saved_playlists_page(text)?
+        let page = parse_library_page(text, .Playlists)?
+        let lists = page.collections
+        let token = page.continuation
         assert lists.len() == 3
         let first = lists[0]
         assert first.id == "PL_synth_1"
@@ -30,7 +32,9 @@ test "parses synthetic library playlists fixture" {
 
 test "parses playlist continuation pages" {
     let grid = r#"{"continuationContents":{"gridContinuation":{"items":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Second"}]},"subtitle":{"runs":[{"text":"Playlist"},{"text":" • "},{"text":"Owner"},{"text":" • "},{"text":"7 songs"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL_two","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}}],"continuations":[{"continuationCommand":{"token":"tok_two"}}]}}}"#
-    let (lists, token) = parse_saved_playlists_page(grid)?
+    let page = parse_library_page(grid, .Playlists)?
+    let lists = page.collections
+    let token = page.continuation
     assert lists.len() == 1
     assert lists[0].id == "PL_two"
     assert lists[0].subtitle == "7 songs"
@@ -40,7 +44,9 @@ test "parses playlist continuation pages" {
 test "parses albums fixture and strips album label" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_albums.json")?
-        let (albums, token) = parse_saved_albums_page(text)?
+        let page = parse_library_page(text, .Albums)?
+        let albums = page.collections
+        let token = page.continuation
         assert albums.len() == 2
         let a = albums[0]
         assert a.id == "MPREb_discovery"
@@ -57,7 +63,9 @@ test "parses albums fixture and strips album label" {
 test "parses songs fixture" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_songs.json")?
-        let (songs, token) = parse_saved_songs_page(text)?
+        let page = parse_library_page(text, .Songs)?
+        let songs = page.tracks
+        let token = page.continuation
         assert songs.len() == 2
         let t = songs[0]
         assert t.id == "vid_song_1"
@@ -78,7 +86,9 @@ test "parses songs fixture" {
 test "parses artists fixture" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_artists.json")?
-        let (artists, token) = parse_saved_artists_page(text)?
+        let page = parse_library_page(text, .Artists)?
+        let artists = page.artists
+        let token = page.continuation
         assert artists.len() == 2
         let a = artists[0]
         assert a.id == "UC_daft"
@@ -96,7 +106,9 @@ test "parses artists fixture" {
 test "parses podcasts fixture skipping the add tile" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_podcasts.json")?
-        let (podcasts, token) = parse_library_podcasts_page(text)?
+        let page = parse_library_page(text, .Podcasts)?
+        let podcasts = page.collections
+        let token = page.continuation
         assert podcasts.len() == 1
         assert podcasts[0].id == "PL_pod_show"
         assert podcasts[0].kind == .Playlist
@@ -109,7 +121,9 @@ test "parses podcasts fixture skipping the add tile" {
 test "parses upload tracks with menu-only video id" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_upload_tracks.json")?
-        let (tracks, token) = parse_library_upload_tracks_page(text)?
+        let page = parse_library_page(text, .UploadTracks)?
+        let tracks = page.tracks
+        let token = page.continuation
         assert tracks.len() == 1
         let t = tracks[0]
         assert t.id == "vid_upload_1"
@@ -127,7 +141,9 @@ test "parses upload tracks with menu-only video id" {
 test "parses upload albums fixture" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_upload_albums.json")?
-        let (albums, token) = parse_library_upload_albums_page(text)?
+        let page = parse_library_page(text, .UploadAlbums)?
+        let albums = page.collections
+        let token = page.continuation
         assert albums.len() == 1
         assert albums[0].id == "MPREb_upload"
         assert albums[0].kind == .Album
@@ -140,7 +156,9 @@ test "parses upload albums fixture" {
 test "parses liked songs fixture" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("innertube/fixtures/library_liked_songs.json")?
-        let (songs, token) = parse_liked_songs_page(text, .None)?
+        let page = parse_library_page(text, .Liked)?
+        let songs = page.tracks
+        let token = page.continuation
         assert songs.len() == 2
         let t = songs[0]
         assert t.id == "vid_liked_1"
@@ -155,7 +173,9 @@ test "parses liked songs fixture" {
 
 test "liked songs uses fallback cover when a row has no thumbnail" {
     let raw = r#"{"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"v1"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"No Art"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Some Artist"}]}}}]}}]}}]}}}},"header":{"musicResponsiveHeaderRenderer":{"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/h=w226-h226-l90-rj","width":226,"height":226}]}}}}}}"#
-    let (songs, token) = parse_liked_songs_page(raw, .None)?
+    let page = parse_library_page(raw, .Liked)?
+    let songs = page.tracks
+    let token = page.continuation
     assert songs.len() == 1
     assert songs[0].id == "v1"
     assert songs[0].title == "No Art"
@@ -165,10 +185,14 @@ test "liked songs uses fallback cover when a row has no thumbnail" {
 
 test "empty library page parses to empty sections" {
     let raw = r#"{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"continuations":[{"reloadContinuationData":{"continuation":"tok_reload"}}]}}}}]}}}"#
-    let (lists, token) = parse_saved_playlists_page(raw)?
+    let page = parse_library_page(raw, .Playlists)?
+    let lists = page.collections
+    let token = page.continuation
     assert lists.len() == 0
     assert token is .None
-    let (tracks, token2) = parse_saved_songs_page(raw)?
+    let other = parse_library_page(raw, .Songs)?
+    let tracks = other.tracks
+    let token2 = other.continuation
     assert tracks.len() == 0
     assert token2 is .None
 }
@@ -266,31 +290,42 @@ test "library propagates required-section errors" {
     }
 }
 
-test "measures library page parse cost" {
-    provide { std.sys.SystemFs, std.sys.SystemStdio } {
-        let songs = std.sys.Fs.read_text("innertube/fixtures/library_songs.json")?
-        let playlists = std.sys.Fs.read_text("innertube/fixtures/library_playlists.json")?
-        let albums = std.sys.Fs.read_text("innertube/fixtures/library_albums.json")?
-        let iters = 200u64
-        let alloc0 = std.perf.heap_allocs()
-        let t0 = std.perf.now_ns()
-        for i in 0..iters {
-            let _ = parse_saved_songs_page(songs)?
-            let _ = parse_saved_playlists_page(playlists)?
-            let _ = parse_saved_albums_page(albums)?
-        }
-        let t1 = std.perf.now_ns()
-        let alloc1 = std.perf.heap_allocs()
-        assert t1 >= t0
-        assert alloc1 >= alloc0
-        let ns_per_iter = (t1 - t0) / iters
-        let allocs_per_iter = (alloc1 - alloc0) / iters
-        let line = "perf library parse (songs+playlists+albums): ${ns_per_iter} ns/iter, ${allocs_per_iter} heap allocs/iter"
-        let _ = try {
-            std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-    }
+test "parses library playlists grid and skips create tile" {
+    let text = r#"{"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"New playlist"}]},"navigationEndpoint":{"createPlaylistEndpoint":{}}}},{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"My Mix"}]},"subtitle":{"runs":[{"text":"12 songs"}]},"thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/x=w120-h120-l90-rj","width":120,"height":120}]}}},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL123","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}}]}}]}}}}]}}}"#
+    let page = parse_library_page(text, .Playlists)?
+    let lists = page.collections
+    let token = page.continuation
+    assert token is .None
+    assert lists.len() == 1
+    assert lists[0].id == "PL123"
+    assert lists[0].title == "My Mix"
+    assert lists[0].kind == .Playlist
+    assert lists[0].subtitle == "12 songs"
+    assert lists[0].cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+}
+
+test "liked songs continue from appended items" {
+    let text = "{\"onResponseReceivedActions\":[{\"appendContinuationItemsAction\":{\"continuationItems\":[${row_json("a", "One", "MUSIC_VIDEO_TYPE_ATV")},${row_json("b", "Two", "MUSIC_VIDEO_TYPE_OMV")},${more_json("page3")}]}}]}"
+    let page = parse_library_page(text, .Liked)?
+    let tracks = page.tracks
+    let token = page.continuation
+    assert tracks.len() == 2
+    assert tracks[1].title == "Two"
+    assert token is .Some("page3")
+    let other = parse_library_page(text, .Songs)?
+    let songs = other.tracks
+    let songs_token = other.continuation
+    assert songs.len() == 2
+    assert songs_token is .Some("page3")
+}
+
+test "uploaded songs without playlist data continue page after page" {
+    let row = "{\"musicResponsiveListItemRenderer\":{\"menu\":{\"menuRenderer\":{\"items\":[{\"menuServiceItemRenderer\":{\"serviceEndpoint\":{\"queueAddEndpoint\":{\"queueTarget\":{\"videoId\":\"up1\"}}}}}]}},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Demo\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"My Band\"}]}}}]}}"
+    let page = parse_library_page("{\"continuationContents\":{\"musicShelfContinuation\":{\"contents\":[$row],\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"u3\"}}]}}}", .UploadTracks)?
+    let tracks = page.tracks
+    let token = page.continuation
+    assert tracks.len() == 1
+    assert tracks[0].id == "up1"
+    assert tracks[0].artists == "My Band"
+    assert token is .Some("u3")
 }

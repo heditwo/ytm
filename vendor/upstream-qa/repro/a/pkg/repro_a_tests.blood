@@ -1,7 +1,0 @@
-namespace repro_a_tests
-
-test "deplibs asm compiles" {
-    provide { repro_a.Asm.Live } {
-        assert repro_a.Asm.value() == 7
-    }
-}

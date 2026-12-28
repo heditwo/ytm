@@ -1,0 +1,36 @@
+namespace ytm
+
+priv fn next_is(jobs: std.sync.Channel<Job>, want: (Job) -> bool) -> bool {
+    match jobs.try_recv() { .Ok(job) => want(job), _ => false }
+}
+
+test "jobs go to their lanes and the newest search and stream are remembered" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("ytm-lanes")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let proxy = ytm.offline.Proxy.open(dir.path().clone(), 1_000_000u64)?
+        let lanes = Lanes.open(move proxy)
+        let s = AppState { live: true }
+        s.jobs = [
+            Job.ResolveStream { gen: 9u64, video_id: "a", session: .None, quality: .Auto, force: false },
+            Job.Artwork { key: "s:https://x" },
+            Job.Search { seq: 4u64, query: "daft", session: .None },
+            Job.Search { seq: 5u64, query: "daft p", session: .None },
+            Job.Home { seq: 1u64, session: .None },
+            Job.Keep { id: "a" },
+            Job.Discord { now_playing: .None },
+        ]
+        flush_jobs(mut s, lanes)
+        assert s.jobs.is_empty()
+        assert lanes.stream_is_old(8u64) && !lanes.stream_is_old(9u64)
+        assert lanes.search_is_old(4u64) && !lanes.search_is_old(5u64)
+        assert next_is(lanes.stream, { job => job is .ResolveStream { .. } })
+        assert next_is(lanes.art, { job => job is .Artwork { .. } })
+        assert next_is(lanes.browse, { job => job is .Search { seq: 4u64, .. } })
+        assert next_is(lanes.browse, { job => job is .Search { seq: 5u64, .. } })
+        assert next_is(lanes.browse, { job => job is .Home { .. } })
+        assert next_is(lanes.disk, { job => job is .Keep { .. } })
+        assert lanes.presence.try_recv() is .Ok(event) && event is .Update { now_playing: .None }
+        Lanes.close(move lanes)
+    }
+}

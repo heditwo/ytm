@@ -1,0 +1,231 @@
+/// Finds the lists of a page, its shelves and the token of the next page.
+namespace ytm.innertube
+
+/// From a `…BrowseResultsRenderer`, or its search relative, to the section list of its first tab.
+priv fn seek_first_tab(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    seek(mut p, "tabs")? && seek_first_item(mut p)? && seek_path(mut p, ["tabRenderer", "content", "sectionListRenderer"])?
+}
+
+/// To the section list of a page with one column, such as Home or Explore.
+priv fn seek_single_column(mut root: std.json.Pull) -> bool fails { std.json.Bad } {
+    seek_path(mut root, ["contents", "singleColumnBrowseResultsRenderer"])? && seek_first_tab(mut root)?
+}
+
+priv const TWO_COLUMNS: [str; 2] = ["contents", "twoColumnBrowseResultsRenderer"]
+priv const MORE_SECTIONS: [str; 2] = ["continuationContents", "sectionListContinuation"]
+
+priv fn section_list(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let first_column = root
+    if seek_path(mut first_column, TWO_COLUMNS)? && seek_first_tab(mut first_column)? { return .Some(first_column) }
+    let second_column = root
+    if seek_path(mut second_column, TWO_COLUMNS)? && seek_path(mut second_column, ["secondaryContents", "sectionListRenderer"])? {
+        return .Some(second_column)
+    }
+    let column = root
+    if seek_single_column(mut column)? { return .Some(column) }
+    let more = root
+    if seek_path(mut more, MORE_SECTIONS)? { .Some(more) } else { .None }
+}
+
+priv const HEADERS: [str; 2] = ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"]
+
+/// The header of a playlist that the account can edit is wrapped once more.
+priv fn seek_header(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, HEADERS[0]) || std.json.key_eq(key, HEADERS[1]) { return true }
+        if std.json.key_eq(key, "musicEditablePlaylistDetailHeaderRenderer") {
+            if field(p, "header")? is .None { return true }
+            let _ = seek(mut p, "header")?
+            return any_field(p, HEADERS)? is .None || seek_any(mut p, HEADERS)?
+        }
+    }
+    false
+}
+
+priv fn page_header(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let top = root
+    if seek(mut top, "header")? && seek_header(mut top)? { return .Some(top) }
+    let .Some(list) = section_list(root)? else { return .None }
+    let sections = list
+    if !seek(mut sections, "contents")? { return .None }
+    let inside = false
+    while next_item(mut sections, mut inside)? {
+        if seek_header(mut sections)? { return .Some(sections) }
+    }
+    .None
+}
+
+/// From a section list or an item section to its first shelf.
+priv fn seek_shelf(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if !std.json.key_eq(key, "contents") { continue }
+        let in_contents = false
+        while next_item(mut p, mut in_contents)? {
+            let in_section = false
+            while next_key(mut p, mut in_section)? is .Some(name) {
+                if std.json.key_eq(name, "musicPlaylistShelfRenderer") || std.json.key_eq(name, "musicShelfRenderer") { return true }
+                if std.json.key_eq(name, "itemSectionRenderer") && seek_shelf(mut p)? { return true }
+            }
+        }
+    }
+    false
+}
+
+/// The shelf with the songs of a playlist, an album or one of their continuations.
+priv fn track_shelf(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let second_column = root
+    if seek_path(mut second_column, TWO_COLUMNS)?
+        && seek_path(mut second_column, ["secondaryContents", "sectionListRenderer"])?
+        && seek_shelf(mut second_column)?
+    {
+        return .Some(second_column)
+    }
+    let first_column = root
+    if seek_path(mut first_column, TWO_COLUMNS)? && seek_first_tab(mut first_column)? && seek_shelf(mut first_column)? {
+        return .Some(first_column)
+    }
+    let column = root
+    if seek_single_column(mut column)? && seek_shelf(mut column)? { return .Some(column) }
+    continued_shelf(root)?
+}
+
+priv fn continued_shelf(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let shelf = root
+    if seek(mut shelf, "continuationContents")? && seek_any(mut shelf, ["musicPlaylistShelfContinuation", "musicShelfContinuation"])? {
+        return .Some(shelf)
+    }
+    let sections = root
+    if seek_path(mut sections, MORE_SECTIONS)? && seek_shelf(mut sections)? { .Some(sections) } else { .None }
+}
+
+/// Newer continuations arrive as an `appendContinuationItemsAction` instead of a shelf.
+priv fn appended_list(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let actions = root
+    if !seek(mut actions, "onResponseReceivedActions")? { return .None }
+    let inside = false
+    while next_item(mut actions, mut inside)? {
+        if seek(mut actions, "appendContinuationItemsAction")? { return .Some(actions) }
+    }
+    .None
+}
+
+/// The list with the songs of a page or a continuation.
+priv fn track_list(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    if track_shelf(root)? is .Some(shelf) { return .Some(shelf) }
+    appended_list(root)?
+}
+
+/// From a shelf, a grid or an append action to its items.
+priv fn seek_items(mut list: std.json.Pull) -> bool fails { std.json.Bad } {
+    seek_any(mut list, ["items", "contents", "continuationItems"])?
+}
+
+priv fn read_command_token(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let token: Option<str> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "continuationCommand") {
+            let found = read_member(mut p, "token")?
+            if found.len() > 0 { token = .Some(found) }
+        } else if std.json.key_eq(key, "commandExecutorCommand") {
+            if field(p, "commands")? is .Some(commands) {
+                let in_commands = false
+                while next_item(mut commands, mut in_commands)? {
+                    if read_command_token(mut commands)? is .Some(found) { token = .Some(found) }
+                }
+            }
+        }
+    }
+    token
+}
+
+/// The token of a `continuationItemRenderer`, which ends a list that goes on.
+priv fn read_item_token(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let token: Option<str> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "continuationEndpoint") { token = read_command_token(mut p)? }
+    }
+    token
+}
+
+/// The token of a `continuations` list.
+priv fn read_list_token(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let token: Option<str> = .None
+    let inside = false
+    while next_item(mut p, mut inside)? {
+        if token is .Some(_) { continue }
+        let found: Option<str> = if any_field(p, ["nextContinuationData", "nextRadioContinuationData"])? is .Some(data) {
+            string_in(data, "continuation")?
+        } else if field(p, "continuationCommand")? is .Some(command) {
+            string_in(command, "token")?
+        } else if field(p, "continuationItemRenderer")? is .Some(item) {
+            read_item_token(mut item)?
+        } else {
+            .None
+        }
+        if found is .Some(text) && text.len() > 0 { token = .Some(text) }
+    }
+    token
+}
+
+/// The next-page token of a shelf, a grid, a queue or an append action.
+priv fn next_page_token(list: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    if field(list, "continuations")? is .Some(continuations) {
+        if read_list_token(mut continuations)? is .Some(token) { return .Some(token) }
+    }
+    let items = list
+    if !seek_items(mut items)? { return .None }
+    let token: Option<str> = .None
+    let inside = false
+    while next_item(mut items, mut inside)? {
+        if field(items, "continuationItemRenderer")? is .Some(item) { token = read_item_token(mut item)? }
+    }
+    token
+}
+
+/// The title under the first key of `header`, whose name says how it is drawn.
+priv fn header_title(header: std.json.Pull) -> str fails { std.json.Bad } {
+    let p = header
+    let inside = false
+    if next_key(mut p, mut inside)? is .Some(_) { text_in(p, "title")? } else { "" }
+}
+
+priv fn read_shelf(mut p: std.json.Pull, on_home: bool) -> Option<ytm.model.Shelf> fails { std.json.Bad } {
+    let title = ""
+    let own_title = ""
+    let items: Vec<ytm.model.ShelfItem> = []
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "header") {
+            title = header_title(p)?
+        } else if std.json.key_eq(key, "title") {
+            own_title = read_text(mut p)?.text
+        } else if std.json.key_eq(key, "contents") || std.json.key_eq(key, "items") {
+            let in_items = false
+            while next_item(mut p, mut in_items)? {
+                if read_shelf_item(mut p, on_home)? is .Some(item) { items.push(item) }
+            }
+        }
+    }
+    if title.len() == 0 { title = own_title }
+    if title.len() == 0 || items.len() == 0 { return .None }
+    .Some(ytm.model.Shelf { title: title, items: items })
+}
+
+/// The shelf of a section, or none if the section holds something else.
+priv fn read_shelf_section(mut p: std.json.Pull, on_home: bool) -> Option<ytm.model.Shelf> fails { std.json.Bad } {
+    let shelf: Option<ytm.model.Shelf> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "musicCarouselShelfRenderer")
+            || std.json.key_eq(key, "musicImmersiveCarouselShelfRenderer")
+            || std.json.key_eq(key, "musicShelfRenderer")
+        {
+            if read_shelf(mut p, on_home)? is .Some(found) { shelf = .Some(found) }
+        }
+    }
+    shelf
+}

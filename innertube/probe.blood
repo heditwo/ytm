@@ -1,0 +1,33 @@
+/// Checks whether a stream URL answers.
+namespace ytm.innertube
+
+priv const PROBE_RANGE: str = "bytes=1048576-1114111"
+
+priv fn last_byte_range(url: str) -> str {
+    if find_query_param(url, "clen") is .Some(raw) {
+        if parse_u64_opt(raw.trim()) is .Some(total) {
+            if total > 1u64 {
+                let last = total - 1u64
+                return "bytes=$last-$last"
+            }
+        }
+    }
+    PROBE_RANGE.clone()
+}
+
+priv fn probe_status(url: str, ua: str, range: str) -> Option<u16> needs { http.Client } {
+    let res = get_response(url, ua, .Some(range.clone())) catch { _ => return .None }
+    .Some(res.status)
+}
+
+/// Checks that a stream URL serves a range at its end. Meant for background use, not resolve.
+pub fn validate(stream: ytm.model.Stream) -> bool needs { http.Client } {
+    let ua = stream.user_agent ?? BROWSER_UA
+    let range = last_byte_range(stream.url)
+    let first = probe_status(stream.url, ua, range)
+    if first == Option.Some(206u16) { return true }
+    if first == Option.Some(416u16) && range != PROBE_RANGE {
+        return probe_status(stream.url, ua, PROBE_RANGE) == Option.Some(206u16)
+    }
+    false
+}

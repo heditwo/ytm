@@ -1,0 +1,59 @@
+/// Pictures of the app without a window: `ytm --snap`.
+namespace ytm
+
+const SNAP_LIMIT_NS: u64 = 20_000_000_000u64
+/// Lets the last covers fade in.
+const SNAP_SETTLE_NS: u64 = 400_000_000u64
+
+pub fn run_snapshot(path: str, scene: str, w: f32, h: f32) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(w, h, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() { return 2u8 }
+    theme.set_fonts(mut sh)
+    let state = ytm.fixtures.state_for(scene)
+    let sc = ui.Scene.new<Msg>(w, h)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, state, mut sh, { s, mut v => draw(s, mut v) })
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    let ok = ui.Window.screenshot(sh, path)
+    sh.close()
+    if ok { 0u8 } else { 3u8 }
+}
+
+/// The page and its covers are there.
+fn live_ready(s: AppState, need_search: bool) -> bool {
+    if s.page is .Collection {
+        if s.collection_failed || !s.collection_loaded { return false }
+    } else if !s.home_loaded {
+        return false
+    }
+    if need_search && !s.search_loaded { return false }
+    artwork_settled(s)
+}
+
+/// A mix never ends, so its first page counts as all of it.
+priv fn all_tracks_loaded(s: AppState) -> bool { s.collection_feed.endless || s.collection_feed.token is .None }
+
+fn run_live_snapshot(lanes: Lanes, path: str, w: f32, h: f32, query: Option<str>, collection: Option<str>) -> u8 needs { AppNeeds } {
+    let r = open_headless()
+    defer r.close()
+    let state = first_state(true, query)
+    if collection is .Some(id) { open_collection_by_id(mut state, id) }
+    let need_search = has_query(state)
+    let start = std.sys.Clock.now()
+    let ready_at: Option<u64> = .None
+    while next_headless(mut r, mut state, lanes, w, h) {
+        upload_artwork(mut r, mut state)
+        let now = std.sys.Clock.now()
+        if ready_at is .None {
+            if live_ready(state, need_search) && all_tracks_loaded(state) { ready_at = .Some(now) }
+            if state.page is .Collection && state.collection_failed { break }
+        }
+        if ready_at is .Some(at) && now >= at + SNAP_SETTLE_NS { break }
+        if now - start >= SNAP_LIMIT_NS { break }
+    }
+    let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000u64
+    let ok = false
+    let _ = r.with_window(ui.app.MAIN, { mut sh => ok = sh.screenshot(path) })
+    say("live snap: ok=$ok home=${state.home_loaded} search=${state.search_loaded} collection=${state.collection_loaded} tracks=${state.collection_tracks.len()} images=${state.images.len()} requested=${state.art_requested.len()} failed=${state.art_failed.len()} elapsed_ms=$elapsed_ms")
+    if ok && ready_at is .Some(_) { 0u8 } else { 1u8 }
+}

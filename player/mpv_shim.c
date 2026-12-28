@@ -88,6 +88,17 @@ static int have_libmpv(void) {
 static int have_libmpv(void) { return 1; }
 #endif
 
+// What an mpv event says, kept apart from the event, which mpv reuses.
+typedef struct {
+    mpv_event_id id;
+    uint32_t prop;
+    uint32_t reason;
+    int error;
+    double value;
+} Note;
+
+#define HELD_MAX 64
+
 typedef struct {
     mpv_handle *mpv;
     int wake_r;
@@ -103,6 +114,9 @@ typedef struct {
     int normalize_volume;
     int32_t audio_quality;
     int old_gain;
+    Note held[HELD_MAX];
+    size_t held_next;
+    size_t held_count;
 } ytm_mpv;
 
 enum {
@@ -531,98 +545,109 @@ int32_t ytm_mpv_stop(uint64_t h) {
     return rc < 0 ? rc : 0;
 }
 
-static uint64_t decode_mpv_event(ytm_mpv *s, mpv_event *e) {
-    if (!e) return 0;
+static void read_log(ytm_mpv *s, const mpv_event_log_message *m) {
+    if (!m || !m->text) return;
+    const char *p = strstr(m->text, "HTTP error ");
+    if (p) {
+        int code = 0;
+        if (sscanf(p, "HTTP error %d", &code) == 1 && code >= 400 && code < 600) s->http_status = code;
+    } else if (strstr(m->text, "403") || strstr(m->text, "Forbidden")) {
+        s->http_status = 403;
+    } else if (strstr(m->text, "404") || strstr(m->text, "Not Found")) {
+        s->http_status = 404;
+    }
+}
+
+// Takes in a log message at once. Returns 1 when `n` has another event that the app wants to know.
+static int read_event(ytm_mpv *s, const mpv_event *e, Note *n) {
+    *n = (Note){ .id = e->event_id, .reason = END_OTHER, .value = -1.0 };
     switch (e->event_id) {
-    case MPV_EVENT_LOG_MESSAGE: {
-        mpv_event_log_message *m = e->data;
-        if (m && m->text) {
-            const char *p = strstr(m->text, "HTTP error ");
-            if (p) {
-                int code = 0;
-                if (sscanf(p, "HTTP error %d", &code) == 1 && code >= 400 && code < 600)
-                    s->http_status = code;
-            } else if (strstr(m->text, "403") || strstr(m->text, "Forbidden")) {
-                s->http_status = 403;
-            } else if (strstr(m->text, "404") || strstr(m->text, "Not Found")) {
-                s->http_status = 404;
-            }
+    case MPV_EVENT_LOG_MESSAGE:
+        read_log(s, e->data);
+        return 0;
+    case MPV_EVENT_FILE_LOADED:
+    case MPV_EVENT_SHUTDOWN:
+        return 1;
+    case MPV_EVENT_END_FILE: {
+        const mpv_event_end_file *ef = e->data;
+        if (!ef) return 1;
+        n->error = ef->error;
+        if (ef->reason == MPV_END_FILE_REASON_EOF) n->reason = END_EOF;
+        else if (ef->reason == MPV_END_FILE_REASON_ERROR) n->reason = END_ERROR;
+        else if (ef->reason == MPV_END_FILE_REASON_STOP) n->reason = END_STOP;
+        return 1;
+    }
+    case MPV_EVENT_PROPERTY_CHANGE: {
+        const mpv_event_property *p = e->data;
+        n->prop = (uint32_t)e->reply_userdata;
+        if (n->prop < PROP_TIME_POS || n->prop > PROP_PAUSE) return 0;
+        if (p && p->data) {
+            if (p->format == MPV_FORMAT_DOUBLE) n->value = *(double *)p->data;
+            else if (p->format == MPV_FORMAT_FLAG) n->value = (*(int *)p->data) ? 1.0 : 0.0;
         }
+        return 1;
+    }
+    default:
         return 0;
     }
+}
+
+static uint64_t deliver(ytm_mpv *s, const Note *n) {
+    switch (n->id) {
     case MPV_EVENT_FILE_LOADED:
         s->seen_position = 0.0;
         s->last_error = 0;
         s->failed = 0;
         s->http_status = 0;
         return pack_event(EV_FILE_LOADED, 0, 0);
-    case MPV_EVENT_END_FILE: {
-        mpv_event_end_file *ef = e->data;
-        uint32_t reason = END_OTHER;
-        int err = 0;
-        int failed = 0;
-        if (ef) {
-            err = ef->error;
-            if (ef->reason == MPV_END_FILE_REASON_EOF) reason = END_EOF;
-            else if (ef->reason == MPV_END_FILE_REASON_ERROR) {
-                reason = END_ERROR;
-                failed = 1;
-            } else if (ef->reason == MPV_END_FILE_REASON_STOP) reason = END_STOP;
-        }
-        s->last_error = err;
-        s->failed = failed;
-        return pack_event(EV_END_FILE, 0, reason);
-    }
-    case MPV_EVENT_PROPERTY_CHANGE: {
-        mpv_event_property *p = e->data;
-        uint32_t prop = (uint32_t)e->reply_userdata;
-        if (prop < PROP_TIME_POS || prop > PROP_PAUSE) return 0;
-        double value = -1.0;
-        if (p && p->data) {
-            if (p->format == MPV_FORMAT_DOUBLE) value = *(double *)p->data;
-            else if (p->format == MPV_FORMAT_FLAG) value = (*(int *)p->data) ? 1.0 : 0.0;
-        }
-        s->last_value = value;
+    case MPV_EVENT_END_FILE:
+        s->last_error = n->error;
+        s->failed = n->reason == END_ERROR;
+        return pack_event(EV_END_FILE, 0, n->reason);
+    case MPV_EVENT_PROPERTY_CHANGE:
+        s->last_value = n->value;
         // Unset before the end-of-file event, so keep the last real ones.
-        if (value >= 0.0 && prop == PROP_TIME_POS) s->seen_position = value;
-        if (value >= 0.0 && prop == PROP_DURATION) s->seen_duration = value;
-        return pack_event(EV_PROPERTY, prop, 0);
-    }
-    case MPV_EVENT_SHUTDOWN:
-        return pack_event(EV_SHUTDOWN, 0, 0);
+        if (n->value >= 0.0 && n->prop == PROP_TIME_POS) s->seen_position = n->value;
+        if (n->value >= 0.0 && n->prop == PROP_DURATION) s->seen_duration = n->value;
+        return pack_event(EV_PROPERTY, n->prop, 0);
     default:
-        return 0;
+        return pack_event(EV_SHUTDOWN, 0, 0);
     }
 }
 
-uint64_t ytm_mpv_poll(uint64_t h) {
-    ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
-    if (!s || !s->mpv) return 0;
-    for (;;) {
+// mpv returns log messages only when it has no other event, so the reason for a failure ("HTTP error
+// 403") comes after the failure. Reads on to that message and holds back the events before it.
+static void read_failure_reason(ytm_mpv *s) {
+    s->held_next = 0;
+    s->held_count = 0;
+    while (s->held_count < HELD_MAX) {
         mpv_event *e = mpv_wait_event(s->mpv, 0.0);
-        if (!e || e->event_id == MPV_EVENT_NONE) return 0;
-        uint64_t code = decode_mpv_event(s, e);
-        if (code != 0) return code;
+        if (!e || e->event_id == MPV_EVENT_NONE) return;
+        if (read_event(s, e, &s->held[s->held_count])) s->held_count++;
     }
 }
 
 uint64_t ytm_mpv_wait(uint64_t h, double timeout_seconds) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;
     if (!s || !s->mpv) return 0;
-    if (!(timeout_seconds > 0.0)) return ytm_mpv_poll(h);
-    if (timeout_seconds != timeout_seconds) return ytm_mpv_poll(h);
+    if (s->held_next < s->held_count) return deliver(s, &s->held[s->held_next++]);
+    if (!(timeout_seconds > 0.0)) timeout_seconds = 0.0;
     if (timeout_seconds > 86400.0) timeout_seconds = 86400.0;
     double deadline = monotonic_seconds() + timeout_seconds;
     for (;;) {
         double remaining = deadline - monotonic_seconds();
-        if (remaining < 0.0) remaining = 0.0;
-        mpv_event *e = mpv_wait_event(s->mpv, remaining);
+        mpv_event *e = mpv_wait_event(s->mpv, remaining > 0.0 ? remaining : 0.0);
         if (!e || e->event_id == MPV_EVENT_NONE) return 0;
-        uint64_t code = decode_mpv_event(s, e);
-        if (code != 0) return code;
-        if (monotonic_seconds() >= deadline) return 0;
+        Note n;
+        if (read_event(s, e, &n)) {
+            if (n.id == MPV_EVENT_END_FILE && n.reason == END_ERROR) read_failure_reason(s);
+            return deliver(s, &n);
+        }
+        if (timeout_seconds > 0.0 && monotonic_seconds() >= deadline) return 0;
     }
 }
+
+uint64_t ytm_mpv_poll(uint64_t h) { return ytm_mpv_wait(h, 0.0); }
 
 double ytm_mpv_last_value(uint64_t h) {
     ytm_mpv *s = (ytm_mpv *)(uintptr_t)h;

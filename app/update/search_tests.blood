@@ -1,0 +1,25 @@
+namespace ytm
+
+test "search debounce drops stale results" {
+    let s = AppState { live: true, now_ms: 1000u64 }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.QueryChanged { text: "daft" }, mut cmds)
+    assert s.search_waiting
+    assert s.search_due_ms == 1250u64
+    assert s.jobs.is_empty()
+    s.now_ms = 1200u64
+    on(mut s, Msg.Tick, mut cmds)
+    assert s.jobs.is_empty()
+    s.now_ms = 1300u64
+    on(mut s, Msg.Tick, mut cmds)
+    assert s.jobs.len() == 1u64
+    assert s.search_seq == 1u64
+    on(mut s, Msg.QueryChanged { text: "daft p" }, mut cmds)
+    assert s.search_seq == 2u64
+    on(mut s, Msg.SearchLoaded { seq: 1u64, results: fixtures.daft_search() }, mut cmds)
+    assert s.results is .None
+    assert !s.search_loaded
+    on(mut s, Msg.SearchLoaded { seq: 2u64, results: fixtures.daft_search() }, mut cmds)
+    assert s.results is .Some(_)
+    assert s.search_loaded
+}

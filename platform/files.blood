@@ -1,0 +1,101 @@
+/// Files that only their owner can read.
+namespace ytm.platform
+
+priv fn tighten_dir(path: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return }
+    let _ = try {
+        std.sys.set_file_mode(fd, 0o700)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Creates missing path components mode 0700 and tightens an existing final directory to 0700.
+pub fn ensure_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() { return }
+    let exists = std.sys.Fs.exists(path)?
+    if exists {
+        tighten_dir(path)
+        return
+    }
+    let missing: Vec<str> = []
+    let cur = path.clone()
+    let at = cur
+    while at.len() > 0u64 {
+        let here = std.sys.Fs.exists(at)?
+        if here { break }
+        missing.push(at.clone())
+        match std.path.parent_view(at.clone()) {
+            Option.Some(view) => {
+                let parent = view.to_owned()
+                if parent == at { break }
+                at = parent
+            },
+            Option.None => break,
+        }
+    }
+    let i = missing.len()
+    while i > 0u64 {
+        i -= 1u64
+        std.sys.Fs.create_dir_mode(missing[i].clone(), 0o700)?
+        tighten_dir(missing[i].clone())
+    }
+}
+
+/// Writes bytes atomically under an owner-only directory, mode 0600.
+pub fn write_private_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match std.path.parent_view(path) {
+        Option.Some(view) => {
+            let parent = view.to_owned()
+            if !parent.is_empty() { ensure_private_dir(parent)? }
+        },
+        Option.None => {},
+    }
+    let f = std.sys.AtomicFile.create(path, 0o600)?
+    std.sys.AtomicFile.write_all(f, bytes) catch {
+        std.sys.IoError { kind, path: p } => {
+            std.sys.AtomicFile.abort(move f)
+            fail std.sys.IoError { kind, path: p }
+        },
+    }
+    std.sys.AtomicFile.commit(move f)?
+}
+
+/// Writes text atomically under an owner-only directory, mode 0600.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private_bytes(path, std.bytes.of_str(text))?
+}
+
+/// Removes `path` when it exists.
+pub fn remove_if_exists(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if exists { std.sys.Fs.remove(path)? }
+}
+
+/// Removes `path` when it exists; a file that stays does no harm.
+pub fn remove_quietly(path: str) needs { std.sys.Fs } {
+    let _ = try { remove_if_exists(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind == .File
+}
+
+/// The size of the file at `path`; None when it does not exist.
+pub fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st.len)
+}
+
+/// Like `write_private`, for a caller that can go on without the file.
+pub fn try_write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        write_private(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

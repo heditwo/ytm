@@ -1,0 +1,191 @@
+namespace ytm
+
+fn on_toggle_pause(mut s: AppState) {
+    if s.playback.index() is .None { return }
+    s.playback.paused = !s.playback.paused
+    if s.stopped || s.stream_failed { play_again(mut s) } else { send_paused(mut s) }
+}
+
+fn on_set_paused(mut s: AppState, paused: bool) {
+    if s.playback.index() is .None { return }
+    s.playback.paused = paused
+    if (s.stopped || s.stream_failed) && !paused { play_again(mut s) } else { send_paused(mut s) }
+}
+
+/// Starts a song that was stopped or could not load.
+priv fn play_again(mut s: AppState) {
+    if !s.live { return }
+    s.status = ""
+    begin_stream(mut s)
+}
+
+priv fn send_paused(mut s: AppState) {
+    if s.live && !s.player_loaded_id.is_empty() { s.player_ops.push(PlayerOp.SetPaused { paused: s.playback.paused }) }
+}
+
+fn on_stop_playback(mut s: AppState) {
+    report_play_stopped(mut s, false)
+    s.stopped = true
+    s.play_retries = 0u32
+    s.playback.paused = true
+    s.playback.elapsed = 0.0
+    s.player_loaded_id = ""
+    if s.live { s.player_ops.push(PlayerOp.Stop) }
+}
+
+fn on_seek(mut s: AppState, seconds: f32) {
+    let d = s.playback.duration
+    let v: f32 = if seconds < 0.0 { 0.0 } else if seconds > d { d } else { seconds }
+    s.playback.elapsed = v
+    s.playback.progress_frac = -1.0
+    if s.live && !s.player_loaded_id.is_empty() {
+        s.player_ops.push(PlayerOp.Seek { seconds: v })
+    }
+}
+
+fn on_seek_by(mut s: AppState, delta: f32) {
+    on_seek(mut s, s.playback.elapsed + delta)
+}
+
+fn on_seek_hover(mut s: AppState, x: f32, width: f32) {
+    s.seek_hover_active = true
+    s.seek_hover_x = x
+    s.seek_hover_width = if width > 0.0 { width } else { 1.0 }
+}
+
+fn on_seek_hover_leave(mut s: AppState) {
+    s.seek_hover_active = false
+}
+
+fn on_set_volume(mut s: AppState, volume: f32) {
+    let v: f32 = if volume < 0.0 { 0.0 } else if volume > 100.0 { 100.0 } else { volume }
+    s.playback.volume = v
+    if v > 0.0 { s.playback.muted = false }
+    s.settings_dirty = true
+    if s.live { s.player_ops.push(PlayerOp.SetVolume { volume: effective_volume(s) }) }
+}
+
+fn on_toggle_mute(mut s: AppState) {
+    s.playback.muted = !s.playback.muted
+    s.settings_dirty = true
+    if s.live { s.player_ops.push(PlayerOp.SetVolume { volume: effective_volume(s) }) }
+}
+
+fn on_player_tick(mut s: AppState, pos: f32, duration: f32, paused: bool) {
+    let was_paused = s.playback.paused
+    let was_duration = s.playback.duration
+    if pos > 0.0 && !s.player_loaded_id.is_empty() && (s.audio_gen != s.play_gen || s.audio_id != s.player_loaded_id) {
+        s.audio_gen = s.play_gen
+        s.audio_id = s.player_loaded_id.clone()
+        s.audio_ms = s.now_ms
+    }
+    s.playback.elapsed = if pos < 0.0 { 0.0 } else { pos }
+    if duration > 0.0 { s.playback.duration = duration }
+    s.playback.paused = paused
+    if s.playback.paused != was_paused || s.playback.duration != was_duration { s.ui_rev += 1u64 }
+    s.playback.progress_frac = -1.0
+    update_lyrics_position(mut s)
+    record_play(mut s)
+    report_play_tick(mut s)
+    ensure_next(mut s)
+    maybe_crossfade(mut s)
+}
+
+/// Puts a song that played for a second in the recent songs.
+priv fn record_play(mut s: AppState) {
+    if !s.live || s.playback.elapsed < 1.0 { return }
+    let .Some(i) = s.playback.index() else { return }
+    let track = s.playback.queue[i].clone()
+    if s.recorded_play_id == track.id { return }
+    s.recorded_play_id = track.id.clone()
+    s.recent_loaded = false
+    s.jobs.push(Job.RecordPlay { track: track })
+}
+
+fn on_track_ended(mut s: AppState) {
+    s.ended_ms = s.now_ms
+    report_play_stopped(mut s, true)
+    let .Some(i) = s.playback.index() else { return }
+    s.crossfading = false
+    if s.playback.repeat is .One {
+        s.play_retries = 0u32
+        s.recorded_play_id = ""
+        s.playback.elapsed = 0.0
+        s.playback.paused = false
+        s.playback.progress_frac = -1.0
+        begin_stream(mut s)
+    } else if s.live && next_index(s) is .None {
+        s.autoplay_waiting = true
+        s.status = "Loading…"
+        if !s.autoplay_loading { request_autoplay(mut s, i) }
+    } else {
+        play_on(mut s)
+    }
+}
+
+/// Tries once more with a new stream URL, then goes on to the next song.
+fn on_playback_error(mut s: AppState) {
+    s.crossfading = false
+    let .Some(id) = current_track_id(s) else { return }
+    if s.play_retries >= 1u32 {
+        s.play_retries = 0u32
+        report_play_stopped(mut s, false)
+        on_track_ended(mut s)
+        return
+    }
+    s.play_retries += 1u32
+    stream_evict(mut s, id)
+    s.player_loaded_id = ""
+    s.play_gen += 1u64
+    s.stream_failed = false
+    if s.live {
+        s.player_ops.push(PlayerOp.Stop)
+        request_stream(mut s, s.play_gen, id, true)
+    }
+}
+
+fn on_crossfade_switched(mut s: AppState) {
+    if !s.crossfading { return }
+    s.crossfading = false
+    report_play_stopped(mut s, true)
+    // The queue can change while the songs overlap.
+    let next = crossfade_target(s)
+    if next >= s.playback.queue.len() { return }
+    s.play_retries = 0u32
+    show_from_start(mut s, next)
+    s.player_loaded_id = s.playback.queue[next].id.clone()
+    s.player_loaded_gen = s.play_gen
+    report_play_started(mut s)
+    ensure_lyrics(mut s)
+}
+
+/// Pauses at the end of a song when the sleep timer waits for it.
+fn tick_sleep(mut s: AppState) {
+    if !(s.sleep_mode is .EndOfTrack) || s.playback.index() is .None { return }
+    if s.playback.duration <= 0.0 || s.playback.elapsed < s.playback.duration - 0.2 { return }
+    s.playback.paused = true
+    if s.live { s.player_ops.push(PlayerOp.SetPaused { paused: true }) }
+}
+
+priv fn crossfade_target(s: AppState) -> u64 {
+    let at = s.crossfade_next_index
+    if at < s.playback.queue.len() && s.playback.queue[at].id == s.crossfade_next_id { return at }
+    index_of_track(s.playback.queue, s.crossfade_next_id) ?? at
+}
+
+priv fn maybe_crossfade(mut s: AppState) {
+    if !s.live || s.crossfading { return }
+    let seconds = s.playback.crossfade_seconds
+    if seconds <= 0.0 || s.playback.duration <= 0.0 || s.playback.repeat is .One { return }
+    let left = s.playback.duration - s.playback.elapsed
+    if left <= 0.0 || left > seconds { return }
+    let .Some(i) = s.playback.index() else { return }
+    let .Some(next) = next_index(s) else { return }
+    let id = s.playback.queue[next].id.clone()
+    if id == s.playback.queue[i].id || !stream_usable(s, id, 0u64) { return }
+    let .Some(stream) = stream_get(mut s, id) else { return }
+    s.crossfading = true
+    s.crossfade_next_index = next
+    s.crossfade_next_id = id.clone()
+    s.player_ops.push(PlayerOp.CrossfadeLoad { stream: stream, id: id, gen: s.play_gen, seconds: seconds })
+}

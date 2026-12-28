@@ -82,24 +82,6 @@ pub fn mono_aligned(size: f32, align: ui.TextAlign) -> ui.Font {
     ui.Font.aligned(size, ui.FACE_MONO, align)
 }
 
-/// "3:44", or "1:00:30" from an hour on.
-pub fn duration_text(secs: u32) -> str {
-    let h = secs / 3600u32
-    let m = secs / 60u32 % 60u32
-    let s = secs % 60u32
-    let ss = if s < 10u32 { "0$s" } else { "$s" }
-    if h == 0u32 { return "$m:$ss" }
-    if m < 10u32 { "$h:0$m:$ss" } else { "$h:$m:$ss" }
-}
-
-test "durations show hours like the Rust app" {
-    assert duration_text(0u32) == "0:00"
-    assert duration_text(215u32) == "3:35"
-    assert duration_text(3630u32) == "1:00:30"
-    assert duration_text(3725u32) == "1:02:05"
-    assert duration_text(45296u32) == "12:34:56"
-}
-
 pub fn fnv1a(s: str) -> u64 {
     let h: u64 = 0xcbf29ce484222325u64
     let i: u64 = 0u64
@@ -131,67 +113,4 @@ pub fn placeholder_color(seed: str) -> ui.Color {
     let hue: f32 = (h % 360u64).to_f32()
     let light: f32 = 0.32 + ((h >> 16u64) % 12u64).to_f32() * 0.006
     oklch(light, 0.075, hue)
-}
-
-pub fn is_safe_text(text: str) -> bool {
-    let i: u64 = 0u64
-    while i < text.len() {
-        let b = text.byte(i)
-        if b < 32u8 || b >= 127u8 { return false }
-        i += 1u64
-    }
-    true
-}
-
-/// Single-line display text: drops C0/C1 controls and bidi overrides, caps at 512 chars.
-pub fn safe_text(text: str) -> str {
-    if is_safe_text(text) { return text.clone() }
-    let clean2 = ui.field_single_line(text)
-    let out: str = ""
-    std.text.reserve(mut out, clean2.len)
-    let at: u64 = 0u64
-    let count: u64 = 0u64
-    while at < clean2.len && count < 512u64 {
-        let c = std.text.decode_char(clean2, at)
-        at += c.len
-        let bidi = (c.c >= 0x202au32 && c.c <= 0x202eu32) || (c.c >= 0x2066u32 && c.c <= 0x2069u32)
-            || c.c == 0x200eu32 || c.c == 0x200fu32
-        if !bidi {
-            out.push_char(c.c)
-            count += 1u64
-        }
-    }
-    out
-}
-
-pub fn label_fit<Msg>(mut v: ui.View<Msg>, text: str, style: ui.StyleId, max_w: f32) {
-    if is_safe_text(text) {
-        v.label_fit(text, style, max_w)
-    } else {
-        let clean = safe_text(text)
-        v.label_fit(clean, style, max_w)
-    }
-}
-
-pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
-    let clean = safe_text(text)
-    if max_w <= 0.0 || clean.is_empty() { return clean }
-    if v.measure_text(clean, font) <= max_w { return clean }
-    let ell_w = v.measure_text("…", font)
-    let budget: f32 = if max_w > ell_w { max_w - ell_w } else { 0.0 }
-    let lo: u64 = 0u64
-    let hi: u64 = clean.len()
-    while lo < hi {
-        let mid = (lo + hi + 1u64) / 2u64
-        let b = clean.floor_char_boundary(mid)
-        if b <= lo { break }
-        if v.measure_text(clean[0..b], font) <= budget {
-            lo = b
-        } else {
-            hi = b - 1u64
-        }
-    }
-    while lo > 0u64 && clean.byte(lo - 1u64) == ' ' { lo -= 1u64 }
-    if lo == 0u64 { return "…" }
-    "${clean[0..lo]}…"
 }

@@ -1,0 +1,197 @@
+/// The text under a title: "Song • Daft Punk • Discovery • 3:45" and its relatives.
+namespace ytm.innertube
+
+priv fn is_type_label(s: str) -> bool {
+    s == "Song" || s == "Video" || s == "Episode" || s == "Explicit" || s == "Clean"
+}
+
+priv fn is_metadata(s: str) -> bool {
+    let l = std.text.lower(s)
+    l.ends_with(" views")
+        || l.ends_with(" view")
+        || l.ends_with(" plays")
+        || l.ends_with(" likes")
+        || l.ends_with(" subscribers")
+        || l.ends_with(" subscriber")
+        || l.ends_with(" listeners")
+        || l.ends_with(" episodes")
+}
+
+priv fn parse_duration(s: str) -> Option<u32> {
+    let parts = s.split(":")
+    if parts.len() == 2 {
+        let .Some(minutes) = parse_u64_opt(parts[0].trim()) else { return .None }
+        let .Some(seconds) = parse_u64_opt(parts[1].trim()) else { return .None }
+        if minutes > 100000 || seconds > 59 { return .None }
+        .Some((minutes * 60 + seconds).to_u32())
+    } else if parts.len() == 3 {
+        let .Some(hours) = parse_u64_opt(parts[0].trim()) else { return .None }
+        let .Some(minutes) = parse_u64_opt(parts[1].trim()) else { return .None }
+        let .Some(seconds) = parse_u64_opt(parts[2].trim()) else { return .None }
+        if hours > 10000 || minutes > 59 || seconds > 59 { return .None }
+        .Some((hours * 3600 + minutes * 60 + seconds).to_u32())
+    } else {
+        .None
+    }
+}
+
+priv struct TrackLabels {
+    artists: str = ""
+    album: Option<str> = .None
+    duration: Option<u32> = .None
+}
+
+/// Adds the parts of one text: the first plain part names the artists, the next one the album.
+priv fn add_track_labels(mut labels: TrackLabels, text: str) {
+    for part in text.split("•") {
+        let s = part.trim()
+        if s.len() == 0 { continue }
+        let has_artists = labels.artists.len() > 0
+        if !has_artists && is_type_label(s) { continue }
+        if parse_duration(s) is .Some(secs) {
+            if labels.duration is .None { labels.duration = .Some(secs) }
+            continue
+        }
+        if is_metadata(s) { continue }
+        if !has_artists {
+            labels.artists = s.clone()
+        } else if labels.album is .None {
+            labels.album = .Some(s.clone())
+        }
+    }
+}
+
+priv fn metadata_parts(text: str) -> Vec<str> {
+    let out = []
+    for p in text.split("•") {
+        let t = p.trim()
+        if t.len() > 0 { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn is_collection_label(s: str) -> bool {
+    is_type_label(s) || s == "Album" || s == "Single" || s == "EP" || s == "Artist" || s == "Playlist" || s == "Profile" || s == "Podcast" || s == "Podcast episode"
+}
+
+priv fn parts_after_label(text: str) -> Vec<str> {
+    let parts = metadata_parts(text)
+    let out = []
+    for i in 0..parts.len() {
+        if i == 0 && is_collection_label(parts[i]) { continue }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn playlist_subtitle(text: str) -> str {
+    let parts = parts_after_label(text)
+    if parts.len() >= 2 {
+        let channel = parts[0]
+        if channel == "YouTube Music" || channel == "YouTube Music Premium" {
+            return parts[1].clone()
+        }
+        return channel.clone()
+    }
+    if parts.len() == 1 { return parts[0].clone() }
+    ""
+}
+
+priv fn album_subtitle(text: str) -> str {
+    let parts = parts_after_label(text)
+    let out = ""
+    for p in parts {
+        if out.len() > 0 { out.push(" • ") }
+        out.push(p)
+    }
+    out
+}
+
+priv fn artist_subscribers(text: str) -> Option<str> {
+    let parts = parts_after_label(text)
+    if parts.len() >= 1 {
+        let s = parts[0].trim()
+        if s.len() > 0 { return .Some(s) }
+    }
+    .None
+}
+
+/// "12 songs" of a playlist in the library, or who made it.
+priv fn saved_playlist_subtitle(raw: str) -> str {
+    if raw.len() == 0 { return "Playlist" }
+    let auto = false
+    let parts = metadata_parts(raw)
+    for p in parts {
+        let l = std.text.lower(p)
+        if l == "auto playlist" || l == "auto-generated playlist" {
+            auto = true
+        }
+        let words = l.split(" ")
+        if words.len() == 2 {
+            let unit = words[1]
+            if unit == "songs" || unit == "song" || unit == "tracks" || unit == "track" {
+                if parse_u64_opt(words[0]) is .Some(n) {
+                    return "${n} songs"
+                }
+            }
+        }
+    }
+    if auto { return "Auto playlist" }
+    if parts.len() >= 2 {
+        return parts[1].clone()
+    }
+    if parts.len() == 1 {
+        if std.text.eq_ignore_ascii_case(parts[0], "Playlist") {
+            return "Playlist"
+        }
+        return parts[0].clone()
+    }
+    "Playlist"
+}
+
+priv fn subtitle_year(raw: str) -> Option<str> {
+    for p in raw.split("•") {
+        let t = p.trim()
+        if t.len() == 4 {
+            if parse_u64_opt(t) is .Some(y) {
+                if y >= 1000 && y <= 2999 {
+                    return .Some(t.clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn subtitle_is_single(raw: str) -> bool {
+    for p in raw.split("•") {
+        let l = std.text.lower(p.trim())
+        if l == "single" || l == "singles" { return true }
+    }
+    false
+}
+
+/// EPs are listed with the albums, as in the Rust client.
+priv fn subtitle_is_ep(raw: str) -> bool {
+    for p in raw.split("•") {
+        if std.text.lower(p.trim()) == "ep" { return true }
+    }
+    false
+}
+
+priv fn artist_album_subtitle(raw: str, artist_name: str) -> str {
+    if subtitle_year(raw) is .Some(year) {
+        return "${artist_name} • ${year}"
+    }
+    artist_name.clone()
+}
+
+/// "14 songs • 1 hour" -> 14.
+priv fn leading_count(text: str) -> u64 {
+    let digits = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 { digits.push_byte(b & 127u8) } else if b != 44u8 { break }
+    }
+    parse_u64_opt(digits) ?? 0
+}

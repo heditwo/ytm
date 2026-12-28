@@ -1,0 +1,36 @@
+namespace ytm.innertube
+
+test "parses watch next and radio fixtures" {
+    provide { std.sys.SystemFs } {
+        let next_page = parse_next_response(read_fixture("next.json")?)?
+        assert next_page.tracks.len() == 1
+        assert next_page.tracks[0].id == "KzLlVKXKnyU"
+        assert next_page.tracks[0].title == "Robot Rock"
+        assert next_page.tracks[0].artists == "Daft Punk"
+        assert next_page.tracks[0].album is .Some("Human After All")
+        assert next_page.tracks[0].album_id is .Some("MPREb_O4RirBTUPxl")
+        assert next_page.tracks[0].duration is .Some(288)
+        assert next_page.lyrics_id is .Some("MPLYt_O4RirBTUPxl-3")
+        assert next_page.related_id is .Some("MPTRt_O4RirBTUPxl-3")
+        assert next_page.continuation is .None
+
+        let radio_page = parse_next_response(read_fixture("radio.json")?)?
+        assert radio_page.tracks.len() == 4
+        assert radio_page.tracks[0].id == "tqzDYO4N5rg"
+        assert radio_page.tracks[0].title == "Da Funk (Radio Edit)"
+        assert radio_page.tracks[0].artists == "Daft Punk"
+        assert radio_page.tracks[0].album is .Some("Da Funk")
+        assert radio_page.tracks[0].duration is .Some(230)
+        assert radio_page.continuation is .Some(_)
+        assert radio_page.lyrics_id is .Some(_)
+    }
+}
+
+test "signed-in queues wrap songs that have a video version" {
+    let wrapped = "{\"playlistPanelVideoWrapperRenderer\":{\"primaryRenderer\":${queue_json("b")},\"counterpart\":[]}}"
+    let page = parse_next_response(next_json("${queue_json("a")},$wrapped,${queue_json("c")}", "more"))?
+    assert page.tracks.len() == 3
+    assert page.tracks[1].id == "b"
+    assert page.tracks[1].duration is .Some(180)
+    assert page.continuation is .Some("more")
+}

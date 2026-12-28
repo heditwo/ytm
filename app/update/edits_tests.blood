@@ -1,0 +1,82 @@
+/// Edits against a stub server and against the app state. Nothing here reaches YouTube.
+namespace ytm
+
+priv fn edit_song(id: str) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: "Song $id", artists: "Artist" }
+}
+
+priv fn edit_songs(n: u64) -> Vec<ytm.model.Track> {
+    let out: Vec<ytm.model.Track> = []
+    for i in 0u64..n { out.push(edit_song("t$i")) }
+    out
+}
+
+priv fn a_playlist(id: str) -> ytm.model.Collection {
+    ytm.model.Collection { id: id.clone(), kind: .Playlist, title: "List $id", subtitle: "" }
+}
+
+priv fn edit_session() -> ytm.auth.Session {
+    ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("fake"), auth_user: .Some("2"), page_id: .Some("77") }
+}
+
+/// Signed in with an owned playlist of four songs open.
+priv fn editing() -> AppState {
+    let s = AppState { live: true, signed_in: true, now_ms: 1_000u64, session: .Some(edit_session()) }
+    s.saved = [a_playlist("LM"), a_playlist("PL1"), a_playlist("PL2")]
+    s.library_data = .Some(ytm.model.LibraryData { playlists: s.saved.clone() })
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.OpenCollection { collection: a_playlist("PL1") }, mut cmds)
+    let page = ytm.innertube.CollectionPage {
+        title: "List PL1"
+        subtitle: ""
+        cover: .None
+        tracks: edit_songs(4u64)
+        set_ids: ["s0", "s1", "s2", "s3"]
+        owned: true
+    }
+    on(mut s, Msg.CollectionLoaded { seq: s.collection_seq, id: "PL1", page: page }, mut cmds)
+    s.jobs.clear()
+    s
+}
+
+/// Runs the edit the app asked for against a stub and hands the reply back.
+priv fn answer(mut s: AppState, status: u16, reply: str) -> Vec<(str, str)> {
+    let calls: Vec<(str, str)> = []
+    let jobs = std.mem.replace(mut s.jobs, [])
+    for job in jobs {
+        let .Edit { edit, epoch, session } = job else { continue }
+        let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, status, reply))
+        provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+            let done: (str, Option<str>) = try { (perform_edit(session, edit)?, .None) } catch { err => ("", .Some(edit_error_text(err))) }
+            for req in http.ClientStubCtrl.requests() {
+                let right = req.headers.get("x-goog-authuser") is .Some("2") && req.headers.get("x-goog-pageid") is .Some("77")
+                let path = std.text.split_once(req.url, "/v1/") catch { NotFound {} => std.text.Pair { before: "", after: "" } }
+                let endpoint = if right { path.after.split("?")[0].clone() } else { "wrong account" }
+                calls.push((endpoint, match req.body { http.ClientBody.Json { data } => data.clone(), _ => "" }))
+            }
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, Msg.EditDone { epoch: epoch, created: done.0, error: done.1 }, mut cmds)
+        }
+    }
+    calls
+}
+
+const REFUSED: str = "{\"error\":{\"message\":\"No permission\"}}"
+
+priv fn row_ids(s: AppState) -> str {
+    let out = ""
+    for t in s.collection_tracks { out.push("${t.id} ") }
+    out
+}
+
+test "an edit from the last session changes nothing in the next one" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.LikeTrack { id: "t1" }, mut cmds)
+    let epoch = s.edit.epoch
+    on(mut s, Msg.SignOut, mut cmds)
+    s.toast = ""
+    on(mut s, Msg.EditDone { epoch: epoch, created: "", error: .Some("late") }, mut cmds)
+    assert s.toast.is_empty()
+    assert s.edit.queue.is_empty()
+}

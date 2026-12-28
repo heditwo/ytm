@@ -24,5 +24,5 @@ priv fn prof_mark(mut p: Prof, name: str) needs { std.sys.Clock } {
 priv fn prof_trace(what: str, p: Prof) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let line = what.clone()
     for m in p.marks { line.push(" ${m.name}@${m.ms}") }
-    ytm.auth.trace(line)
+    ytm.platform.trace(line)
 }

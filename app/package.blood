@@ -3,27 +3,28 @@ Package {
     version: "0.1.0"
     entry: "ytm.main"
     ffi: .Some { value: Ffi {
-        symbols: ["ytm_app_*"]
-        linux: Link { c_sources: ["umask_shim.c"] }
-        windows: Link { c_sources: ["win_shim.c"], libs: ["shell32"] }
+        symbols: ["ytm_titlebar_*"]
+        windows: Link { c_sources: ["windows/titlebar.c"] }
     } }
     deps: [
         Dep { name: "ytm.model" }
+        Dep { name: "ytm.platform", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ytm.discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.js", allow_ffi: true }
         Dep { name: "ytm.theme" }
         Dep { name: "ytm.innertube", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.auth", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "ytm.system", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ytm.system", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.player", allow_ffi: true }
         Dep { name: "ytm.offline", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "ytm.mpris", allow_ffi: true }
-        Dep { name: "ytm.views.explore", caps: [.Env] }
+        Dep { name: "ytm.media", allow_ffi: true }
+        Dep { name: "ytm.views.explore" }
         Dep { name: "ytm.views.downloads" }
-        Dep { name: "ytm.views.artist", caps: [.Env] }
-        Dep { name: "ytm.views.library", caps: [.Env] }
-        Dep { name: "ytm.views.settings", caps: [.Env] }
-        Dep { name: "ytm.views.lyrics", caps: [.Env, .Stdio] }
-        Dep { name: "ytm.views.menus", caps: [.Env, .Clock, .Stdio] }
+        Dep { name: "ytm.views.artist" }
+        Dep { name: "ytm.views.library" }
+        Dep { name: "ytm.views.settings" }
+        Dep { name: "ytm.views.lyrics" }
+        Dep { name: "ytm.views.menus" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "image", source: .Blood }

@@ -1,0 +1,54 @@
+namespace ytm
+
+test "play pause toggles only when a track is current" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.TogglePause, mut cmds)
+    assert s.playback.paused
+    on(mut s, Msg.TogglePause, mut cmds)
+    assert !s.playback.paused
+}
+
+test "seek clamps to the track duration" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Seek { seconds: 999.0 }, mut cmds)
+    assert s.playback.elapsed == s.playback.duration
+    on(mut s, Msg.Seek { seconds: -4.0 }, mut cmds)
+    assert s.playback.elapsed == 0.0
+    on(mut s, Msg.Seek { seconds: 120.0 }, mut cmds)
+    assert s.playback.elapsed == 120.0
+}
+
+test "volume slider changes volume and mute" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.SetVolume { volume: 40.0 }, mut cmds)
+    assert s.playback.volume == 40.0
+    on(mut s, Msg.ToggleMute, mut cmds)
+    assert s.playback.muted
+    assert s.playback.volume_fraction() == 0.0
+    on(mut s, Msg.SetVolume { volume: 60.0 }, mut cmds)
+    assert !s.playback.muted
+    assert s.playback.volume == 60.0
+}
+
+test "playback error retries once through fresh resolve" {
+    let s = fixtures.demo_scene()
+    s.live = true
+    s.streams.insert("b", smoke_stream())
+    s.playback.current = .Some(1u64)
+    s.play_gen = 10u64
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlaybackError, mut cmds)
+    assert s.play_retries == 1u32
+    assert s.streams.lookup("b") is .None
+    assert s.jobs.len() == 1u64
+    assert s.jobs[0] is .ResolveStream { force: true, .. }
+    assert s.playback.current is .Some(1u64)
+    let gen = s.play_gen
+    on(mut s, Msg.StreamReady { gen: gen, id: "b", stream: smoke_stream(), path: "fresh" }, mut cmds)
+    assert s.streams.lookup("b") is .Some(_)
+    on(mut s, Msg.PlaybackError, mut cmds)
+    assert s.play_retries == 0u32
+}

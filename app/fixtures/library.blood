@@ -1,0 +1,96 @@
+/// An example library with downloads.
+namespace ytm.fixtures
+
+fn sample_saved() -> Vec<ytm.model.Collection> {
+    [
+        collection("PL_late_night", .Playlist, "Late Night Drive", "12 songs"),
+        collection("PL_focus", .Playlist, "Deep Focus", "48 songs"),
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("PL_roadtrip", .Playlist, "Road Trip Classics", "36 songs"),
+        collection("PL_sunday", .Playlist, "Sunday Morning", "24 songs"),
+        collection("MPREb_justice", .Album, "Cross", "Justice • 2007"),
+        collection("PL_workout", .Playlist, "Workout Mix", "19 songs"),
+    ]
+}
+
+fn sample_library() -> ytm.model.LibraryData {
+    let playlists: Vec<ytm.model.Collection> = [
+        collection("PL_late_night", .Playlist, "Late Night Drive", "12 songs"),
+        collection("LM", .Playlist, "Liked Music", "Auto playlist"),
+        collection("PL_focus", .Playlist, "Deep Focus", "48 songs"),
+        collection("PL_roadtrip", .Playlist, "Road Trip Classics", "36 songs"),
+        collection("PL_sunday", .Playlist, "Sunday Morning", "24 songs"),
+        collection("PL_workout", .Playlist, "Workout Mix", "19 songs"),
+        collection("PL_electro", .Playlist, "French Touch Essentials", "YouTube Music"),
+        collection("PL_robots", .Playlist, "Robots & Synths", "48 songs"),
+        collection("PL_sample", .Playlist, "Sample Platter", "15 songs"),
+        collection("PL_kpop", .Playlist, "K-pop Favorites", "12 songs"),
+    ]
+    let albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_homework", .Album, "Homework", "Daft Punk • 1997"),
+        collection("MPREb_cross", .Album, "Cross", "Justice • 2007"),
+        collection("MPREb_bloom", .Album, "Bloom", "Beach House • 2012"),
+    ]
+    let artists: Vec<ytm.model.ArtistSummary> = [
+        ytm.model.ArtistSummary { id: "UC_daft", name: "Daft Punk", subscribers: .Some("12.4M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_justice", name: "Justice", subscribers: .Some("2.8M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_m83", name: "M83", subscribers: .Some("1.7M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_mgmt", name: "MGMT", subscribers: .Some("4.1M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_lcd", name: "LCD Soundsystem", subscribers: .Some("1.9M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_glass", name: "Glass Beach", subscribers: .Some("49.7K subscribers") },
+    ]
+    let podcasts: Vec<ytm.model.Collection> = [
+        collection("PL_pod_1", .Playlist, "The Music Show", "Podcast • Channel"),
+        collection("PL_pod_2", .Playlist, "Studio Stories", "Podcast • Channel"),
+    ]
+    ytm.model.LibraryData {
+        playlists: playlists
+        albums: albums
+        songs: quick_picks()
+        artists: artists
+        podcasts: podcasts
+    }
+}
+
+fn sample_downloads() -> ytm.model.DownloadsSnapshot {
+    let tracks = daft_linked_tracks()
+    let downloaded: Vec<ytm.model.DownloadedTrack> = [
+        ytm.model.DownloadedTrack { track: tracks[0].clone(), size: 4800000u64, collection_ids: ["MPREb_discovery"], individual: false },
+        ytm.model.DownloadedTrack { track: tracks[1].clone(), size: 8200000u64, collection_ids: ["MPREb_discovery"], individual: false },
+        ytm.model.DownloadedTrack { track: tracks[2].clone(), size: 9100000u64, collection_ids: ["MPREb_discovery"], individual: false },
+        ytm.model.DownloadedTrack { track: tracks[3].clone(), size: 12400000u64, individual: true },
+        ytm.model.DownloadedTrack { track: tracks[4].clone(), size: 7300000u64, individual: true },
+    ]
+    let collections: Vec<ytm.model.DownloadedCollection> = [
+        ytm.model.DownloadedCollection {
+            collection: collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001")
+            track_ids: ["a", "b", "c", "d", "e"]
+            downloaded: 3u64
+        },
+    ]
+    let active: Vec<ytm.model.ActiveDownload> = [
+        ytm.model.ActiveDownload {
+            track: tracks[5].clone()
+            collection_ids: ["MPREb_discovery"]
+            bytes: 5600000u64
+            total: .Some(9400000u64)
+            state: .Downloading
+        },
+        ytm.model.ActiveDownload {
+            track: tracks[6].clone()
+            collection_ids: ["MPREb_discovery"]
+            bytes: 0u64
+            total: .None
+            state: .Queued
+        },
+    ]
+    ytm.model.DownloadsSnapshot {
+        tracks: downloaded
+        collections: collections
+        active: active
+        total_bytes: 41800000u64
+    }
+}

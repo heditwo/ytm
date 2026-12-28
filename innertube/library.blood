@@ -1,839 +1,221 @@
+/// The signed-in library, section by section.
 namespace ytm.innertube
 
-priv const LIBRARY_LIMIT: u64 = 5_000
-priv const LIBRARY_PAGE_LIMIT: u64 = 50
-priv const LIKED_LIMIT: u64 = 10_000
-priv const LIKED_PAGE_LIMIT: u64 = 100
-
-@derive(Eq)
-priv struct LibRow {
-    id: str
-    page_type: Option<str>
-    title: str
-    subtitle: str
-    cover: Option<str>
+@derive(Copy)
+priv enum LibrarySection {
+    Playlists,
+    Albums,
+    Songs,
+    Artists,
+    Podcasts,
+    UploadTracks,
+    UploadAlbums,
+    Liked,
 }
 
-priv fn lib_list_has(list: Vec<str>, item: str) -> bool {
-    for existing in list {
-        if existing == item { return true }
+/// One or more pages of a section. Callers read the list that belongs to the section.
+priv struct LibraryPage {
+    collections: Vec<ytm.model.Collection> = []
+    tracks: Vec<ytm.model.Track> = []
+    artists: Vec<ytm.model.ArtistSummary> = []
+    continuation: Option<str> = .None
+}
+
+priv fn section_browse_id(section: LibrarySection) -> str {
+    match section {
+        .Playlists => "FEmusic_liked_playlists",
+        .Albums => "FEmusic_liked_albums",
+        .Songs => "FEmusic_liked_videos",
+        .Artists => "FEmusic_library_corpus_artists",
+        .Podcasts => "FEmusic_library_non_music_audio_list",
+        .UploadTracks => "FEmusic_library_privately_owned_tracks",
+        .UploadAlbums => "FEmusic_library_privately_owned_releases",
+        .Liked => "VLLM",
     }
-    false
 }
 
-priv fn lib_renderer_in_section(section: std.json.Value) -> Option<view std.json.Value> {
-    if field(section, "musicShelfRenderer") is .Some(r) { return .Some(r) }
-    if field(section, "gridRenderer") is .Some(r) { return .Some(r) }
-    if field(section, "musicPlaylistShelfRenderer") is .Some(r) { return .Some(r) }
-    if field(section, "itemSectionRenderer") is .Some(it) {
-        if field(it, "contents") is .Some(items) {
-            if element(items, 0) is .Some(first) {
-                if field(first, "musicShelfRenderer") is .Some(r) { return .Some(r) }
-                if field(first, "gridRenderer") is .Some(r) { return .Some(r) }
-                if field(first, "musicPlaylistShelfRenderer") is .Some(r) { return .Some(r) }
-            }
+/// Entries and pages after which a section ends, in case YouTube never stops.
+priv fn section_limits(section: LibrarySection) -> (u64, u64) {
+    match section {
+        .Liked => (10_000, 100),
+        _ => (5_000, 50),
+    }
+}
+
+/// The first shelf or grid of a library page.
+priv fn library_list(root: std.json.Pull) -> Option<std.json.Pull> from { root } fails { std.json.Bad } {
+    let lists = ["musicShelfRenderer", "gridRenderer", "musicPlaylistShelfRenderer"]
+    let more = root
+    if seek(mut more, "continuationContents")? && seek_any(mut more, ["musicShelfContinuation", "gridContinuation", "musicPlaylistShelfContinuation"])? {
+        return .Some(more)
+    }
+    let .Some(list) = section_list(root)? else { return appended_list(root)? }
+    let sections = list
+    if !seek(mut sections, "contents")? { return .None }
+    let inside = false
+    while next_item(mut sections, mut inside)? {
+        let found = sections
+        if seek_any(mut found, lists)? { return .Some(found) }
+        let nested = sections
+        if seek_path(mut nested, ["itemSectionRenderer", "contents"])? && seek_first_item(mut nested)? && seek_any(mut nested, lists)? {
+            return .Some(nested)
         }
     }
     .None
 }
 
-priv fn lib_first_renderer_in_section_list(sl: std.json.Value) -> Option<view std.json.Value> {
-    if field(sl, "contents") is .Some(sections) {
-        for i in 0..std.json.Value.len(sections) {
-            if element(sections, i) is .Some(section) {
-                if lib_renderer_in_section(section) is .Some(r) {
-                    return .Some(r)
-                }
+/// A card of the library. Tiles such as "New playlist" lead to no page.
+priv fn library_collection(card: Card, section: LibrarySection) -> Option<ytm.model.Collection> {
+    let page = card_page(card)
+    let id = strip_vl(page.browse_id)
+    let title = card.title.text
+    if id.len() == 0 || title.len() == 0 { return .None }
+    let meta = card.subtitle.text.trim()
+    let kind: ytm.model.CollectionKind = match section {
+        .Playlists => mix_or_playlist(id),
+        .Albums => .Album,
+        _ => if page.page_type == "MUSIC_PAGE_TYPE_ALBUM" || id.starts_with("MPREb") {
+            .Album
+        } else if page.page_type == "MUSIC_PAGE_TYPE_ARTIST" {
+            .Artist
+        } else {
+            mix_or_playlist(id)
+        },
+    }
+    let subtitle = match section {
+        .Playlists => saved_playlist_subtitle(meta),
+        .Albums => album_subtitle(meta),
+        _ => meta.clone(),
+    }
+    if section is .Albums && subtitle.len() == 0 { subtitle = "Album" }
+    .Some(ytm.model.Collection { id: id, kind: kind, title: title.clone(), subtitle: subtitle, cover: card.cover.clone() })
+}
+
+/// Uploads name their video only in the menu of the row.
+priv fn menu_video_id(row: std.json.Pull) -> str fails { std.json.Bad } {
+    let .Some(entries) = path_in(row, ["menu", "menuRenderer", "items"])? else { return "" }
+    let inside = false
+    while next_item(mut entries, mut inside)? {
+        let .Some(endpoint) = path_in(entries, ["menuServiceItemRenderer", "serviceEndpoint"])? else { continue }
+        let queued = string_on_path(endpoint, ["queueAddEndpoint", "queueTarget", "videoId"])?
+        if queued.len() > 0 { return queued }
+        let watched = string_on_path(endpoint, ["watchEndpoint", "videoId"])?
+        if watched.len() > 0 { return watched }
+    }
+    ""
+}
+
+priv fn library_artist(row: Row) -> Option<ytm.model.ArtistSummary> {
+    let id = row.to.browse_id.clone()
+    for i in 0..row.columns.len() {
+        if i > 1 || id.len() > 0 { break }
+        for link in row.columns[i].links {
+            if link.to.browse_id.starts_with("UC") || (link.to.browse_id.len() > 0 && link.to.page_type == "MUSIC_PAGE_TYPE_ARTIST") {
+                id = link.to.browse_id.clone()
+                break
             }
         }
     }
-    .None
+    let name = row_title(row)
+    if id.len() == 0 || name.len() == 0 { return .None }
+    .Some(make_artist(id, name, row_meta(row), row.cover))
 }
 
-priv fn lib_find_body(root: std.json.Value) -> Option<view std.json.Value> {
-    if field(root, "continuationContents") is .Some(cc) {
-        if field(cc, "musicShelfContinuation") is .Some(r) { return .Some(r) }
-        if field(cc, "gridContinuation") is .Some(r) { return .Some(r) }
-        if field(cc, "musicPlaylistShelfContinuation") is .Some(r) { return .Some(r) }
-        if field(cc, "sectionListContinuation") is .Some(sl) {
-            return lib_first_renderer_in_section_list(sl)
+priv fn read_library_page(root: std.json.Pull, section: LibrarySection) -> LibraryPage fails { std.json.Bad } {
+    let page = LibraryPage {}
+    let list = if section is .Liked { track_list(root)? } else { library_list(root)? }
+    let .Some(items) = list else { return page }
+    page.continuation = next_page_token(items)?
+    if !seek_items(mut items)? { return page }
+    let header_cover: Option<str> = if section is .Liked && page_header(root)? is .Some(header) { cover_in(header, COVER_PX)? } else { .None }
+    let inside = false
+    while next_item(mut items, mut inside)? {
+        if field(items, "musicTwoRowItemRenderer")? is .Some(at) {
+            if library_collection(read_card(mut at)?, section) is .Some(collection) { push_unique_collection(mut page.collections, move collection) }
+            continue
         }
+        let .Some(at) = field(items, "musicResponsiveListItemRenderer")? else { continue }
+        let source = at
+        let row = read_row(mut at)?
+        if section is .Artists {
+            if library_artist(row) is .Some(artist) { push_unique_artist(mut page.artists, move artist) }
+            continue
+        }
+        if row.video_id.len() == 0 { row.video_id = menu_video_id(source)? }
+        let .Some(track) = row_track(row) else { continue }
+        if track.cover is .None { track.cover = header_cover.clone() }
+        page.tracks.push(track)
     }
-    if root_section_list(root) is .Some(sl) {
-        return lib_first_renderer_in_section_list(sl)
-    }
-    appended_action(root)
+    page
 }
 
-priv fn lib_continuation_entries(entries: std.json.Value) -> Option<str> {
-    for i in 0..std.json.Value.len(entries) {
-        if element(entries, i) is .Some(entry) {
-            if field(entry, "nextContinuationData") is .Some(nd) {
-                if field_str(nd, "continuation") is .Some(t) {
-                    if t.len() > 0 { return .Some(t) }
-                }
-            }
-            if field(entry, "continuationCommand") is .Some(cc) {
-                if field_str(cc, "token") is .Some(t) {
-                    if t.len() > 0 { return .Some(t) }
-                }
-            }
-            if field(entry, "continuationItemRenderer") is .Some(cir) {
-                if field(cir, "continuationEndpoint") is .Some(ce) {
-                    if field(ce, "continuationCommand") is .Some(cc) {
-                        if field_str(cc, "token") is .Some(t) {
-                            if t.len() > 0 { return .Some(t) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
+priv fn parse_library_page(text: str, section: LibrarySection) -> LibraryPage fails { Error } {
+    read_library_page(open_json(text)?, section) catch { _ => fail bad_json() }
 }
 
-priv fn lib_command_token(commands: std.json.Value) -> Option<str> {
-    for i in 0..std.json.Value.len(commands) {
-        if element(commands, i) is .Some(cmd) {
-            if field(cmd, "continuationCommand") is .Some(cc) {
-                if field_str(cc, "token") is .Some(t) {
-                    if t.len() > 0 { return .Some(t) }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn lib_continuation_item_token(items: std.json.Value) -> Option<str> {
-    let n = std.json.Value.len(items)
-    if n == 0 { return .None }
-    if element(items, n - 1) is .Some(last) {
-        if field(last, "continuationItemRenderer") is .Some(cir) {
-            if field(cir, "continuationEndpoint") is .Some(ce) {
-                if field(ce, "continuationCommand") is .Some(cc) {
-                    if field_str(cc, "token") is .Some(t) {
-                        if t.len() > 0 { return .Some(t) }
-                    }
-                }
-                if field(ce, "commandExecutorCommand") is .Some(exec) {
-                    if field(exec, "commands") is .Some(commands) {
-                        if lib_command_token(commands) is .Some(t) {
-                            return .Some(t)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn lib_continuation_of(renderer: std.json.Value) -> Option<str> {
-    if field(renderer, "continuations") is .Some(entries) {
-        if lib_continuation_entries(entries) is .Some(t) {
-            return .Some(t)
-        }
-    }
-    if field(renderer, "items") is .Some(items) {
-        if lib_continuation_item_token(items) is .Some(t) {
-            return .Some(t)
-        }
-    }
-    if field(renderer, "contents") is .Some(items) {
-        if lib_continuation_item_token(items) is .Some(t) {
-            return .Some(t)
-        }
-    }
-    if field(renderer, "continuationItems") is .Some(items) { return lib_continuation_item_token(items) }
-    .None
-}
-
-priv fn lib_renderer_items(renderer: std.json.Value) -> Option<view std.json.Value> {
-    if field(renderer, "items") is .Some(items) { return .Some(items) }
-    if field(renderer, "contents") is .Some(items) { return .Some(items) }
-    field(renderer, "continuationItems")
-}
-
-priv fn lib_parse_two_row(item: std.json.Value) -> Option<LibRow> {
-    let .Some(two) = field(item, "musicTwoRowItemRenderer") else { return .None }
-    let be_opt: Option<view std.json.Value> = .None
-    if field(two, "navigationEndpoint") is .Some(ne) {
-        if field(ne, "browseEndpoint") is .Some(be) {
-            be_opt = .Some(be)
-        }
-    }
-    if be_opt is .None {
-        if field(two, "title") is .Some(tv) {
-            if field(tv, "runs") is .Some(runs) {
-                for i in 0..std.json.Value.len(runs) {
-                    if element(runs, i) is .Some(run) {
-                        if field(run, "navigationEndpoint") is .Some(ne) {
-                            if field(ne, "browseEndpoint") is .Some(be) {
-                                be_opt = .Some(be)
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let .Some(be) = be_opt else { return .None }
-    let browse_id = field_str(be, "browseId") ?? ""
-    if browse_id.len() == 0 { return .None }
-    let id = strip_vl(browse_id)
-    if id.len() == 0 { return .None }
-    let title = if field(two, "title") is .Some(tv) { text_runs(tv) } else { "" }
-    if title.len() == 0 { return .None }
-    let subtitle = if field(two, "subtitle") is .Some(sv) { text_runs(sv).trim() } else { "" }
-    let page_type = page_type_of_browse(be)
-    .Some(LibRow {
-        id: id,
-        page_type: page_type,
-        title: title,
-        subtitle: subtitle,
-        cover: cover_from_item(two),
-    })
-}
-
-priv fn saved_playlist_subtitle(raw: str) -> str {
-    if raw.len() == 0 { return "Playlist" }
-    let auto = false
-    let parts = metadata_parts(raw)
-    for p in parts {
-        let l = std.text.lower(p)
-        if l == "auto playlist" || l == "auto-generated playlist" {
-            auto = true
-        }
-        let words = l.split(" ")
-        if words.len() == 2 {
-            let unit = words[1]
-            if unit == "songs" || unit == "song" || unit == "tracks" || unit == "track" {
-                if parse_u64_opt(words[0]) is .Some(n) {
-                    return "${n} songs"
-                }
-            }
-        }
-    }
-    if auto { return "Auto playlist" }
-    if parts.len() >= 2 {
-        return parts[1].clone()
-    }
-    if parts.len() == 1 {
-        if std.text.eq_ignore_ascii_case(parts[0], "Playlist") {
-            return "Playlist"
-        }
-        return parts[0].clone()
-    }
-    "Playlist"
-}
-
-priv fn lib_row_default_collection(move row: LibRow) -> ytm.model.Collection {
-    let kind: ytm.model.CollectionKind = match row.page_type {
-        .Some(pt) => {
-            if pt == "MUSIC_PAGE_TYPE_ALBUM" {
-                .Album
-            } else if pt == "MUSIC_PAGE_TYPE_ARTIST" {
-                .Artist
-            } else if row.id.starts_with("MPREb") {
-                .Album
-            } else if row.id.starts_with("RD") {
-                .Mix
-            } else {
-                .Playlist
-            }
-        }
-        .None => {
-            if row.id.starts_with("MPREb") {
-                .Album
-            } else if row.id.starts_with("RD") {
-                .Mix
-            } else {
-                .Playlist
-            }
-        }
-    }
-    ytm.model.Collection {
-        id: row.id,
-        kind: kind,
-        title: row.title,
-        subtitle: row.subtitle,
-        cover: row.cover,
-    }
-}
-
-priv fn lib_parse_saved_playlist(item: std.json.Value) -> Option<ytm.model.Collection> {
-    let .Some(row) = lib_parse_two_row(item) else { return .None }
-    let kind: ytm.model.CollectionKind = if row.id.starts_with("RD") { .Mix } else { .Playlist }
-    .Some(ytm.model.Collection {
-        id: row.id,
-        kind: kind,
-        title: row.title,
-        subtitle: saved_playlist_subtitle(row.subtitle),
-        cover: row.cover,
-    })
-}
-
-priv fn lib_parse_saved_album(item: std.json.Value) -> Option<ytm.model.Collection> {
-    let .Some(row) = lib_parse_two_row(item) else { return .None }
-    let subtitle = album_subtitle(row.subtitle)
-    let subtitle = if subtitle.len() == 0 { "Album" } else { subtitle }
-    .Some(ytm.model.Collection {
-        id: row.id,
-        kind: .Album,
-        title: row.title,
-        subtitle: subtitle,
-        cover: row.cover,
-    })
-}
-
-priv fn lib_parse_default_collection(item: std.json.Value) -> Option<ytm.model.Collection> {
-    let .Some(row) = lib_parse_two_row(item) else { return .None }
-    .Some(lib_row_default_collection(move row))
-}
-
-priv fn lib_menu_video_id(ri: std.json.Value) -> Option<str> {
-    if field(ri, "menu") is .Some(menu) {
-        if field(menu, "menuRenderer") is .Some(renderer) {
-            if field(renderer, "items") is .Some(items) {
-                for i in 0..std.json.Value.len(items) {
-                    if element(items, i) is .Some(entry) {
-                        if field(entry, "menuServiceItemRenderer") is .Some(mi) {
-                            if field(mi, "serviceEndpoint") is .Some(se) {
-                                if field(se, "queueAddEndpoint") is .Some(qa) {
-                                    if field(qa, "queueTarget") is .Some(target) {
-                                        if field_str(target, "videoId") is .Some(id) {
-                                            if id.len() > 0 { return .Some(id) }
-                                        }
-                                    }
-                                }
-                                if field(se, "watchEndpoint") is .Some(we) {
-                                    if field_str(we, "videoId") is .Some(id) {
-                                        if id.len() > 0 { return .Some(id) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn lib_parse_track(item: std.json.Value) -> Option<ytm.model.Track> {
-    let .Some(ri) = field(item, "musicResponsiveListItemRenderer") else { return .None }
-    if parse_responsive_track(ri) is .Some(track) {
-        return .Some(track)
-    }
-    let .Some(id) = lib_menu_video_id(ri) else { return .None }
-    let columns = flex_texts(ri)
-    if columns.len() == 0 { return .None }
-    let title = columns[0].trim()
-    if title.len() == 0 { return .None }
-    for t in fixed_texts(ri) {
-        columns.push(t.clone())
-    }
-    let parts = split_parts(columns, 1)
-    let (artists, album, duration) = parse_meta_parts(parts)
-    let links = artist_links_from_columns(ri)
-    let (album_from_link, album_id) = album_from_columns(ri)
-    let album = if album is .Some(_) { album } else { album_from_link }
-    .Some(ytm.model.Track {
-        id: id,
-        title: title,
-        artists: artists,
-        artist_links: links,
-        album: album,
-        album_id: album_id,
-        duration: duration,
-        cover: cover_from_item(ri),
-    })
-}
-
-priv fn artist_browse_id(ri: std.json.Value) -> Option<str> {
-    if field(ri, "navigationEndpoint") is .Some(ne) {
-        if field(ne, "browseEndpoint") is .Some(be) {
-            let id = field_str(be, "browseId") ?? ""
-            if id.len() > 0 { return .Some(id) }
-        }
-    }
-    if field(ri, "flexColumns") is .Some(cols) {
-        for ci in 0..2 {
-            if element(cols, ci) is .Some(col) {
-                if field(col, "musicResponsiveListItemFlexColumnRenderer") is .Some(renderer) {
-                    if field(renderer, "text") is .Some(tv) {
-                        if field(tv, "runs") is .Some(runs) {
-                            for j in 0..std.json.Value.len(runs) {
-                                if element(runs, j) is .Some(run) {
-                                    if field(run, "navigationEndpoint") is .Some(ne) {
-                                        if field(ne, "browseEndpoint") is .Some(be) {
-                                            let id = field_str(be, "browseId") ?? ""
-                                            if id.len() == 0 { continue }
-                                            let pt = page_type_of_browse(be)
-                                            let is_artist = id.starts_with("UC")
-                                            if is_artist || pt is .Some("MUSIC_PAGE_TYPE_ARTIST") {
-                                                return .Some(id)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    .None
-}
-
-priv fn lib_parse_artist(item: std.json.Value) -> Option<ytm.model.ArtistSummary> {
-    let .Some(ri) = field(item, "musicResponsiveListItemRenderer") else { return .None }
-    let columns = flex_texts(ri)
-    if columns.len() == 0 { return .None }
-    let name = columns[0].trim()
-    if name.len() == 0 { return .None }
-    let .Some(id) = artist_browse_id(ri) else { return .None }
-    let meta = if columns.len() > 1 { columns[1].clone() } else { "" }
-    .Some(ytm.model.ArtistSummary {
-        id: id,
-        name: name,
-        subscribers: artist_subscribers(meta),
-        cover: cover_from_item(ri),
-    })
-}
-
-priv fn parse_saved_playlists_page(text: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Collection> = []
-    let token: Option<str> = .None
-    if lib_find_body(root) is .Some(body) {
-        if lib_renderer_items(body) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_saved_playlist(item) is .Some(c) {
-                        push_unique_collection(mut out, move c)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(body) is .Some(t) {
-            token = .Some(t)
-        }
-    }
-    (out, token)
-}
-
-priv fn parse_saved_albums_page(text: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Collection> = []
-    let token: Option<str> = .None
-    if lib_find_body(root) is .Some(body) {
-        if lib_renderer_items(body) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_saved_album(item) is .Some(c) {
-                        push_unique_collection(mut out, move c)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(body) is .Some(t) {
-            token = .Some(t)
-        }
-    }
-    (out, token)
-}
-
-priv fn parse_saved_songs_page(text: str) -> (Vec<ytm.model.Track>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Track> = []
-    let token: Option<str> = .None
-    if lib_find_body(root) is .Some(body) {
-        if lib_renderer_items(body) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_track(item) is .Some(t) {
-                        out.push(t)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(body) is .Some(t) {
-            token = .Some(t)
-        }
-    }
-    (out, token)
-}
-
-priv fn parse_saved_artists_page(text: str) -> (Vec<ytm.model.ArtistSummary>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.ArtistSummary> = []
-    let token: Option<str> = .None
-    if lib_find_body(root) is .Some(body) {
-        if lib_renderer_items(body) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_artist(item) is .Some(a) {
-                        push_unique_artist(mut out, move a)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(body) is .Some(t) {
-            token = .Some(t)
-        }
-    }
-    (out, token)
-}
-
-priv fn parse_library_podcasts_page(text: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Collection> = []
-    let token: Option<str> = .None
-    if lib_find_body(root) is .Some(body) {
-        if lib_renderer_items(body) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_default_collection(item) is .Some(c) {
-                        push_unique_collection(mut out, move c)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(body) is .Some(t) {
-            token = .Some(t)
-        }
-    }
-    (out, token)
-}
-
-priv fn parse_library_upload_tracks_page(text: str) -> (Vec<ytm.model.Track>, Option<str>) fails { Error } {
-    parse_saved_songs_page(text)?
-}
-
-priv fn parse_library_upload_albums_page(text: str) -> (Vec<ytm.model.Collection>, Option<str>) fails { Error } {
-    parse_library_podcasts_page(text)?
-}
-
-priv fn parse_liked_songs_page(text: str, fallback_cover: Option<str>) -> (Vec<ytm.model.Track>, Option<str>) fails { Error } {
-    let root = parse_json(text)?
-    let out: Vec<ytm.model.Track> = []
-    let token: Option<str> = .None
-    let cover = fallback_cover.clone()
-    if cover is .None {
-        if root_header(root) is .Some(h) {
-            cover = cover_from_item(h)
-        }
-    }
-    let source: Option<view std.json.Value> = if find_track_shelf(root) is .Some(shelf) { .Some(shelf) } else { appended_action(root) }
-    if source is .Some(shelf) {
-        if lib_renderer_items(shelf) is .Some(items) {
-            for i in 0..std.json.Value.len(items) {
-                if element(items, i) is .Some(item) {
-                    if lib_parse_track(item) is .Some(t) {
-                        if t.cover is .None {
-                            t.cover = cover.clone()
-                        }
-                        out.push(t)
-                    }
-                }
-            }
-        }
-        if lib_continuation_of(shelf) is .Some(tok) {
-            token = .Some(tok)
-        }
-    }
-    (out, token)
-}
-
-priv fn fetch_library_playlists(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Collection> = []
-    let text = request("browse", browse_body_id("FEmusic_liked_playlists"), .Some(session.clone()))?
-    let (first, first_token) = parse_saved_playlists_page(text)?
-    for c in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        let owned = c.clone()
-        push_unique_collection(mut out, move owned)
-    }
-    let token = first_token
-    let pages = 1u64
+/// All pages of a section. A token that comes back ends the section.
+priv fn library_section(session: ytm.auth.Session, section: LibrarySection) -> LibraryPage needs { http.Client, std.sys.Clock } fails { Error } {
+    let signed_in: Option<ytm.auth.Session> = .Some(session.clone())
+    let (entry_limit, page_limit) = section_limits(section)
+    let all = parse_library_page(browse(section_browse_id(section), signed_in)?.text, section)?
+    let next = all.continuation.clone()
     let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_saved_playlists_page(more_text)?
-        for c in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            let owned = c.clone()
-            push_unique_collection(mut out, move owned)
-        }
-        token = next
+    let pages: u64 = 1
+    while next is .Some(token) {
+        if pages >= page_limit || all.collections.len() + all.tracks.len() + all.artists.len() >= entry_limit || seen.contains(token) { break }
+        seen.push(token.clone())
+        let more = parse_library_page(browse_more(token, signed_in)?.text, section)?
+        for collection in more.collections { push_unique_collection(mut all.collections, collection.clone()) }
+        for track in more.tracks { all.tracks.push(track.clone()) }
+        for artist in more.artists { push_unique_artist(mut all.artists, artist.clone()) }
+        next = more.continuation
         pages += 1
     }
-    out
+    all.collections.truncate(entry_limit)
+    all.tracks.truncate(entry_limit)
+    all.artists.truncate(entry_limit)
+    all
 }
 
-priv fn fetch_library_albums(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Collection> = []
-    let text = request("browse", browse_body_id("FEmusic_liked_albums"), .Some(session.clone()))?
-    let (first, first_token) = parse_saved_albums_page(text)?
-    for c in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        let owned = c.clone()
-        push_unique_collection(mut out, move owned)
+/// A section that may be missing without a failure of the whole library.
+priv fn optional_section(session: ytm.auth.Session, section: LibrarySection) -> LibraryPage needs { http.Client, std.sys.Clock } fails { Error } {
+    library_section(session, section) catch {
+        Error.Transport { .. } | Error.Status { .. } | Error.Parse { .. } => LibraryPage {},
+        err => fail err,
     }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_saved_albums_page(more_text)?
-        for c in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            let owned = c.clone()
-            push_unique_collection(mut out, move owned)
-        }
-        token = next
-        pages += 1
-    }
-    out
-}
-
-priv fn fetch_library_songs(session: ytm.auth.Session) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Track> = []
-    let text = request("browse", browse_body_id("FEmusic_liked_videos"), .Some(session.clone()))?
-    let (first, first_token) = parse_saved_songs_page(text)?
-    for t in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        out.push(t.clone())
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_saved_songs_page(more_text)?
-        for track in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            out.push(track.clone())
-        }
-        token = next
-        pages += 1
-    }
-    out
-}
-
-priv fn fetch_library_artists(session: ytm.auth.Session) -> Vec<ytm.model.ArtistSummary> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.ArtistSummary> = []
-    let text = request("browse", browse_body_id("FEmusic_library_corpus_artists"), .Some(session.clone()))?
-    let (first, first_token) = parse_saved_artists_page(text)?
-    for a in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        let owned = a.clone()
-        push_unique_artist(mut out, move owned)
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_saved_artists_page(more_text)?
-        for a in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            let owned = a.clone()
-            push_unique_artist(mut out, move owned)
-        }
-        token = next
-        pages += 1
-    }
-    out
-}
-
-priv fn fetch_library_podcasts(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Collection> = []
-    let text = request("browse", browse_body_id("FEmusic_library_non_music_audio_list"), .Some(session.clone()))?
-    let (first, first_token) = parse_library_podcasts_page(text)?
-    for c in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        let owned = c.clone()
-        push_unique_collection(mut out, move owned)
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_library_podcasts_page(more_text)?
-        for c in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            let owned = c.clone()
-            push_unique_collection(mut out, move owned)
-        }
-        token = next
-        pages += 1
-    }
-    out
-}
-
-priv fn fetch_library_upload_tracks(session: ytm.auth.Session) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Track> = []
-    let text = request("browse", browse_body_id("FEmusic_library_privately_owned_tracks"), .Some(session.clone()))?
-    let (first, first_token) = parse_library_upload_tracks_page(text)?
-    for t in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        out.push(t.clone())
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_library_upload_tracks_page(more_text)?
-        for track in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            out.push(track.clone())
-        }
-        token = next
-        pages += 1
-    }
-    out
-}
-
-priv fn fetch_library_upload_albums(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Collection> = []
-    let text = request("browse", browse_body_id("FEmusic_library_privately_owned_releases"), .Some(session.clone()))?
-    let (first, first_token) = parse_library_upload_albums_page(text)?
-    for c in first {
-        if out.len() >= LIBRARY_LIMIT { break }
-        let owned = c.clone()
-        push_unique_collection(mut out, move owned)
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIBRARY_PAGE_LIMIT || out.len() >= LIBRARY_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_library_upload_albums_page(more_text)?
-        for c in more {
-            if out.len() >= LIBRARY_LIMIT { break }
-            let owned = c.clone()
-            push_unique_collection(mut out, move owned)
-        }
-        token = next
-        pages += 1
-    }
-    out
 }
 
 /// Saved playlists, then saved albums.
 pub fn saved_collections(session: ytm.auth.Session) -> Vec<ytm.model.Collection> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out = fetch_library_playlists(session)?
-    for album in fetch_library_albums(session)? { out.push(album.clone()) }
+    let out = library_section(session, .Playlists)?.collections
+    for album in library_section(session, .Albums)?.collections { out.push(album.clone()) }
     out
 }
 
 pub fn library(session: ytm.auth.Session) -> ytm.model.LibraryData needs { http.Client, std.sys.Clock } fails { Error } {
-    let playlists = fetch_library_playlists(session)?
-    let albums = fetch_library_albums(session)?
-    let songs = fetch_library_songs(session)?
-    let artists = fetch_library_artists(session)?
-    let podcasts = fetch_library_podcasts(session) catch {
-        Error.Transport { .. } => [],
-        Error.Status { .. } => [],
-        Error.Parse { .. } => [],
-        Error.Io { .. } => [],
-        Error.Process { .. } => [],
-        Error.Challenge { .. } => [],
-        Error.NotPlayable { .. } => [],
-        Error.NoStream { .. } => [],
-        Error.Action { .. } => [],
-    }
-    let upload_tracks = fetch_library_upload_tracks(session) catch {
-        Error.Transport { .. } => [],
-        Error.Status { .. } => [],
-        Error.Parse { .. } => [],
-        Error.Io { .. } => [],
-        Error.Process { .. } => [],
-        Error.Challenge { .. } => [],
-        Error.NotPlayable { .. } => [],
-        Error.NoStream { .. } => [],
-        Error.Action { .. } => [],
-    }
-    let upload_albums = fetch_library_upload_albums(session) catch {
-        Error.Transport { .. } => [],
-        Error.Status { .. } => [],
-        Error.Parse { .. } => [],
-        Error.Io { .. } => [],
-        Error.Process { .. } => [],
-        Error.Challenge { .. } => [],
-        Error.NotPlayable { .. } => [],
-        Error.NoStream { .. } => [],
-        Error.Action { .. } => [],
-    }
+    let playlists = library_section(session, .Playlists)?.collections
+    let albums = library_section(session, .Albums)?.collections
+    let songs = library_section(session, .Songs)?.tracks
+    let artists = library_section(session, .Artists)?.artists
+    let podcasts = optional_section(session, .Podcasts)?
+    let upload_tracks = optional_section(session, .UploadTracks)?
+    let upload_albums = optional_section(session, .UploadAlbums)?
     ytm.model.LibraryData {
         playlists: playlists,
         albums: albums,
         songs: songs,
         artists: artists,
-        podcasts: podcasts,
-        upload_tracks: upload_tracks,
-        upload_albums: upload_albums,
+        podcasts: podcasts.collections,
+        upload_tracks: upload_tracks.tracks,
+        upload_albums: upload_albums.collections,
     }
 }
 
 /// The newest liked songs, one page of them.
 pub fn liked_first_page(session: ytm.auth.Session) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
-    let text = request("browse", browse_body_id("VLLM"), .Some(session.clone()))?
-    parse_liked_songs_page(text, .None)?.0
+    parse_library_page(browse(section_browse_id(.Liked), .Some(session.clone()))?.text, .Liked)?.tracks
 }
 
 pub fn liked_songs(session: ytm.auth.Session) -> Vec<ytm.model.Track> needs { http.Client, std.sys.Clock } fails { Error } {
-    let out: Vec<ytm.model.Track> = []
-    let text = request("browse", browse_body_id("VLLM"), .Some(session.clone()))?
-    let (first, first_token) = parse_liked_songs_page(text, .None)?
-    for t in first {
-        if out.len() >= LIKED_LIMIT { break }
-        out.push(t.clone())
-    }
-    let token = first_token
-    let pages = 1u64
-    let seen: Vec<str> = []
-    while token is .Some(t) {
-        if pages >= LIKED_PAGE_LIMIT || out.len() >= LIKED_LIMIT { break }
-        if lib_list_has(seen, t) { break }
-        seen.push(t.clone())
-        let more_text = request("browse", browse_body_continuation(t), .Some(session.clone()))?
-        let (more, next) = parse_liked_songs_page(more_text, .None)?
-        for track in more {
-            if out.len() >= LIKED_LIMIT { break }
-            out.push(track.clone())
-        }
-        token = next
-        pages += 1
-    }
-    out
+    library_section(session, .Liked)?.tracks
 }

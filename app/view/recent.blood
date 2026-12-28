@@ -1,0 +1,21 @@
+namespace ytm
+
+fn recent_page(s: AppState, mut v: ui.View<Msg>) {
+    v.col("track-page", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+        let w = page_w(v) - 48.0
+        v.row(
+            "page-heading",
+            ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 8.0 } },
+            |mut v| ytm.theme.fitted_label(mut v, "Recently played", ytm.theme.font(22.0, 700u16), ytm.theme.palette().text, w),
+        )
+        if s.browse_tracks.is_empty() {
+            ytm.theme.hint(mut v, "empty", if s.live && !s.recent_loaded { "Loading…" } else { "Nothing played yet" })
+            return
+        }
+        let text_w = if w > 260.0 { w - 142.0 } else { 160.0 }
+        let pad = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 }
+        track_list(mut v, s, "list-scroll", .Page, s.browse_tracks.len(), pad, |mut v, i| {
+            track_row(mut v, s, s.browse_tracks[i], i, text_w, Msg.PlayBrowseAt { index: i }, .List, "", .Page)
+        })
+    })
+}

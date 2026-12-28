@@ -1,0 +1,272 @@
+namespace ytm.views.settings
+
+test "fixture matches the rust settings scene" {
+    let s = fixture_settings()
+    assert s.audio_quality == ytm.model.AudioQuality.High
+    assert s.crossfade_seconds == 4.0
+    assert s.normalize_volume
+    assert s.auto_update
+    assert s.report_history
+    assert s.discord_presence
+    assert s.cache_limit_bytes == 2147483648u64
+    assert s.cache_bytes == 851443712u64
+    assert s.cache_loaded
+    assert s.sleep_mode_index == 2u64
+    assert s.sleep_status == "Sleep in 18:42"
+    assert s.signed_in
+    assert !s.signing_in
+    assert s.update is .Idle
+}
+
+test "human bytes matches the rust scale" {
+    assert human_bytes(0u64) == "0 B"
+    assert human_bytes(1536u64) == "1 KB"
+    assert human_bytes(1048576u64) == "1 MB"
+    assert human_bytes(851443712u64) == "812 MB"
+    assert human_bytes(2147483648u64) == "2 GiB"
+    assert human_bytes(1610612736u64) == "1.5 GiB"
+    assert human_bytes(10737418240u64) == "10 GiB"
+}
+
+test "crossfade labels and clamping" {
+    assert format_crossfade(0.0) == "Off"
+    assert format_crossfade(0.4) == "Off"
+    assert format_crossfade(4.0) == "4 s"
+    assert format_crossfade(12.0) == "12 s"
+    assert format_crossfade(30.0) == "12 s"
+    assert format_crossfade(-2.0) == "Off"
+    assert snapped_crossfade(4.6) == 5.0
+    assert snapped_crossfade(20.0) == 12.0
+    assert snapped_crossfade(-1.0) == 0.0
+}
+
+test "audio quality pick updates and emits intent" {
+    let s = fixture_settings()
+    let out = update(mut s, Msg.PickAudioQuality { index: 3u64 })
+    assert s.audio_quality == ytm.model.AudioQuality.DataSaver
+    match out {
+        .Some(Intent.SetAudioQuality { quality }) => assert quality == ytm.model.AudioQuality.DataSaver
+        _ => assert false
+    }
+    let out2 = update(mut s, Msg.PickAudioQuality { index: 0u64 })
+    assert s.audio_quality == ytm.model.AudioQuality.Auto
+    match out2 {
+        .Some(Intent.SetAudioQuality { quality }) => assert quality == ytm.model.AudioQuality.Auto
+        _ => assert false
+    }
+}
+
+test "crossfade slider snaps and reports done" {
+    let s = fixture_settings()
+    let out = update(mut s, Msg.SetCrossfade { seconds: 7.6, done: true })
+    assert s.crossfade_seconds == 8.0
+    match out {
+        .Some(Intent.SetCrossfade { seconds, done }) => {
+            assert seconds == 8.0
+            assert done
+        }
+        _ => assert false
+    }
+    let same = update(mut s, Msg.SetCrossfade { seconds: 8.2, done: true })
+    assert same is .None
+    let out3 = update(mut s, Msg.SetCrossfade { seconds: 99.0, done: false })
+    assert s.crossfade_seconds == 12.0
+    match out3 {
+        .Some(Intent.SetCrossfade { seconds, done }) => {
+            assert seconds == 12.0
+            assert !done
+        }
+        _ => assert false
+    }
+}
+
+test "toggles flip local state and emit intents" {
+    let s = fixture_settings()
+    match update(mut s, Msg.ToggleNormalize) {
+        .Some(Intent.SetNormalizeVolume { on }) => assert !on
+        _ => assert false
+    }
+    assert !s.normalize_volume
+    match update(mut s, Msg.ToggleAutoUpdate) {
+        .Some(Intent.SetAutoUpdate { on }) => assert !on
+        _ => assert false
+    }
+    assert !s.auto_update
+    match update(mut s, Msg.ToggleDiscord) {
+        .Some(Intent.ToggleDiscord) => {}
+        _ => assert false
+    }
+    assert !s.discord_presence
+    match update(mut s, Msg.ToggleReportHistory) {
+        .Some(Intent.SetReportHistory { on }) => assert !on
+        _ => assert false
+    }
+    assert !s.report_history
+}
+
+test "sleep mode pick clamps and clears status at off" {
+    let s = fixture_settings()
+    match update(mut s, Msg.PickSleepMode { index: 5u64 }) {
+        .Some(Intent.SetSleepMode { index }) => assert index == 5u64
+        _ => assert false
+    }
+    assert s.sleep_mode_index == 5u64
+    assert s.sleep_status == "Sleep in 18:42"
+    update(mut s, Msg.PickSleepMode { index: 99u64 })
+    assert s.sleep_mode_index == 5u64
+    update(mut s, Msg.PickSleepMode { index: 0u64 })
+    assert s.sleep_mode_index == 0u64
+    assert s.sleep_status.is_empty()
+    update(mut s, Msg.SleepChanged { mode_index: 2u64, status: "Pauses in 0:10" })
+    assert s.sleep_mode_index == 2u64
+    assert s.sleep_status == "Pauses in 0:10"
+}
+
+test "cache limit picks a cap and remembers the nearest" {
+    let s = fixture_settings()
+    match update(mut s, Msg.PickCacheLimit { index: 3u64 }) {
+        .Some(Intent.SetCacheLimit { bytes }) => assert bytes == 10737418240u64
+        _ => assert false
+    }
+    assert s.cache_limit_bytes == 10737418240u64
+    assert cache_cap_index(2147483648u64) == 1u64
+    assert cache_cap_index(5368709120u64) == 2u64
+    assert cache_cap_index(900000000u64) == 0u64
+    assert cache_cap_index(99999999999u64) == 3u64
+    update(mut s, Msg.CacheUsage { bytes: 1048576u64 })
+    assert s.cache_bytes == 1048576u64
+    assert s.cache_loaded
+}
+
+test "clear cache runs once and reports completion" {
+    let s = fixture_settings()
+    s.notice = "old"
+    match update(mut s, Msg.ClearCache) {
+        .Some(Intent.ClearCache) => {}
+        _ => assert false
+    }
+    assert s.clearing
+    assert s.notice.is_empty()
+    let again = update(mut s, Msg.ClearCache)
+    assert again is .None
+    update(mut s, Msg.CacheCleared)
+    assert !s.clearing
+    assert s.cache_bytes == 0u64
+    assert s.cache_loaded
+    assert s.notice == "Cache cleared."
+    match update(mut s, Msg.ClearCache) {
+        .Some(Intent.ClearCache) => {}
+        _ => assert false
+    }
+    update(mut s, Msg.CacheClearFailed)
+    assert !s.clearing
+    update(mut s, Msg.NoticeChanged { notice: "fresh" })
+    assert s.notice == "fresh"
+}
+
+test "update machine states drive buttons and status" {
+    let s = fixture_settings()
+    assert update_status(s) == "Up to date"
+    assert !update_busy(s)
+    match update(mut s, Msg.CheckUpdate) {
+        .Some(Intent.CheckUpdate) => {}
+        _ => assert false
+    }
+    assert update_status(s) == "Checking…"
+    assert update_busy(s)
+    assert update(mut s, Msg.CheckUpdate) is .None
+    assert update(mut s, Msg.InstallUpdate) is .None
+    assert update(mut s, Msg.RestartUpdate) is .None
+    update(mut s, Msg.UpdateChanged { state: UpdateState.Available { version: "0.2.0" } })
+    assert update_status(s) == "Version 0.2.0 available"
+    assert !update_busy(s)
+    match update(mut s, Msg.InstallUpdate) {
+        .Some(Intent.InstallUpdate) => {}
+        _ => assert false
+    }
+    assert update_status(s) == "Downloading… 0%"
+    update(mut s, Msg.UpdateChanged { state: UpdateState.Downloading { pct: 42u8 } })
+    assert update_status(s) == "Downloading… 42%"
+    assert update_busy(s)
+    update(mut s, Msg.UpdateChanged { state: UpdateState.Ready { version: "0.2.0" } })
+    assert update_status(s) == "Version 0.2.0 ready"
+    match update(mut s, Msg.RestartUpdate) {
+        .Some(Intent.RestartUpdate) => {}
+        _ => assert false
+    }
+    update(mut s, Msg.UpdateChanged { state: UpdateState.NotifyOnly { version: "0.2.0" } })
+    assert update_status(s) == "Version 0.2.0 available on GitHub"
+    update(mut s, Msg.UpdateChanged { state: UpdateState.Error { message: "offline" } })
+    assert update_status(s) == "offline"
+    assert !update_busy(s)
+}
+
+test "release notes and static links emit urls" {
+    let s = fixture_settings()
+    match update(mut s, Msg.OpenReleaseNotes) {
+        .Some(Intent.OpenUrl { url }) => assert url == RELEASES_URL
+        _ => assert false
+    }
+    update(mut s, Msg.ReleaseNotesChanged { url: "https://example.test/notes" })
+    match update(mut s, Msg.OpenReleaseNotes) {
+        .Some(Intent.OpenUrl { url }) => assert url == "https://example.test/notes"
+        _ => assert false
+    }
+    match update(mut s, Msg.OpenRepo) {
+        .Some(Intent.OpenUrl { url }) => assert url == REPO_URL
+        _ => assert false
+    }
+    match update(mut s, Msg.OpenIssues) {
+        .Some(Intent.OpenUrl { url }) => assert url == ISSUES_URL
+        _ => assert false
+    }
+    match update(mut s, Msg.OpenLog) {
+        .Some(Intent.OpenLog) => {}
+        _ => assert false
+    }
+    match update(mut s, Msg.OpenDataFolder) {
+        .Some(Intent.OpenDataFolder) => {}
+        _ => assert false
+    }
+}
+
+test "sign in and sign out guard re-entry" {
+    let s = fixture_settings()
+    match update(mut s, Msg.SignOut) {
+        .Some(Intent.SignOut) => {}
+        _ => assert false
+    }
+    assert !s.signed_in
+    assert update(mut s, Msg.SignOut) is .None
+    match update(mut s, Msg.SignIn) {
+        .Some(Intent.SignIn) => {}
+        _ => assert false
+    }
+    assert s.signing_in
+    assert update(mut s, Msg.SignIn) is .None
+    update(mut s, Msg.AccountChanged { signed_in: true, signing_in: false })
+    assert s.signed_in
+    assert !s.signing_in
+}
+
+pub fn fixture_settings() -> State {
+    State {
+        audio_quality: ytm.model.AudioQuality.High
+        crossfade_seconds: 4.0
+        normalize_volume: true
+        auto_update: true
+        update: UpdateState.Idle
+        release_notes_url: RELEASES_URL
+        sleep_mode_index: 2u64
+        sleep_status: "Sleep in 18:42"
+        discord_presence: true
+        report_history: true
+        cache_limit_bytes: 2147483648u64
+        cache_bytes: 851443712u64
+        cache_loaded: true
+        clearing: false
+        notice: ""
+        signed_in: true
+        signing_in: false
+    }
+}

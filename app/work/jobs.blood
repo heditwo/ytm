@@ -1,0 +1,110 @@
+/// Which function runs each job.
+namespace ytm
+
+pub bundle LaneNeeds = {
+    http.Client,
+    http.HostLookup,
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    std.sys.Unix,
+    std.tasks.Tasks,
+    ytm.js.Solver,
+    ytm.offline.StreamRefresher,
+    ytm.platform.Native,
+}
+
+/// Sends an answer to the UI thread.
+priv fn tell(results: std.sync.Channel<Msg>, move msg: Msg) {
+    let _ = results.try_send(move msg)
+}
+
+/// Traces a failure that costs the user nothing they would notice.
+priv fn ignored(what: str, detail: str) needs { DiskNeeds } {
+    ytm.platform.trace("ignored: $what: $detail")
+}
+
+priv fn toast_unless(opened: bool, message: str, results: std.sync.Channel<Msg>) {
+    if !opened { tell(results, Msg.ShowToast { message: message.clone() }) }
+}
+
+priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
+    let results = lanes.results
+    match move job {
+        Job.ReloadAuth => run_reload_auth(results),
+        Job.FindAccount { seq, session } => run_find_account(seq, session, results),
+        Job.SignInBrowser => run_sign_in(results),
+        Job.SignOutCleanup => run_sign_out(results),
+
+        Job.Home { seq, session } => run_home(seq, session, results),
+        Job.Search { seq, query, session } => if !lanes.search_is_old(seq) { run_search(seq, query, session, results) },
+        Job.SearchFilter { seq, query, filter, session } => if !lanes.search_is_old(seq) { run_search_filter(seq, query, filter, session, results) },
+        Job.Suggestions { seq, query } => run_suggestions(seq, query, results),
+        Job.Collection { seq, id, session } => run_collection(seq, id, session, results),
+        Job.TrackPage { token, session } => run_track_page(token, session, results),
+        Job.Artist { seq, id, session } => run_artist(seq, id, session, results),
+        Job.Explore { seq, .. } => run_explore(seq, results),
+        Job.Genre { seq, id, .. } => run_genre(seq, id, results),
+        Job.Lyrics { track_id, session, .. } => run_lyrics(track_id, session, results),
+        Job.Autoplay { seq, video_id, session } => run_autoplay(seq, video_id, session, results),
+        Job.Artwork { key } => run_artwork(key, results),
+
+        Job.Library { seq, session } => run_library(seq, session, results),
+        Job.LibraryData { seq, session } => run_library_data(seq, session, results),
+        Job.LibraryLocal { seq } => run_library_local(seq, results),
+        Job.Liked { seq, session } => run_liked(seq, session, results),
+        Job.LikedFirst { seq, session } => run_liked_first(seq, session, results),
+        Job.LikedCache => run_liked_cache(results),
+        Job.LikedLocal { seq } => run_liked_local(seq, results),
+        Job.SetLiked { track, id, liked } => run_set_liked(track, id, liked),
+        Job.Edit { edit, epoch, session } => run_edit(edit, epoch, session, results),
+        Job.Recent { seq } => run_recent(seq, results),
+        Job.RecordPlay { track } => run_record_play(track, results),
+        Job.ReportStarted { seq, id, tracking, session } => run_report_started(seq, id, tracking, session, results),
+        Job.ReportStopped { play, session } => run_report_stopped(play, session),
+
+        Job.ResolveStream { gen, video_id, session, quality, force } => if !lanes.stream_is_old(gen) {
+            run_stream(gen, video_id, session, quality, force, lanes.proxy, results)
+        },
+        Job.Keep { id } => run_keep(lanes.proxy, id),
+        Job.WarmPlayer => ytm.innertube.warm_player(),
+        Job.ClearUrlCache => run_clear_url_cache(),
+
+        Job.DownloadTrack { track } => run_download_track(track, results),
+        Job.DownloadCollection { collection, tracks } => run_download_collection(collection, tracks, results),
+        Job.RemoveDownload { id } => run_remove_download(id, results),
+        Job.RemoveCollectionDownload { id } => run_remove_collection_download(id, results),
+        Job.RefreshDownloads => run_refresh_downloads(results),
+        Job.RefreshCache { limit } => run_refresh_cache(limit, results),
+        Job.ClearCache => run_clear_cache(results),
+
+        Job.CheckUpdates => run_check_updates(results),
+        Job.InstallUpdate => run_install_update(results),
+        Job.OpenUrl { url } => toast_unless(ytm.platform.open_url(url), "Couldn’t open the link", results),
+        Job.OpenDataFolder => toast_unless(ytm.platform.open_path(ytm.platform.data_dir()), "Couldn’t open the folder", results),
+        Job.OpenLog => toast_unless(ytm.platform.open_path(ytm.platform.log_path()), "Couldn’t open the log", results),
+
+        // The presence task gets this one.
+        Job.Discord { .. } => (),
+    }
+}
+
+/// The name of a job in the trace.
+priv fn job_label(job: Job) -> str {
+    match job {
+        .ResolveStream { gen, video_id, force, .. } => "stream gen=$gen id=$video_id force=$force"
+        .Artwork { key } => "art $key"
+        .Keep { id } => "keep $id"
+        .Autoplay { video_id, .. } => "autoplay $video_id"
+        .Collection { id, .. } => "collection $id"
+        .Home { .. } => "home"
+        .Search { .. } => "search"
+        .WarmPlayer => "warm"
+        _ => "other"
+    }
+}

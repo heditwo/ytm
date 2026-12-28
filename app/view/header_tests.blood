@@ -1,0 +1,16 @@
+namespace ytm
+
+test "on Windows the header is the titlebar: controls keep clear of the caption buttons" {
+    let st = fixtures.demo_scene()
+    st.draws_titlebar = true
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+    sc.invalidate()
+    let _ = ui.Scene.step_with(mut sc, st, mut sh, ui.OutlineText {}, |s, mut v| draw(s, mut v))
+    let back = header_control(sc, "back")
+    let search = header_control(sc, "search-box")
+    let trailing = header_control(sc, "header-trailing")
+    assert back.w == 32.0 && search.w > 100.0 && trailing.w > 60.0
+    assert back.x + back.w < search.x && search.x + search.w < trailing.x
+    assert trailing.x + trailing.w <= 1120.0 - 138.0
+}

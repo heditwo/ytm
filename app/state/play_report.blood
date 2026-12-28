@@ -1,0 +1,22 @@
+namespace ytm
+
+pub struct PlayReport {
+    /// The song that plays, also while reports are off.
+    pub started_id: str = ""
+    pub seq: u64 = 0u64
+    /// The last load that counted as a play; a finished song keeps sending ticks.
+    pub gen: u64 = 0u64
+    /// Ties the second ping to the first one.
+    pub cpn: str = ""
+    pub opened_ms: u64 = 0u64
+    pub tracking: Map<str, ytm.innertube.Tracking> = Map.new()
+}
+
+pub struct StoppedPlay {
+    pub id: str
+    pub seconds: f64
+    pub real_time: f64
+    /// Empty when the start was not reported.
+    pub cpn: str
+    pub tracking: Option<ytm.innertube.Tracking>
+}

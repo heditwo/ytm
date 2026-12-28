@@ -1,0 +1,75 @@
+/// What the command line asks for.
+namespace ytm
+
+pub enum Mode {
+    Window
+    /// A picture of a fixture, without network or user data.
+    Snapshot { path: str, scene: str }
+    /// A picture of the real home page, a search or a collection.
+    LiveSnapshot { path: str, query: Option<str>, collection: Option<str> }
+    /// Plays a few seconds of a track without sound.
+    SmokePlay { id: str }
+    Bench { plan: BenchPlan }
+}
+
+pub struct Launch {
+    pub mode: Mode = .Window
+    pub w: f32 = 1120.0
+    pub h: f32 = 740.0
+}
+
+priv fn parse_size(text: str) -> (f32, f32) {
+    let parts = text.split("x")
+    if parts.len() != 2u64 { return (1120.0, 740.0) }
+    let w = std.num.parse_u64(parts[0].trim()) ?? 1120u64
+    let h = std.num.parse_u64(parts[1].trim()) ?? 740u64
+    (w.to_f32(), h.to_f32())
+}
+
+pub fn parse_launch(args: Vec<str>) -> Launch {
+    let live = false
+    let picture = ""
+    let scene = "demo"
+    let smoke_id = ""
+    let size = ""
+    let plan = BenchPlan { kind: "" }
+    let i = 0u64
+    while i < args.len() {
+        let flag = args[i]
+        i += 1u64
+        if flag == "--live" {
+            live = true
+            continue
+        }
+        if i == args.len() { break }
+        let value = args[i]
+        match flag {
+            "--snap" | "--headless-render" => picture = value.clone(),
+            "--scene" => scene = value.clone(),
+            "--size" => size = value.clone(),
+            "--smoke-play" => smoke_id = value.clone(),
+            "--query" => plan.query = .Some(value.clone()),
+            "--open-collection" => plan.collection = .Some(value.clone()),
+            "--bench" => plan.kind = value.clone(),
+            "--ids" => plan.ids = value.split(","),
+            "--dwell" => plan.dwell_ms = std.num.parse_u64(value) ?? plan.dwell_ms,
+            "--crossfade" => plan.crossfade = (std.num.parse_u64(value) ?? 0u64).to_f32(),
+            "--count" => plan.count = std.num.parse_u64(value) ?? 0u64,
+            _ => continue,
+        }
+        i += 1u64
+    }
+    let (w, h) = parse_size(size)
+    let mode: Mode = if !picture.is_empty() && !live {
+        .Snapshot { path: picture, scene: scene }
+    } else if !plan.kind.is_empty() {
+        .Bench { plan: plan }
+    } else if !smoke_id.is_empty() {
+        .SmokePlay { id: smoke_id }
+    } else if !picture.is_empty() {
+        .LiveSnapshot { path: picture, query: plan.query, collection: plan.collection }
+    } else {
+        .Window
+    }
+    Launch { mode: mode, w: w, h: h }
+}

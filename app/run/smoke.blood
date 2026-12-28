@@ -1,0 +1,90 @@
+/// `ytm --smoke-play ID`: plays a track without sound and checks that the position keeps up with the clock.
+namespace ytm
+
+const SMOKE_START_LIMIT_NS: u64 = 16_000_000_000u64
+const SMOKE_PLAY_NS: u64 = 6_000_000_000u64
+const SMOKE_SAMPLE_NS: u64 = 500_000_000u64
+
+priv struct SmokeRun {
+    started_at: Option<u64> = .None
+    next_sample: u64 = 0u64
+    samples: u64 = 0u64
+    /// When mpv first had audio, and its position then.
+    heard: Option<(u64, f64)> = .None
+    max_advance: f64 = 0.0
+    max_wall: f64 = 0.0
+    good: bool = false
+    resolve_shown: bool = false
+}
+
+priv fn smoke_sample(mut run: SmokeRun, handle: u64, started: u64, now: u64) needs { std.sys.Stdio, ytm.player.Player } {
+    let status = ytm.player.Player.status(handle)
+    say("sample t=${(now - started) / 1_000_000u64}ms pos=${status.position} dur=${status.duration} idle=${status.idle} paused=${status.paused}")
+    run.samples += 1u64
+    run.next_sample = now + SMOKE_SAMPLE_NS
+    if status.idle { return }
+    if status.duration > 0.5 && run.heard is .None { run.heard = .Some((now, status.position)) }
+    let .Some((since, position)) = run.heard else { return }
+    let wall = (now - since).to_f64() / 1_000_000_000.0
+    let advance = status.position - position
+    if advance > run.max_advance { run.max_advance = advance }
+    if wall > run.max_wall { run.max_wall = wall }
+    if advance >= 3.0 && wall >= 2.5 && (advance - wall).abs() < 2.5 { run.good = true }
+}
+
+priv fn show_resolve(mut run: SmokeRun, s: AppState) needs { std.sys.Stdio } {
+    if run.resolve_shown || s.resolve_path.is_empty() { return }
+    say("smoke-play: resolve=${s.resolve_path}")
+    run.resolve_shown = true
+}
+
+/// `.Some` ends the run: empty when enough was played, else what went wrong.
+priv fn smoke_turn(mut run: SmokeRun, s: AppState, start: u64) -> Option<str> needs { std.sys.Clock, std.sys.Stdio, ytm.player.Player } {
+    let now = std.sys.Clock.now()
+    show_resolve(mut run, s)
+    if run.started_at is .None {
+        if s.stream_failed { return .Some("resolve failed: ${s.status}") }
+        if !s.player_loaded_id.is_empty() { run.started_at = .Some(now) }
+    }
+    if run.started_at is .Some(started) && now >= run.next_sample { smoke_sample(mut run, s.player_handle, started, now) }
+    if s.end_count > 0u64 {
+        if s.last_end_reason == "error" { return .Some("mpv EndFile reason=error") }
+        if s.last_end_reason == "eof" && !run.good { return .Some("mpv EndFile reason=eof before 3s of playback") }
+    }
+    match run.started_at {
+        .Some(started) => if now - started >= SMOKE_PLAY_NS { .Some("") } else { .None },
+        .None => if now - start >= SMOKE_START_LIMIT_NS { .Some("timed out waiting for playback") } else { .None },
+    }
+}
+
+fn run_smoke_play(lanes: Lanes, video_id: str) -> u8 needs { AppNeeds } {
+    let r = open_headless()
+    defer r.close()
+    let state = anonymous_state()
+    state.status = "Smoke"
+    open_player_engine(mut state)
+    say("smoke-play: video=$video_id ao=null volume=0 player=${state.player_handle}")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut state, Msg.PlayTrack { track: ytm.model.Track { id: video_id.clone(), title: "Smoke play", artists: video_id.clone() } }, mut cmds)
+    flush_jobs(mut state, lanes)
+    let run = SmokeRun {}
+    let start = std.sys.Clock.now()
+    let failure = "runner exited"
+    while next_headless(mut r, mut state, lanes, 1120.0, 740.0) {
+        if smoke_turn(mut run, state, start) is .Some(end) {
+            failure = end.clone()
+            break
+        }
+    }
+    show_resolve(mut run, state)
+    if !failure.is_empty() { say("smoke-play: failed: $failure") }
+    let end_reason = if state.last_end_reason.is_empty() { "none" } else { state.last_end_reason.clone() }
+    say("smoke-play: end_reason=$end_reason end_count=${state.end_count}")
+    if state.resolve_path == "yt-dlp" && !failure.is_empty() {
+        say("smoke-play: direct_error=<unavailable: ytm.innertube.stream hides the pre-fallback error; yt-dlp fallback failed>")
+    }
+    let ok = run.good && failure.is_empty() && state.last_end_reason != "error"
+    say("smoke-play: ok=$ok resolve=${state.resolve_path} samples=${run.samples} max_advance=${run.max_advance} wall=${run.max_wall} status=${state.status}")
+    close_player(mut state)
+    if ok { 0u8 } else { 1u8 }
+}

@@ -1,0 +1,86 @@
+namespace ytm
+
+/// A track in any list. `text_w` is the room for its text beside a "0:00" duration, and `list` the
+/// scrolled list around it.
+fn track_row(
+    mut v: ui.View<Msg>,
+    s: AppState,
+    track: ytm.model.Track,
+    ix: u64,
+    text_w: f32,
+    move play_msg: Msg,
+    origin: TrackOrigin,
+    collection_id: str,
+    list: ScrollList,
+) {
+    let list_h = list_view_h(list, v.vp().h)
+    let pal = ytm.theme.palette()
+    let playing = s.playback.index() is .Some(at) && s.playback.queue[at].id == track.id
+    let row = ytm.theme.track_row_box(mut v)
+    v.row_ix(ix, row, |mut v| {
+        let duration = match track.duration {
+            .Some(secs) => ytm.theme.duration_text(secs)
+            .None => ""
+        }
+        let small = ytm.theme.font(12.0, 500u16)
+        // A longer time than "0:00" takes its room from the text.
+        let extra = v.measure_text(duration, small) - 26.0
+        let fit_w = if extra <= 0.0 { text_w } else if text_w - extra > 1.0 { text_w - extra } else { 1.0 }
+        cover(mut v, s.images, "cover", track.cover, track.id, ytm.theme.TRACK_ROW_COVER, false)
+        v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+            let title_st = v.style(ui.Style {
+                font: ytm.theme.font(13.0, 400u16)
+                color: .Some(if playing { pal.accent } else { pal.text })
+            })
+            ytm.theme.label_fit(mut v, track.title, title_st, fit_w)
+            let credits_st = v.style(ui.Style { font: small, color: .Some(pal.text_secondary) })
+            ytm.theme.label_fit(mut v, ytm.theme.credits_text(track.artists, track.album), credits_st, fit_w)
+        })
+        ytm.theme.label(mut v, duration, small, pal.text_secondary)
+        ytm.theme.row_menu_button(
+            mut v,
+            Msg.OpenTrackMenuId { track_id: track.id.clone(), origin: origin, index: ix, collection_id: collection_id.clone(), x: 620.0, y: 280.0 },
+        )
+    })
+    v.on_click(move play_msg)
+    let hover_id = track.id.clone()
+    v.on_hover(|move ev: ui.HoverEvent| -> Option<Msg> {
+        match ev.kind {
+            .Enter => .Some(Msg.HoverTrack { id: hover_id.clone() }),
+            .Leave => .Some(Msg.HoverTrackEnd { id: hover_id.clone() }),
+            .Move => .None,
+        }
+    })
+    let menu_id = track.id.clone()
+    let menu_collection = collection_id.clone()
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        match ev.kind {
+            .Down { button: .Right, .. } => .Send(Msg.OpenTrackMenuId {
+                track_id: menu_id.clone()
+                origin: origin
+                index: ix
+                collection_id: menu_collection.clone()
+                x: ev.rect.x + ev.x
+                y: ev.rect.y + ev.y
+            }),
+            // A row takes the wheel before the list around it sees it.
+            .Wheel { dy, .. } => if list is .None { .Pass } else { .Send(Msg.ListScroll { list: list, dy: dy, view_h: list_h }) },
+            _ => .Pass,
+        }
+    })
+}
+
+/// A scrolled list that draws only the rows on screen.
+fn track_list(mut v: ui.View<Msg>, s: AppState, key: str, list: ScrollList, count: u64, pad: ui.Insets, row: |mut ui.View<Msg>, u64| -> ()) {
+    let list_h = list_view_h(list, v.vp().h)
+    let at = list_at(s, list, count, list_h)
+    v.list(key, ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad }, at, |mut v| {
+        for i in at.first..at.end { row(mut v, i) }
+    })
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(Msg.ListScroll { list: list, dy: dy, view_h: list_h }),
+            _ => .Pass,
+        }
+    })
+}

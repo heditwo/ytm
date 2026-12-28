@@ -1,0 +1,9 @@
+namespace ytm.theme
+
+test "durations show hours like the Rust app" {
+    assert duration_text(0u32) == "0:00"
+    assert duration_text(215u32) == "3:35"
+    assert duration_text(3630u32) == "1:00:30"
+    assert duration_text(3725u32) == "1:02:05"
+    assert duration_text(45296u32) == "12:34:56"
+}

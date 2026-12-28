@@ -1,0 +1,156 @@
+namespace ytm.views.menus
+
+pub enum UpdateStatus {
+    Idle
+    Checking
+    Available { version: str, notes_url: str }
+    Downloading { pct: u8 }
+    Ready { version: str, notes_url: str }
+    NotifyOnly { version: str, notes_url: str }
+    Error { message: str }
+}
+
+pub struct UpdateBannerState {
+    pub status: UpdateStatus = .Idle
+}
+
+@derive(Copy)
+pub enum UpdateBannerMsg {
+    Activate
+}
+
+pub enum UpdateBannerIntent {
+    Install { version: str, notes_url: str }
+    Restart { version: str, notes_url: str }
+    OpenReleaseNotes { url: str }
+}
+
+pub fn update_display_version(version: str) -> str {
+    if version.len() > 1u64 && version.starts_with("v") {
+        version[1..version.len()].clone()
+    } else {
+        version.clone()
+    }
+}
+
+pub fn update_banner_label(status: UpdateStatus) -> Option<str> {
+    match status {
+        .Available { version, notes_url: _ } => {
+            let shown = update_display_version(version)
+            .Some("Update available · v${shown}")
+        }
+        .Downloading { pct } => .Some("Downloading ${pct}%"),
+        .Ready { version: _, notes_url: _ } => .Some("Restart to update"),
+        .NotifyOnly { version, notes_url: _ } => {
+            let shown = update_display_version(version)
+            .Some("Update available · v${shown}")
+        }
+        .Idle | .Checking | .Error { message: _ } => .None,
+    }
+}
+
+pub fn update_banner_is_actionable(status: UpdateStatus) -> bool {
+    match status {
+        .Available { version: _, notes_url: _ }
+        | .Ready { version: _, notes_url: _ }
+        | .NotifyOnly { version: _, notes_url: _ } => true,
+        _ => false,
+    }
+}
+
+pub fn update_banner_update(mut s: UpdateBannerState, move m: UpdateBannerMsg) -> Option<UpdateBannerIntent> {
+    let _ = s
+    match m {
+        UpdateBannerMsg.Activate => match s.status {
+            .Available { version, notes_url } => {
+                .Some(UpdateBannerIntent.Install { version: version.clone(), notes_url: notes_url.clone() })
+            }
+            .Ready { version, notes_url } => {
+                .Some(UpdateBannerIntent.Restart { version: version.clone(), notes_url: notes_url.clone() })
+            }
+            .NotifyOnly { version: _, notes_url } => {
+                .Some(UpdateBannerIntent.OpenReleaseNotes { url: notes_url.clone() })
+            }
+            _ => .None,
+        },
+    }
+}
+
+pub fn update_banner_view(s: UpdateBannerState, mut v: ui.View<UpdateBannerMsg>) {
+    update_banner_render<UpdateBannerMsg>(s, mut v, UpdateBannerMsg.Activate)
+}
+
+pub fn update_banner_render<Msg>(s: UpdateBannerState, mut v: ui.View<Msg>, move activate_msg: Msg) {
+    let label = match update_banner_label(s.status) {
+        .Some(text) => text,
+        .None => return,
+    }
+    let pal = ytm.theme.palette()
+    let ink = banner_ink(s.status, pal)
+    let fill = banner_fill(s.status, pal)
+    let border = banner_border(s.status, pal)
+    let hover = banner_hover(s.status, pal)
+    let style = v.style(ui.Style {
+        bg: .Some(fill)
+        border_w: if border is .Some(_) { 1.0 } else { 0.0 }
+        border
+        hover_bg: .Some(hover)
+        radius: 13.0
+        corners: .Capsule
+    })
+    let box = ui.Box {
+        w: .Hug
+        h: .Fixed { pt: 26.0 }
+        pad: ui.Insets.xy(10.0, 0.0)
+        align: .Center
+        style
+    }
+    let g = v.open_row("update-pill", box)
+    defer v.end(move g)
+    if update_banner_is_actionable(s.status) {
+        v.on_click(move activate_msg)
+    }
+    ytm.theme.label(mut v, label.clone(), ytm.theme.font(12.0, 500u16), ink)
+}
+
+priv fn banner_ink(status: UpdateStatus, pal: ytm.theme.Palette) -> ui.Color {
+    match status {
+        .Available { version: _, notes_url: _ }
+        | .Downloading { pct: _ }
+        | .NotifyOnly { version: _, notes_url: _ } => pal.accent,
+        .Ready { version: _, notes_url: _ } => pal.bg,
+        _ => pal.text,
+    }
+}
+
+priv fn banner_fill(status: UpdateStatus, pal: ytm.theme.Palette) -> ui.Color {
+    match status {
+        .Available { version: _, notes_url: _ } | .NotifyOnly { version: _, notes_url: _ } => {
+            ui.Color.srgb(30u8, 60u8, 103u8, 1.0)
+        }
+        .Downloading { pct: _ } => ui.Color.srgb(27u8, 52u8, 89u8, 1.0),
+        .Ready { version: _, notes_url: _ } => pal.accent,
+        _ => pal.card,
+    }
+}
+
+priv fn banner_border(status: UpdateStatus, pal: ytm.theme.Palette) -> Option<ui.Color> {
+    match status {
+        .Available { version: _, notes_url: _ } | .NotifyOnly { version: _, notes_url: _ } => {
+            .Some(ui.Color.srgb(48u8, 99u8, 169u8, 1.0))
+        }
+        .Ready { version: _, notes_url: _ } | .Downloading { pct: _ } => .None,
+        _ => .Some(pal.card_border),
+    }
+}
+
+priv fn banner_hover(status: UpdateStatus, pal: ytm.theme.Palette) -> ui.Color {
+    match status {
+        .Available { version: _, notes_url: _ } | .NotifyOnly { version: _, notes_url: _ } => {
+            ui.Color.srgb(33u8, 68u8, 119u8, 1.0)
+        }
+        .Downloading { pct: _ } => ui.Color.srgb(27u8, 52u8, 89u8, 1.0),
+        .Ready { version: _, notes_url: _ } => ui.Color.srgb(58u8, 127u8, 215u8, 1.0),
+        _ => pal.hover,
+    }
+}

@@ -1,0 +1,97 @@
+namespace ytm.views.menus
+
+pub enum MenuRow {
+    Item { action: MenuAction, label: str }
+    Separator
+}
+
+pub enum SubRow {
+    Playlist { index: u64, title: str }
+    Separator
+    NewPlaylist
+}
+
+pub fn menu_rows(s: TrackMenuState) -> Vec<MenuRow> {
+    let out: Vec<MenuRow> = [
+        .Item { action: .PlayNext, label: "Play next" },
+        .Item { action: .AddToQueue, label: "Add to queue" },
+        .Item { action: .StartRadio, label: "Start radio" },
+        .Separator,
+        .Item { action: .Like, label: if s.liked { "Unlike" } else { "Like" } },
+        .Item { action: .Dislike, label: if s.disliked { "Remove dislike" } else { "Dislike" } },
+        .Separator,
+        .Item { action: .AddToPlaylist, label: "Add to playlist" },
+        .Separator,
+        match s.download {
+            .Downloaded => .Item { action: .RemoveDownload, label: "Remove download" }
+            .Active => .Item { action: .RemoveDownload, label: "Cancel download" }
+            .Failed => .Item { action: .Download, label: "Retry download" }
+            .None => .Item { action: .Download, label: "Download" }
+        },
+    ]
+    match s.origin {
+        .Queue { .. } => {
+            out.push(.Separator)
+            out.push(.Item { action: .RemoveFromQueue, label: "Remove from queue" })
+        }
+        .Collection { kind, owned, .. } => {
+            if owned && kind is .Playlist {
+                out.push(.Separator)
+                out.push(.Item { action: .MoveUp, label: "Move up" })
+                out.push(.Item { action: .MoveDown, label: "Move down" })
+                out.push(.Item { action: .RemoveFromPlaylist, label: "Remove from playlist" })
+            }
+        }
+        .List => {}
+    }
+    let has_artist = s.track is .Some(t) && first_artist_id(t) is .Some(_)
+    let has_album = s.track is .Some(t) && t.album_id is .Some(_)
+    if has_artist || has_album { out.push(.Separator) }
+    if has_artist { out.push(.Item { action: .GoToArtist, label: "Go to artist" }) }
+    if has_album { out.push(.Item { action: .GoToAlbum, label: "Go to album" }) }
+    out.push(.Separator)
+    out.push(.Item { action: .CopyLink, label: "Copy link" })
+    out
+}
+
+priv fn submenu_rows(s: TrackMenuState) -> Vec<SubRow> {
+    let out: Vec<SubRow> = []
+    if s.signed_in {
+        for i in 0..s.playlists.len() {
+            let p = s.playlists[i]
+            // Liked songs change with Like, not from here.
+            if p.id != "LM" { out.push(.Playlist { index: i, title: p.title.clone() }) }
+        }
+    }
+    if !out.is_empty() { out.push(.Separator) }
+    out.push(.NewPlaylist)
+    out
+}
+
+priv fn first_artist_id(track: ytm.model.Track) -> Option<str> {
+    for link in track.artist_links {
+        if link.id is .Some(id) { return .Some(id.clone()) }
+    }
+    .None
+}
+
+/// The row after `current`, or before it, that is not a separator. It wraps at the ends.
+priv fn step_row(count: u64, current: Option<u64>, down: bool, is_item: |u64| -> bool) -> Option<u64> {
+    if count == 0u64 { return .None }
+    let at = current ?? (if down { count - 1u64 } else { 0u64 })
+    for _ in 0..count {
+        at = (if down { at + 1u64 } else { at + count - 1u64 }) % count
+        if is_item(at) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn step_menu(s: TrackMenuState, down: bool) -> Option<u64> {
+    let rows = menu_rows(s)
+    step_row(rows.len(), s.highlighted, down, |i| !(rows[i] is .Separator))
+}
+
+priv fn step_submenu(s: TrackMenuState, down: bool) -> Option<u64> {
+    let rows = submenu_rows(s)
+    step_row(rows.len(), s.submenu_highlighted, down, |i| !(rows[i] is .Separator))
+}

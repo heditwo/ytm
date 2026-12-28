@@ -16,135 +16,92 @@ priv struct AlbumDetails {
     video_rows: Vec<bool>
 }
 
-priv fn path_in(v: std.json.Value, keys: [str]) -> Option<view std.json.Value> {
-    let at: view std.json.Value = v
-    for key in keys {
-        let .Some(next) = field(at, key) else { return .None }
-        at = next
-    }
-    .Some(at)
-}
+priv const VIDEO_KIND: [str; 9] = [
+    "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint",
+    "watchEndpoint", "watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig", "musicVideoType",
+]
 
-priv fn music_video_type(item: std.json.Value) -> str {
-    let keys: [str; 9] = [
-        "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint",
-        "watchEndpoint", "watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig", "musicVideoType",
-    ]
-    if path_in(item, keys) is .Some(v) { str_of(v) } else { "" }
-}
-
-priv fn is_video_row(item: std.json.Value) -> bool {
-    let kind = music_video_type(item)
+priv fn is_video_row(row: std.json.Pull) -> bool fails { std.json.Bad } {
+    let kind = string_on_path(row, VIDEO_KIND)?
     kind.len() > 0 && kind != "MUSIC_VIDEO_TYPE_ATV"
 }
 
-priv fn album_rows(root: std.json.Value) -> Vec<AlbumRow> {
+priv fn album_rows(root: std.json.Pull) -> Vec<AlbumRow> fails { std.json.Bad } {
     let out: Vec<AlbumRow> = []
-    let items: Option<view std.json.Value> = if find_track_shelf(root) is .Some(shelf) { field(shelf, "contents") } else { appended_items(root) }
-    let .Some(list) = items else { return out }
-    for i in 0..std.json.Value.len(list) {
-        let .Some(item) = element(list, i) else { continue }
-        let .Some(ri) = field(item, "musicResponsiveListItemRenderer") else { continue }
-        if parse_responsive_track(ri) is .Some(track) {
-            out.push(AlbumRow { track: track, is_video: is_video_row(ri) })
-        }
+    let .Some(items) = track_list(root)? else { return out }
+    if !seek_items(mut items)? { return out }
+    let inside = false
+    while next_item(mut items, mut inside)? {
+        let .Some(at) = field(items, "musicResponsiveListItemRenderer")? else { continue }
+        let is_video = is_video_row(at)?
+        if row_track(read_row(mut at)?) is .Some(track) { out.push(AlbumRow { track: track, is_video: is_video }) }
     }
     out
-}
-
-priv fn appended_items(root: std.json.Value) -> Option<view std.json.Value> {
-    let .Some(append) = appended_action(root) else { return .None }
-    field(append, "continuationItems")
-}
-
-/// Newer continuations arrive as an `appendContinuationItemsAction` instead of a shelf.
-priv fn appended_action(root: std.json.Value) -> Option<view std.json.Value> {
-    let .Some(actions) = field(root, "onResponseReceivedActions") else { return .None }
-    for i in 0..std.json.Value.len(actions) {
-        let .Some(action) = element(actions, i) else { continue }
-        if field(action, "appendContinuationItemsAction") is .Some(append) {
-            return .Some(append)
-        }
-    }
-    .None
-}
-
-priv fn rows_continuation(root: std.json.Value) -> Option<str> {
-    if find_track_shelf(root) is .Some(shelf) { return container_continuation(shelf) }
-    if appended_items(root) is .Some(items) { return trailing_continuation(items) }
-    .None
 }
 
 /// Artists of a byline, with or without a channel link; conjunctions sit at odd positions.
-priv fn byline_artists(v: std.json.Value) -> Vec<ytm.model.ArtistLink> {
+priv fn byline_artists(byline: std.json.Pull) -> Vec<ytm.model.ArtistLink> fails { std.json.Bad } {
     let out: Vec<ytm.model.ArtistLink> = []
-    let .Some(runs) = field(v, "runs") else { return out }
-    for i in 0..std.json.Value.len(runs) {
-        let .Some(run) = element(runs, i) else { continue }
-        let name = (field_str(run, "text") ?? "").trim()
+    let .Some(runs) = field(byline, "runs")? else { return out }
+    let is_conjunction = true
+    let inside = false
+    while next_item(mut runs, mut inside)? {
+        is_conjunction = !is_conjunction
+        let name = (string_in(runs, "text")? ?? "").trim()
         if name.len() == 0 { continue }
-        let id: Option<str> = if path_in(run, ["navigationEndpoint", "browseEndpoint", "browseId"]) is .Some(b) { .Some(str_of(b)) } else { .None }
-        if id is .None && i % 2 == 1 { continue }
-        out.push(ytm.model.ArtistLink { id: id, name: name })
+        let id = path_in(runs, ["navigationEndpoint", "browseEndpoint", "browseId"])?
+        if id is .None && is_conjunction { continue }
+        out.push(ytm.model.ArtistLink { id: if id is .Some(at) { string_at(at)? } else { .None }, name: name.clone() })
     }
     out
 }
 
-priv fn join_artists(links: Vec<ytm.model.ArtistLink>) -> str {
-    let out = ""
-    for l in links {
-        if out.len() > 0 { out.push(", ") }
-        out.push(l.name)
-    }
-    out
-}
-
-priv fn album_playlist_id(root: std.json.Value, header: std.json.Value) -> Option<str> {
-    if path_in(root, ["microformat", "microformatDataRenderer", "urlCanonical"]) is .Some(url) {
-        let p = std.text.split_once(str_of(url), "playlist?list=") catch { NotFound {} => std.text.Pair { before: "", after: "" } }
-        if p.after.len() > 0 { return .Some(p.after.clone()) }
-    }
-    let .Some(buttons) = field(header, "buttons") else { return .None }
-    for i in 0..std.json.Value.len(buttons) {
-        let .Some(button) = element(buttons, i) else { continue }
-        if path_in(button, ["musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "playlistId"]) is .Some(id) {
-            if str_of(id).len() > 0 { return .Some(str_of(id)) }
-        }
+priv fn album_playlist_id(root: std.json.Pull, header: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    let url = string_on_path(root, ["microformat", "microformatDataRenderer", "urlCanonical"])?
+    let parts = std.text.split_once(url, "playlist?list=") catch { NotFound {} => std.text.Pair { before: "", after: "" } }
+    if parts.after.len() > 0 { return .Some(parts.after.clone()) }
+    let .Some(buttons) = field(header, "buttons")? else { return .None }
+    let inside = false
+    while next_item(mut buttons, mut inside)? {
+        let id = string_on_path(buttons, ["musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "playlistId"])?
+        if id.len() > 0 { return .Some(id) }
     }
     .None
 }
 
-/// "14 songs • 1 hour" -> 14.
-priv fn leading_count(text: str) -> u64 {
-    let digits = ""
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b >= 48u8 && b <= 57u8 { digits.push_byte(b & 127u8) } else if b != 44u8 { break }
-    }
-    parse_u64_opt(digits) ?? 0
+priv fn read_album_details(root: std.json.Pull) -> Option<AlbumDetails> fails { std.json.Bad } {
+    let .Some(header) = page_header(root)? else { return .None }
+    let artists: Vec<ytm.model.ArtistLink> = if field(header, "straplineTextOne")? is .Some(byline) { byline_artists(byline)? } else { [] }
+    let video_rows: Vec<bool> = []
+    for row in album_rows(root)? { video_rows.push(row.is_video) }
+    .Some(AlbumDetails {
+        artists: artists,
+        playlist_id: album_playlist_id(root, header)?,
+        track_count: leading_count(text_in(header, "secondSubtitle")?),
+        video_rows: video_rows,
+    })
 }
 
-priv fn album_details(root: std.json.Value) -> Option<AlbumDetails> {
-    let .Some(header) = root_header(root) else { return .None }
-    let artists: Vec<ytm.model.ArtistLink> = if field(header, "straplineTextOne") is .Some(line) { byline_artists(line) } else { [] }
-    let count = if field(header, "secondSubtitle") is .Some(sub) { leading_count(text_runs(sub)) } else { 0 }
-    let video_rows: Vec<bool> = []
-    for row in album_rows(root) { video_rows.push(row.is_video) }
-    .Some(AlbumDetails { artists: artists, playlist_id: album_playlist_id(root, header), track_count: count, video_rows: video_rows })
+priv fn album_details(text: str) -> Option<AlbumDetails> fails { Error } {
+    read_album_details(open_json(text)?) catch { _ => fail bad_json() }
+}
+
+/// The songs of a page of the album's playlist, and the token of the next page.
+priv fn read_playlist_rows(root: std.json.Pull) -> (Vec<AlbumRow>, Option<str>) fails { std.json.Bad } {
+    let token: Option<str> = if track_list(root)? is .Some(list) { next_page_token(list)? } else { .None }
+    (album_rows(root)?, token)
 }
 
 priv fn album_playlist_rows(playlist_id: str, want: u64, session: Option<ytm.auth.Session>) -> Vec<AlbumRow> needs { http.Client, std.sys.Clock } fails { Error } {
     let out: Vec<AlbumRow> = []
-    let reply = request_full("browse", browse_body_id("VL${playlist_id}"), session)?
-    let pages = 1u64
+    let reply = browse("VL${playlist_id}", session)?
+    let pages: u64 = 1
     loop {
-        let root = parse_json(reply.text)?
-        let rows = album_rows(root)
-        if rows.len() == 0 { break }
+        let (rows, token) = read_playlist_rows(open_json(reply.text)?) catch { _ => fail bad_json() }
         for row in rows { out.push(AlbumRow { track: row.track.clone(), is_video: row.is_video }) }
-        if out.len() >= want || pages >= ALBUM_PLAYLIST_PAGES { break }
-        let .Some(token) = rows_continuation(root) else { break }
-        reply = request_full("browse", browse_body_continuation(token), session)?
+        if rows.len() == 0 || out.len() >= want || pages >= ALBUM_PLAYLIST_PAGES { break }
+        let .Some(next) = token else { break }
+        reply = browse_more(next, session)?
         pages += 1
     }
     out
@@ -168,25 +125,25 @@ priv fn merge_album_playlist(mut tracks: Vec<ytm.model.Track>, video_rows: Vec<b
 /// Album rows leave out what the header says: the album, its cover and its artists.
 priv fn fill_album_tracks(mut page: CollectionPage, id: str) {
     let artists = join_artists(page.artists)
-    for i in 0..page.tracks.len() {
-        page.tracks[i].album = .Some(page.title.clone())
-        page.tracks[i].album_id = .Some(id.clone())
-        if page.tracks[i].artists.len() == 0 {
-            page.tracks[i].artists = artists.clone()
-            page.tracks[i].artist_links = page.artists.clone()
+    for track in mut page.tracks {
+        track.album = .Some(page.title.clone())
+        track.album_id = .Some(id.clone())
+        if track.artists.len() == 0 {
+            track.artists = artists.clone()
+            track.artist_links = page.artists.clone()
         }
     }
 }
 
 priv fn complete_album(mut result: CollectionResult, text: str, id: str, session: Option<ytm.auth.Session>) needs { http.Client, std.sys.Clock } fails { Error } {
-    let root = parse_json(text)?
-    let .Some(details) = album_details(root) else { return }
+    let .Some(details) = album_details(text)? else { return }
     result.page.artists = details.artists.clone()
-    let has_video = false
-    for v in details.video_rows { if v { has_video = true } }
     if details.playlist_id is .Some(playlist_id) {
-        if has_video || result.page.tracks.len() < details.track_count {
-            let rows = album_playlist_rows(playlist_id, details.track_count, session) catch { _ => [] }
+        if details.video_rows.contains(true) || result.page.tracks.len() < details.track_count {
+            let rows = album_playlist_rows(playlist_id, details.track_count, session) catch {
+                Error.Transport { .. } | Error.Status { .. } | Error.Parse { .. } => [],
+                err => fail err,
+            }
             merge_album_playlist(mut result.page.tracks, details.video_rows, rows)
             result.continuation = .None
         }

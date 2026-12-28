@@ -56,7 +56,7 @@ priv fn roll_back(done: Vec<Replaced>) needs { std.sys.Fs } {
 priv fn free_old_name(dest: str) -> str needs { std.sys.Fs } {
     for n in 1u64..10u64 {
         let old = if n == 1u64 { "$dest$OLD_SUFFIX" } else { "$dest.${n - 1u64}$OLD_SUFFIX" }
-        let free = try { ytm.auth.remove_if_exists(old)?; true } catch { std.sys.IoError { .. } => false }
+        let free = try { ytm.platform.remove_if_exists(old)?; true } catch { std.sys.IoError { .. } => false }
         if free { return old }
     }
     "$dest$OLD_SUFFIX"
@@ -151,7 +151,7 @@ pub fn install_windows_archive(tar: str, archive: str, dir: str) needs { std.sys
 
 /// The bsdtar that ships with Windows 10 1803 and later.
 priv fn windows_tar() -> str needs { std.sys.Env } {
-    std.path.join(ytm.auth.env_dir("SystemRoot") ?? "C:/Windows", "System32/tar.exe")
+    std.path.join(ytm.platform.env_dir("SystemRoot") ?? "C:/Windows", "System32/tar.exe")
 }
 
 /// `NAME` for `NAME.old` and `NAME.1.old`; None for other names.
@@ -183,10 +183,10 @@ pub fn cleanup_old_files(dir: str) -> bool needs { std.sys.Fs } {
 
 /// Like `cleanup_old_files` for the installed app, which starts while the version it replaced still
 /// closes: tries again for ten seconds, and leaves the rest to the next start.
-pub fn finish_update() needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn finish_update() needs { ytm.platform.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !(std.os.target() is .Windows) { return }
     refresh_uninstall_version()
-    let dir = ytm.auth.exe_dir() ?? return
+    let dir = ytm.platform.exe_dir() ?? return
     for _ in 0u64..100u64 {
         if cleanup_old_files(dir) { return }
         std.sys.Clock.sleep(std.time.millis(100))

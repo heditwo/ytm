@@ -1,0 +1,10 @@
+namespace ytm
+
+test "nav clears query and switches page" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Nav { page: .Settings }, mut cmds)
+    assert s.page is .Settings
+    assert s.query.is_empty()
+    assert s.results is .None
+}

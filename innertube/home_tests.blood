@@ -1,0 +1,60 @@
+namespace ytm.innertube
+
+test "parses home fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/home.json")?
+        let shelves = parse_home_page(text)?.shelves
+        assert shelves.len() == 2
+        assert shelves[0].title == "Song mixes"
+        assert shelves[0].items.len() == 20
+        assert shelves[1].title == "Throwbacks"
+        assert shelves[1].items.len() == 10
+        if shelves[0].items[0] is .Song { track } {
+            assert track.id == "fRyhqobl0sk"
+            assert track.title == "All I Want for Christmas Is You"
+            assert track.artists == "Mariah Carey"
+        } else {
+            assert false
+        }
+        if shelves[1].items[0] is .Coll { collection } {
+            assert collection.title.starts_with("The Hits: '80s")
+            assert collection.kind == .Mix
+        } else {
+            assert false
+        }
+    }
+}
+
+test "signed-in meta exposes cookies and logged_in" {
+    let headers = http.ClientHeaders.new()
+    headers.set("set-cookie", "SID=new; Path=/; Domain=.youtube.com")?
+    let body = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
+        status: 200u16,
+        headers: headers,
+        body: std.bytes.of_str(body),
+    })
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let session = ytm.auth.Session { cookie_header: "SID=old", sapisid: .Some("secret"), auth_user: .Some("0") }
+        let (page, meta) = home_page_with_meta(.Some(session), .None, .None)?
+        assert page.shelves.len() == 0
+        assert meta.set_cookies.len() == 1
+        assert meta.set_cookies[0] == "SID=new; Path=/; Domain=.youtube.com"
+        assert meta.logged_in is .Some(false)
+    }
+}
+
+test "parses home page continuation and visitor" {
+    provide { std.sys.SystemFs } {
+        let page = parse_home_page(read_fixture("home.json")?)?
+        assert page.shelves.len() == 2
+        assert page.continuation is .Some(t) && t.len() > 10
+        assert page.visitor is .Some("FAKE")
+        let more = parse_home_page(read_fixture("home_cont.json")?)?
+        assert more.shelves.len() == 3
+        assert more.shelves[0].title.len() > 0
+        assert more.shelves[0].items.len() == 4
+        assert more.continuation is .Some(_)
+        assert more.visitor is .None
+    }
+}

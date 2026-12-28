@@ -1,0 +1,38 @@
+/// Jobs that find and install a new version of ytm.
+namespace ytm
+
+/// The newer release that this copy of ytm can install. Tells the UI when there is none.
+priv fn installable_release(results: std.sync.Channel<Msg>) -> Option<ytm.system.Release> needs { ytm.platform.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found = try { ytm.system.check_latest()? } catch {
+        ytm.system.UpdateError { message } => {
+            tell(results, Msg.UpdateFailed { message: message })
+            return .None
+        }
+    }
+    let .Some(release) = found else {
+        tell(results, Msg.UpdateNone)
+        return .None
+    }
+    if ytm.system.current_install_mode() is ytm.system.InstallMode.NotifyOnly {
+        tell(results, Msg.UpdateNotifyOnly { version: release.version.clone(), notes_url: release.notes_url.clone() })
+        return .None
+    }
+    .Some(release)
+}
+
+priv fn run_check_updates(results: std.sync.Channel<Msg>) needs { ytm.platform.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    ytm.system.finish_update()
+    let .Some(release) = installable_release(results) else { return }
+    tell(results, Msg.UpdateAvailable { version: release.version.clone(), notes_url: release.notes_url.clone() })
+}
+
+priv fn run_install_update(results: std.sync.Channel<Msg>) needs { ytm.platform.Native, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(release) = installable_release(results) else { return }
+    let .Some(exe) = ytm.platform.exe_path() else {
+        return tell(results, Msg.UpdateFailed { message: "Couldn’t find the ytm executable" })
+    }
+    ytm.system.download_and_install(release, exe) catch {
+        ytm.system.UpdateError { message } => return tell(results, Msg.UpdateFailed { message: message }),
+    }
+    tell(results, Msg.UpdateReady { version: release.version.clone(), notes_url: release.notes_url.clone() })
+}

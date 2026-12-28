@@ -1,0 +1,63 @@
+namespace ytm
+
+test "playing a song replaces the queue" {
+    let s = fixtures.demo_scene()
+    let track = s.playback.queue[4].clone()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayTrack { track }, mut cmds)
+    assert s.playback.current is .Some(0u64)
+    assert s.playback.queue.len() == 1u64
+    assert !s.playback.paused
+    assert s.playback.elapsed == 0.0
+    assert s.playback.duration == 301.0
+}
+
+test "playing a new song sets its duration" {
+    let s = fixtures.home_scene()
+    let track = ytm.model.Track {
+        id: "z"
+        title: "New Song"
+        artists: "Someone"
+        duration: .Some(200u32)
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayTrack { track }, mut cmds)
+    assert s.playback.queue.len() == 1u64
+    assert s.playback.current is .Some(0u64)
+    assert s.playback.duration == 200.0
+}
+
+test "track ended advances and last track stops" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.TrackEnded, mut cmds)
+    assert s.playback.current is .Some(2u64)
+    let n = s.playback.queue.len()
+    on(mut s, Msg.PlayAt { index: n - 1u64 }, mut cmds)
+    on(mut s, Msg.TrackEnded, mut cmds)
+    assert s.playback.paused
+    let last = s.playback.current
+    match last {
+        .Some(idx) => assert idx == n - 1u64
+        .None => assert false
+    }
+}
+
+test "clear queue empties playback" {
+    let s = fixtures.demo_scene()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.ClearQueue, mut cmds)
+    assert s.playback.queue.is_empty()
+    assert s.playback.current is .None
+}
+
+test "removing the playing song from the queue stops it" {
+    let s = editing()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.PlayCollectionAt { index: 1u64 }, mut cmds)
+    on(mut s, Msg.RemoveFromQueue { index: 0u64 }, mut cmds)
+    assert s.playback.current is .Some(0u64)
+    on(mut s, Msg.RemoveFromQueue { index: 0u64 }, mut cmds)
+    assert s.playback.current is .None
+    assert s.playback.queue.len() == 2u64
+}

@@ -1,0 +1,308 @@
+diff --git a/vendor/ui/motion_shape_skip_tests.blood b/vendor/ui/motion_shape_skip_tests.blood
+new file mode 100644
+index 0000000000..12dcca0b39
+--- /dev/null
++++ b/vendor/ui/motion_shape_skip_tests.blood
+@@ -0,0 +1,170 @@
++namespace ui.motion_shape_skip_tests
++
++@derive(Eq, Show, Copy)
++priv enum Msg { Noop, Move, Hot }
++
++@derive(Copy)
++priv struct App { moved: bool = false, hot: bool = false }
++
++priv fn draw(s: App, mut v: ui.View<Msg>) {
++    let spring = ui.motion.Spring { duration: 0.5, bounce: 0.0 }
++    let fill = if s.hot { ui.Color.srgb(220, 40, 40, 1.0) } else { ui.Color.srgb(40, 80, 200, 1.0) }
++    let radius = if s.hot { 12.0 } else { 4.0 }
++    let st = v.style(ui.Style {
++        animate: true
++        transition: .Curve(spring)
++        bg: .Some(fill)
++        radius
++    })
++    v.col("root", ui.Box { w: .Fixed(240.0), h: .Fixed(180.0) }, |mut v| {
++        if s.moved { v.spacer("lead", .Fixed(20.0), .Fixed(60.0)) }
++        v.col("card", ui.Box { style: st, w: .Fixed(40.0), h: .Fixed(20.0) }, |mut _v| {})
++    })
++}
++
++priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
++    match msg {
++        .Noop => {}
++        .Move => { s.moved = true }
++        .Hot => { s.hot = true }
++    }
++    cmds
++}
++
++const FRAME_NS: u64 = 16666667u64
++
++priv fn frame(mut w: ui.Scene<Msg>, mut app: App, mut sh: ui.FakeShell, t_ns: u64) -> ui.engine.FrameKind {
++    w.input_with(mut app, ui.Input.Tick { now_ns: t_ns }, draw, on)
++    w.step_with(app, mut sh, ui.OutlineText {}, draw)
++}
++
++test "motion_shape_sig tracks layout, snap, shares, and interned styles including private-tail replacement" {
++    let d = ui.engine.Decl.new(8u64)
++    let l = ui.engine.Laid.new(8u64)
++    let root = ui.key("root")
++    let card = root.child("card")
++    d.id.push(root)
++    d.parent.push(ui.NO_NODE)
++    d.end.push(2u32)
++    d.style.push(0u32)
++    d.snap.push(false)
++    l.target.push(ui.Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 })
++    d.id.push(card)
++    d.parent.push(0u32)
++    d.end.push(2u32)
++    d.style.push(0u32)
++    d.snap.push(false)
++    l.target.push(ui.Rect { x: 0.0, y: 20.0, w: 40.0, h: 20.0 })
++
++    let sig0 = ui.engine.motion_shape_sig(d, l)
++    assert sig0 != 0u64 && ui.engine.motion_shape_sig(d, l) == sig0
++
++    l.target[1u64].y = 40.0
++    let sig_move = ui.engine.motion_shape_sig(d, l)
++    assert sig_move != sig0
++    l.target[1u64].y = 20.0
++    assert ui.engine.motion_shape_sig(d, l) == sig0
++
++    d.snap[1u64] = true
++    assert ui.engine.motion_shape_sig(d, l) != sig0
++    d.snap[1u64] = false
++
++    let old_id = d.id[1u64]
++    d.id[1u64] = root.child("other")
++    assert ui.engine.motion_shape_sig(d, l) != sig0
++    d.id[1u64] = old_id
++
++    d.shares.push(ui.engine.Share { node: 1u32, tag: ui.key("pick") })
++    assert ui.engine.motion_shape_sig(d, l) != sig0
++    d.shares.clear()
++    assert ui.engine.motion_shape_sig(d, l) == sig0
++
++    let h0 = d.style_hash
++    assert h0 == ui.Style.plain().hash()
++    let red = ui.Style {
++        bg: .Some(ui.Color.srgb(220, 40, 40, 1.0))
++        radius: 8.0
++        opacity: 0.75
++    }
++    let blue = ui.Style {
++        bg: .Some(ui.Color.srgb(40, 80, 200, 1.0))
++        radius: 4.0
++        opacity: 0.5
++    }
++    let slot_red = d.intern_style(1u32, red)
++    assert slot_red == 1u32 && d.styles.len() == 2u64 && d.style_hash == (h0 ^ red.hash())
++    assert d.intern_style(1u32, red) == slot_red && d.style_hash == (h0 ^ red.hash())
++    d.style[1u64] = slot_red
++    let sig_red = ui.engine.motion_shape_sig(d, l)
++    assert sig_red != sig0
++
++    let slot_blue = d.intern_style(1u32, blue)
++    assert slot_blue == 1u32 && d.styles.len() == 2u64 && d.style_hash == (h0 ^ blue.hash())
++    d.style[1u64] = slot_blue
++    let sig_blue = ui.engine.motion_shape_sig(d, l)
++    assert sig_blue != sig0 && sig_blue != sig_red
++
++    let slot_plain = d.intern_style(1u32, ui.Style.plain())
++    assert slot_plain == 0u32 && d.styles.len() == 1u64 && d.style_hash == h0
++    d.style[1u64] = slot_plain
++    assert ui.engine.motion_shape_sig(d, l) == sig0
++
++    let emptied = ui.engine.Decl.new(4u64)
++    emptied.intern_style(ui.NO_NODE, red)
++    assert emptied.style_hash != h0
++    emptied.clear()
++    assert emptied.styles.len() == 1u64 && emptied.style_hash == h0
++
++    let sh = ui.engine.Shown.new(4u64)
++    sh.shape_sig = 123u64
++    sh.clear()
++    assert sh.shape_sig == 0u64
++}
++
++test "unchanged message rebuild keeps shape signature and starts no tracks while layout and style changes still animate" {
++    let card = ui.key("root").child("card")
++    let app = App {}
++    let w = ui.Scene.open<Msg>(64u64, 300.0, 260.0)
++    let sh = ui.FakeShell {}
++    let _ = w.prefer(.Full)
++    let _ = frame(mut w, mut app, mut sh, FRAME_NS)
++    let sig0 = w.slab.shown.shape_sig
++    assert sig0 != 0u64 && sig0 == ui.engine.motion_shape_sig(w.slab.v.decl, w.slab.laid)
++    assert w.motion.items.len() == 0u64 && w.motion.dups.len() == 0u64
++
++    ui.dispatch_with(mut w, mut app, Msg.Noop, draw, on)
++    let noop_kind = frame(mut w, mut app, mut sh, FRAME_NS * 2u64)
++    assert noop_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
++    assert w.slab.shown.shape_sig == sig0 && w.motion.items.len() == 0u64
++    assert w.motion.dups.len() == 0u64
++
++    ui.dispatch_with(mut w, mut app, Msg.Move, draw, on)
++    let move_kind = frame(mut w, mut app, mut sh, FRAME_NS * 3u64)
++    assert move_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
++    assert w.slab.shown.shape_sig != sig0
++    assert w.motion.has_track(card, ui.Prop.Y)
++    let mid_move = FRAME_NS * 3u64 + 50_000_000u64
++    assert w.motion.at(card, ui.Prop.Y, mid_move).x < 0.0
++
++    let app2 = App {}
++    let w2 = ui.Scene.open<Msg>(64u64, 300.0, 260.0)
++    let sh2 = ui.FakeShell {}
++    let _ = w2.prefer(.Full)
++    let _ = frame(mut w2, mut app2, mut sh2, FRAME_NS)
++    let sig_plain = w2.slab.shown.shape_sig
++    let ix = w2.slab.shown.find(card) ?? 0u64
++    let laid_before = w2.slab.laid.target[ix]
++
++    ui.dispatch_with(mut w2, mut app2, Msg.Hot, draw, on)
++    let hot_kind = frame(mut w2, mut app2, mut sh2, FRAME_NS * 2u64)
++    assert hot_kind is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
++    assert w2.slab.shown.shape_sig != sig_plain
++    assert w2.slab.laid.target[ix] == laid_before
++    assert w2.motion.has_track(card, ui.Prop.Radius)
++    assert w2.motion.has_track(card, ui.Prop.Red)
++
++    let mid_hot = FRAME_NS * 2u64 + 100_000_000u64
++    let _ = frame(mut w2, mut app2, mut sh2, mid_hot)
++    let sty = w2.slab.shown.style[w2.slab.shown.find(card) ?? 0u64]
++    assert sty.radius > 4.0 && sty.radius < 12.0
++}
+diff --git a/vendor/ui/routing/projection.blood b/vendor/ui/routing/projection.blood
+index 12b468f34b..013a50498d 100644
+--- a/vendor/ui/routing/projection.blood
++++ b/vendor/ui/routing/projection.blood
+@@ -339,10 +339,18 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
+     let instant = motion.pref is .Instant && motion.items.len() == 0 && motion.handoffs.len() == 0
+         && prev.exiting_from.to_u64() == prev.id.len()
+     let animate = !instant && kind == ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
++    let shape = ui.engine.motion_shape_sig(decl, laid)
++    let same_shape = animate
++        && motion.items.len() == 0u64 && motion.handoffs.len() == 0u64
++        && !motion.morph.pending
++        && prev.exiting_from.to_u64() == prev.id.len()
++        && prev.fade_exit_count == 0u64
++        && shape != 0u64 && prev.shape_sig == shape
+     // Viewport rebuilds do not call start_tracks; dropping live tracks for `.Snap` nodes there is a follow-up.
+-    if animate { ui.engine.start_tracks(decl, laid, prev, mut motion, t_ns) }
+-    else { motion.revive_returning(decl, prev) }
++    if animate && !same_shape { ui.engine.start_tracks(decl, laid, prev, mut motion, t_ns) }
++    else if !animate { motion.revive_returning(decl, prev) }
+     shown.clear()
++    shown.shape_sig = shape
+     shown.cell_medium = laid.is_cell_medium()
+     let show_focus = focus_is_visible(decl, eph)
+     shown.focus_visible = show_focus
+diff --git a/vendor/ui/slab/motion.blood b/vendor/ui/slab/motion.blood
+index dd89d872e0..43dacff94e 100644
+--- a/vendor/ui/slab/motion.blood
++++ b/vendor/ui/slab/motion.blood
+@@ -702,6 +702,37 @@ priv fn ancestor_alpha_pose(decl: ui.engine.Decl, t: ui.engine.Tracks, node: u32
+     }
+ }
+ 
++/// Fingerprint of the declaration and layout inputs that drive FLIP/style track starts.
++@budget(max_heap_allocs: 0)
++pub fn motion_shape_sig(decl: ui.engine.Decl, laid: ui.engine.Laid) -> u64 {
++    let n = decl.len()
++    let h = std.hash.mix64(std.hash.FNV_BASIS ^ n)
++    h = std.hash.mix64(h ^ decl.style_hash)
++    h = std.hash.mix64(h ^ (decl.styles.len() << 1u64) ^ (decl.shares.len() << 33u64))
++    let i = 0u64
++    while i < n {
++        let p = decl.parent[i]
++        let st = decl.style[i].to_u64() | (if decl.snap[i] { 1u64 << 32u64 } else { 0u64 })
++        let pe = p.to_u64() | (decl.end[i].to_u64() << 32u64)
++        let v = decl.id[i].bits
++            ^ st.rotate_left(11u64)
++            ^ pe.rotate_left(29u64)
++        if i < laid.target.len() {
++            let r = laid.target[i]
++            let xy = r.x.to_bits().to_u64() | (r.y.to_bits().to_u64() << 32u64)
++            let wh = r.w.to_bits().to_u64() | (r.h.to_bits().to_u64() << 32u64)
++            h = std.hash.mix64(h ^ v ^ xy.rotate_left(43u64) ^ wh.rotate_left(23u64))
++        } else {
++            h = std.hash.mix64(h ^ v)
++        }
++        i = i + 1u64
++    }
++    for s in decl.shares {
++        h = std.hash.mix64(h ^ (s.node.to_u64() | (s.tag.bits << 32u64)))
++    }
++    h
++}
++
+ /// The tracks a message's new layout starts at `t_ns`. FLIP: a node whose target moved leaves
+ /// from where `prev` showed it with its velocity kept, translating only; a ghost that came back
+ /// fades back in; a new node fades in, or grows out of its shared tag's last holder.
+diff --git a/vendor/ui/slab/slab.blood b/vendor/ui/slab/slab.blood
+index d65080d55f..14eb2806e0 100644
+--- a/vendor/ui/slab/slab.blood
++++ b/vendor/ui/slab/slab.blood
+@@ -769,6 +769,8 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     if node != NO_SLOT && d.palette.tail_node == node && node.to_u64() + 1 == d.len() {
+         d.palette.buckets[d.palette.tail_bucket].gen = 0
+         d.palette.tail_node = NO_SLOT
++        let removed = d.styles[d.styles.len() - 1]
++        d.style_hash = d.style_hash ^ removed.hash()
+         d.styles.truncate(d.styles.len() - 1)
+         d.palette_gen = d.palette_gen.wrapping_add(1u64)
+     }
+@@ -786,6 +788,7 @@ pub fn Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32 {
+     }
+     let slot = d.styles.len().to_u32()
+     d.styles.push(s)
++    d.style_hash = d.style_hash ^ s.hash()
+     if s.overlay { d.has_overlay = true }
+     d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
+     d.palette.tail_node = node
+@@ -911,6 +914,9 @@ pub struct Decl {
+     /// Monotonic wrapping counter incremented whenever `Decl.intern_style` mutates `styles`
+     /// (including private-tail truncation/reuse); intentionally never reset by `Decl.clear`.
+     palette_gen: u64 = 0u64
++    /// XOR of the unique interned style content hashes in this declaration, updated in O(1) on
++    /// insert/tail-truncate so motion shape checks detect style changes without rehashing fields.
++    style_hash: u64 = 0u64
+     /// Each canvas box this frame declared, and the strokes its painter emitted.
+     canvases: Vec<ui.canvas.Rec>
+     strokes: Vec<ui.engine.StrokeInst>
+@@ -995,6 +1001,7 @@ pub fn Decl.new(cap: u64) -> ui.engine.Decl {
+         sprung: Vec.with_capacity(cap)
+         owner_gen: Vec.with_capacity(cap)
+         palette: StyleIndex.new(styles_cap)
++        style_hash: ui.Style.plain().hash()
+         styles
+     }
+ }
+@@ -1109,6 +1116,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.sprung.clear()
+     d.owner_gen.clear()
+     d.styles.push(ui.Style.plain())
++    d.style_hash = ui.Style.plain().hash()
+ }
+ 
+ /// Phase 2: each node's natural size, the rect layout gave it, and its first baseline below its
+@@ -1278,6 +1286,9 @@ pub struct Shown {
+     fade_bytes_cap: u64 = 0u64
+     ghost_payload_cap: u64 = 0u64
+     exiting_from: u32
++    /// Hash of ids, layout targets, styles, topology, and shares from the declaration that built
++    /// this pose, so an unchanged message rebuild can reuse the existing motion tracks.
++    shape_sig: u64 = 0u64
+     /// Count of live rows in `0..exiting_from` carrying `fade_exit` on ghost-eligible kinds.
+     fade_exit_count: u64 = 0u64
+     focus_anchor: u32 = ui.NO_NODE
+@@ -1364,6 +1375,7 @@ pub fn Shown.clear(mut s: ui.engine.Shown) {
+     s.bounds_settled = false
+     s.cell_medium = false
+     s.exiting_from = 0u32
++    s.shape_sig = 0u64
+     s.fade_exit_count = 0u64
+ }
+ 

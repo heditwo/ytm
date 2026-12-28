@@ -1,0 +1,61 @@
+namespace ytm
+
+fn on_open_genre(mut s: AppState, id: str, title: str) {
+    push_history(mut s)
+    s.page = .Genre
+    s.query = ""
+    s.genre_id = id.clone()
+    s.genre_title = title.clone()
+    s.genre_shelves.clear()
+    s.genre_loaded = false
+    s.menu = .None
+    if s.live { request_genre(mut s) }
+}
+
+fn on_explore_loaded(mut s: AppState, seq: u64, move shelves: Vec<ytm.model.Shelf>, move genres: Vec<ytm.model.Genre>) {
+    if seq != s.explore_seq { return }
+    s.explore_shelves = move shelves
+    s.explore_genres = move genres
+    s.explore_loaded = true
+    load_worked(mut s, .Explore)
+}
+
+fn on_explore_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.explore_seq { return }
+    s.explore_loaded = true
+    load_failed(mut s, .Explore, message)
+}
+
+fn on_genre_loaded(mut s: AppState, seq: u64, move shelves: Vec<ytm.model.Shelf>) {
+    if seq != s.explore_seq { return }
+    s.genre_shelves = move shelves
+    s.genre_loaded = true
+    load_worked(mut s, .Genre)
+}
+
+fn on_genre_failed(mut s: AppState, seq: u64, message: str) {
+    if seq != s.explore_seq { return }
+    s.genre_loaded = true
+    load_failed(mut s, .Genre, message)
+}
+
+fn on_explore_view(mut s: AppState, move m: ytm.views.explore.Msg) {
+    let st = explore_state(s)
+    let .Some(wanted) = ytm.views.explore.update(mut st, move m) else { return }
+    match wanted {
+        .OpenGenre { id, name } => on_open_genre(mut s, id, name),
+        .OpenCollection { id } => open_collection_by_id(mut s, id),
+        .PlayTrack { id } => on_play_track_id(mut s, id),
+    }
+}
+
+fn request_explore(mut s: AppState) {
+    if !s.live || s.explore_loaded { return }
+    s.explore_seq += 1u64
+    s.jobs.push(Job.Explore { seq: s.explore_seq, session: request_session(s) })
+}
+
+fn request_genre(mut s: AppState) {
+    s.explore_seq += 1u64
+    s.jobs.push(Job.Genre { seq: s.explore_seq, id: s.genre_id.clone(), session: request_session(s) })
+}

@@ -1,0 +1,15 @@
+namespace ytm.auth
+
+/// Private Chromium profile used during browser sign-in.
+pub fn sign_in_profile_dir() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.data_dir(), "sign-in-browser")
+}
+
+pub fn cookies_path() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.data_dir(), "cookies.txt")
+}
+
+/// Session, account and client state of Rust versions of ytm.
+pub fn rustypipe_cache_path() -> str needs { std.sys.Env } {
+    std.path.join(ytm.platform.data_dir(), "rustypipe_cache.json")
+}

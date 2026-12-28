@@ -1,0 +1,162 @@
+diff --git a/vendor/ui/gpu/abi.blood b/vendor/ui/gpu/abi.blood
+index 61ca332602..736b0768fe 100644
+--- a/vendor/ui/gpu/abi.blood
++++ b/vendor/ui/gpu/abi.blood
+@@ -684,6 +684,12 @@ namespace ui
+ @derive(Eq, Show, Copy)
+ pub struct ImageId { raw: u32 }
+ 
++pub const IMAGE_MASK: u32 = 0x40000000u32
++
++pub fn ImageId.mask(index: u32) -> ui.ImageId {
++    ui.ImageId { raw: ui.IMAGE_MASK | index }
++}
++
+ pub fn ImageId.none() -> ui.ImageId { ui.ImageId { raw: 0u32 } }
+ 
+ pub fn ImageId.is_none(id: ui.ImageId) -> bool { id.raw == 0u32 }
+@@ -898,7 +904,7 @@ priv fn half2(a: f32, b: f32) -> simd<f16, 2> {
+ 
+ /// `c` premultiplied by its alpha times `alpha_mul`.
+ @budget(max_heap_allocs: 0)
+-priv fn premul(c: ui.Color, alpha_mul: f32) -> simd<f16, 4> {
++fn premul(c: ui.Color, alpha_mul: f32) -> simd<f16, 4> {
+     let a: f32 = c.a * alpha_mul
+     half4(c.r * a, c.g * a, c.b * a, a)
+ }
+diff --git a/vendor/ui/gpu/encode.blood b/vendor/ui/gpu/encode.blood
+index 98e1b61fd5..087e7377ea 100644
+--- a/vendor/ui/gpu/encode.blood
++++ b/vendor/ui/gpu/encode.blood
+@@ -869,6 +869,11 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                     (clip, base_r)
+                 }
+                 let inst = ui.engine.image_inst(at, img_clip, im.image, flags, alpha)
++                if (inst.image & ui.IMAGE_MASK) != 0u32 {
++                    let state = paint_state(shown.state[node], shown.focus_visible)
++                    let ink = resolve_ink_color(shown.style[node], state) ?? ui.Color.clear()
++                    inst.tint = premul(ink, alpha)
++                }
+                 fb.images.push(apply_image_clip(inst, img_clip, img_r, mut fb))
+             }
+         }
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index ef6ae51481..8055dd9f90 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -39,6 +39,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
++#include "../ui_masks.h"
+ #include "../ui_builtin_fonts.h"
+ 
+ #define MAX_QUADS       4096u
+@@ -61,6 +62,7 @@ typedef struct {
+ } Image;
+ 
+ struct UiGpu {
++    UiMaskCache masks;
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+     WGPUInstance        instance;
+@@ -888,6 +890,7 @@ uint64_t ui_gpu_render_scene(
+     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
+     uint32_t in_n = base_i + ov_i;
++    ui_resolve_masks(g, &g->masks, g->imgs, in_n, g->scale);
+     ui_band_mask_or(base_mask, prim_base_mask);
+     ui_band_mask_or(ov_mask, prim_ov_mask);
+     if (base_i_max > base_max_band) base_max_band = base_i_max;
+diff --git a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+index c2ad605223..a9c8fee921 100644
+--- a/vendor/ui/win/d3d12_win.c
++++ b/vendor/ui/win/d3d12_win.c
+@@ -26,6 +26,7 @@
+ #endif
+ #include "ui_win.h"
+ #include "../ui_clips.h"
++#include "../ui_masks.h"
+ #include "shaders_dxil.inc"
+ 
+ #include <windows.h>
+@@ -454,6 +455,7 @@ typedef struct TexSlot {
+ } TexSlot;
+ 
+ struct UiGpu {
++    UiMaskCache masks;
+     UiWinShared                *shared;
+     uint64_t                    dev_gen;
+     UiWinSurface                surf;
+@@ -1417,6 +1419,7 @@ uint64_t ui_gpu_render(
+     ui_band_mask_or(base_mask, part_base_m);
+     ui_band_mask_or(ov_mask, part_ov_m);
+     uint32_t in_n = base_i + ov_i;
++    ui_resolve_masks(g, &g->masks, g->imgs, in_n, g->scale);
+ 
+     // 3. Partition triangles (base then overlay, band-sorted, dropping out-of-range clip slots).
+     uint32_t base_t = 0u, base_t_max = 0u, ov_t = 0u, ov_t_max = 0u;
+diff --git a/vendor/ui/ui_masks.h b/vendor/ui/ui_masks.h
+new file mode 100644
+index 0000000000..be9a78f8e0
+--- /dev/null
++++ b/vendor/ui/ui_masks.h
+@@ -0,0 +1,58 @@
++#ifndef UI_MASKS_H
++#define UI_MASKS_H
++
++#include <math.h>
++#include <stdlib.h>
++
++#define UI_IMAGE_MASK 0x40000000u
++
++static const uint8_t ui_masks[] = {
++#embed "../../assets/lucide/masks.bin"
++};
++
++typedef struct {
++    uint32_t textures[65];
++} UiMaskCache;
++
++static uint32_t ui_upload_masks(UiGpu *gpu, uint32_t size) {
++    const uint32_t count = ui_masks[0];
++    const uint32_t width = size * count;
++    const uint32_t pixels = width * size;
++    // Each preceding strip occupies count * side² bytes.
++    const uint32_t offset = 2u + count * (size - 1u) * size * (2u * size - 1u) / 6u;
++    if (offset + pixels > sizeof(ui_masks)) return 0;
++    uint8_t *rgba = malloc(pixels * 4u);
++    if (!rgba) return 0;
++    for (uint32_t i = 0; i < pixels; ++i) {
++        rgba[i * 4u] = rgba[i * 4u + 1u] = rgba[i * 4u + 2u] = 255;
++        rgba[i * 4u + 3u] = ui_masks[offset + i];
++    }
++    uint32_t id = ui_gpu_upload_image(gpu, 0, rgba, pixels * 4u, width, size);
++    free(rgba);
++    return id;
++}
++
++static void ui_resolve_masks(UiGpu *gpu, UiMaskCache *cache, ImageInst *images, uint32_t n, float scale) {
++    const uint32_t count = ui_masks[0];
++    const uint32_t max_size = ui_masks[1];
++    for (uint32_t i = 0; i < n; ++i) {
++        ImageInst *im = &images[i];
++        if ((im->image & 0xC0000000u) != UI_IMAGE_MASK) continue;
++        uint32_t index = im->image & ~UI_IMAGE_MASK;
++        im->image = 0;
++        if (index >= count || max_size == 0 || max_size >= 65) continue;
++        float side = roundf(im->rect[2] * scale);
++        if (!(side > 0) || !isfinite(side)) continue;
++        uint32_t size = (uint32_t)fminf(side, (float)max_size);
++        if (!cache->textures[size]) cache->textures[size] = ui_upload_masks(gpu, size);
++        im->image = cache->textures[size];
++        im->uv = (blood_f32x4){ (float)index / count, 0, (float)(index + 1u) / count, 1 };
++        for (int axis = 0; axis < 2; ++axis) {
++            float center = (im->rect[axis] + im->rect[axis + 2] * 0.5f) * scale;
++            im->rect[axis] = roundf(center - side * 0.5f) / scale;
++            im->rect[axis + 2] = side / scale;
++        }
++    }
++}
++
++#endif

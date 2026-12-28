@@ -1,0 +1,175 @@
+namespace ytm.views.settings
+
+priv const SLEEP_W: f32 = 416.0
+priv const SLIDER_W: f32 = 416.0
+
+@derive(Copy)
+enum ButtonKind { Contrast, Outline, Ghost }
+
+fn body_font() -> ui.Font { ytm.theme.font(13.0, 400u16) }
+fn label_font() -> ui.Font { ytm.theme.font(12.0, 500u16) }
+priv fn button_font() -> ui.Font { ytm.theme.font(13.0, 500u16) }
+
+/// A title above a card.
+@inline
+fn section(mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
+    let pal = ytm.theme.palette()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        ytm.theme.label(mut v, title, ytm.theme.font(15.0, 650u16), pal.text)
+        let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(pal.card_border) })
+        v.col("card", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| rows(mut v))
+    })
+}
+
+fn separator(mut v: ui.View<Msg>, key: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 0.0) }, |mut v| {
+        let line = v.style(ui.Style { bg: .Some(ytm.theme.palette().separator) })
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+    })
+}
+
+/// Text that wraps in the width of its parent.
+fn paragraph(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink) }))
+}
+
+/// A line with a name on the left and its value on the right.
+fn name_and_value(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    let pal = ytm.theme.palette()
+    v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+        ytm.theme.label(mut v, name, body_font(), pal.text)
+        ytm.theme.label(mut v, value, label_font(), pal.text_secondary)
+    })
+}
+
+fn segments(mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, pick: |u64| -> Msg) {
+    v.row(key, segments_box(mut v, .Fill), |mut v| {
+        for i in 0..labels.len() { segment(mut v, i, labels[i], i == selected, .Fill, pick(i)) }
+    })
+}
+
+/// The sleep choices differ in length, so each is as wide as its text needs.
+fn sleep_segments(mut v: ui.View<Msg>, selected: u64) {
+    let widths: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let total: f32 = 0.0
+    for i in 0..6u64 {
+        widths[i] = v.measure_text(SLEEP_LABELS[i], body_font()) + 24.0
+        total += widths[i]
+    }
+    let room = SLEEP_W - 2.0
+    let scale = if total > room { room / total } else { 1.0 }
+    let extra = if total < room { (room - total) / 6.0 } else { 0.0 }
+    v.row("sleep-segments", segments_box(mut v, .Fixed { pt: SLEEP_W }), |mut v| {
+        for i in 0..6u64 {
+            segment(mut v, i, SLEEP_LABELS[i], i == selected, .Fixed { pt: widths[i] * scale + extra }, Msg.PickSleepMode { index: i })
+        }
+    })
+}
+
+priv fn segments_box(mut v: ui.View<Msg>, w: ui.Sizing) -> ui.Box {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1B1C1Eu32, 1.0))
+        radius: 9.0
+        border_w: 1.0
+        border: .Some(ui.Color.from_rgb(0x333437u32, 1.0))
+    })
+    ui.Box { w, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(1.0), align: .Center, style: st }
+}
+
+priv fn segment(mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width: ui.Sizing, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let (st, text_st) = if selected {
+        (
+            v.style(ui.Style { bg: .Some(pal.bg), radius: 8.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x505152u32, 1.0)) }),
+            v.style(ui.Style { font: body_font(), color: .Some(pal.text) }),
+        )
+    } else {
+        (
+            v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0, hover_bg: .Some(pal.hover) }),
+            v.style(ui.Style { font: body_font(), color: .Some(ui.Color.from_rgb(0xA9ABADu32, 1.0)), hover_color: .Some(pal.text) }),
+        )
+    }
+    let b = ui.Box { w: width, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }
+    ytm.theme.click_row_ix(mut v, ix, b, move msg, |mut v| v.label_styled(label, text_st))
+}
+
+fn crossfade_slider(mut v: ui.View<Msg>, crossfade_seconds: f32) {
+    let seconds = clamp_crossfade(crossfade_seconds)
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("settings-crossfade-slider", ui.Box { w: .Fixed { pt: SLIDER_W }, h: .Fixed { pt: 20.0 }, style: root_st }, |mut v| {
+        let longer = Msg.SetCrossfade { seconds: snapped_crossfade(seconds + 1.0), done: true }
+        v.button_box("action", "Crossfade", .Fill, .Fill, ytm.theme.slider_action_style(mut v), move longer)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            .Some(Msg.SetCrossfade { seconds: std.f32.round(ui.DragEvent.ratio_x(ev) * MAX_CROSSFADE), done: ev.kind is .End })
+        })
+        let knob_st = v.style(ui.Style {
+            bg: .Some(ytm.theme.palette().knob)
+            corners: .Circle
+            shadow_blur: 2.0
+            shadow_dy: 0.5
+            shadow_alpha: 0.24
+        })
+        ytm.theme.slider_visual(mut v, seconds / MAX_CROSSFADE, SLIDER_W, 14.0, ui.Color.from_rgb(0x242426u32, 1.0), knob_st)
+    })
+}
+
+fn toggle_row(mut v: ui.View<Msg>, key: str, title: str, desc: str, checked: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    v.row(
+        key,
+        ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.5 }, gap: 14.0, align: .Center },
+        |mut v| {
+            v.col("text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                paragraph(mut v, "title", title, body_font(), pal.text)
+                if !desc.is_empty() { paragraph(mut v, "desc", desc, label_font(), pal.text_secondary) }
+            })
+            toggle_switch(mut v, checked, msg)
+        },
+    )
+}
+
+priv fn toggle_switch(mut v: ui.View<Msg>, checked: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let track = if checked { ui.Color.from_rgb(0x509AF8u32, 1.0) } else { pal.switch_off }
+    let st = v.style(ui.Style { bg: .Some(track), corners: .Capsule, radius: 8.0 })
+    let knob_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Capsule, radius: 7.0, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.24 })
+    let b = ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 16.0 }
+        pad: ui.Insets.all(1.0)
+        align: .Center
+        justify: if checked { .End } else { .Start }
+        style: st
+    }
+    ytm.theme.click_row(mut v, "switch", b, move msg, |mut v| {
+        v.rect("thumb", ui.Box { w: .Fixed { pt: if checked { 20.0 } else { 14.0 } }, h: .Fixed { pt: 14.0 }, style: knob_st })
+    })
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, disabled: bool, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let contrast = kind is .Contrast
+    let outline = kind is .Outline
+    let st = v.style(ui.Style {
+        bg: .Some(if contrast { pal.text } else { ui.Color.clear() })
+        border_w: if outline { 1.0 } else { 0.0 }
+        border: .Some(if outline { ui.Color.from_rgb(0x2E2F32u32, 1.0) } else { ui.Color.clear() })
+        hover_bg: .Some(if contrast { ui.Color.from_rgb(0xF8F9FAu32, 1.0) } else { pal.hover })
+        pressed_bg: .Some(if contrast { ui.Color.from_rgb(0xD6D8DBu32, 1.0) } else { pal.press })
+        radius: 8.0
+        opacity: if disabled { 0.4 } else { 1.0 }
+    })
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(12.0, 0.0), align: .Center, justify: .Center, style: st }
+    let g = v.open_row(key, b)
+    defer v.end(move g)
+    if !disabled { v.on_click(move msg) }
+    ytm.theme.label(mut v, label, button_font(), if contrast { pal.bg } else { pal.text })
+}
+
+fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, hover_bg: .Some(pal.hover) })
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center, justify: .Center, style: st }
+    ytm.theme.click_row(mut v, key, b, move msg, |mut v| ytm.theme.label(mut v, label, button_font(), pal.accent))
+}

@@ -7,6 +7,7 @@ section "Blood packages and runtime" "$root/vendor/BLOOD-LICENSE.txt"
 section "QuickJS" "$root/js/quickjs/LICENSE"
 section "yt-dlp/ejs" "$root/js/ejs/LICENSE"
 section "wgpu-native" "$root/vendor/WGPU-LICENSE.txt"
+section "Lucide icons" "$root/assets/lucide/LICENSE"
 section "Inter" "$root/vendor/ui/fonts/Inter-LICENSE.txt"
 section "IBM Plex Mono" "$root/vendor/ui/fonts/IBMPlexMono-LICENSE.txt"
 printf '== Libraries in the yt-dlp/ejs script ==\n\n'

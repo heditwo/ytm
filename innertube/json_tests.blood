@@ -1,0 +1,37 @@
+namespace ytm.innertube
+
+test "a walk skips what the loop leaves alone and goes on after what it reads" {
+    let p = open_json(r#"{"skipped":[1,{"x":2}],"a":{"b":7,"c":[]},"list":[[],3,"four",{"n":5}],"last":true}"#)?
+    let seen = ""
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "a") {
+            assert u64_in(p, "b")? is .Some(7)
+        } else if std.json.key_eq(key, "list") {
+            let in_list = false
+            while next_item(mut p, mut in_list)? {
+                if string_at(p)? is .Some(text) { seen.push(text) }
+                if u64_at(p)? is .Some(n) { seen.push("$n") }
+                if read_member(mut p, "missing")? != "" { assert false }
+            }
+        } else if std.json.key_eq(key, "last") {
+            seen.push(" end")
+        }
+    }
+    assert seen == "3four end"
+}
+
+test "lookups leave the cursor where it is" {
+    let p = open_json(r#"{"a":{"b":{"c":"deep"}},"flag":true}"#)?
+    assert string_on_path(p, ["a", "b", "c"])? == "deep"
+    assert path_in(p, ["a", "x"])? is .None
+    assert field(p, "a")? is .Some(_)
+    assert is_true(p, "flag")?
+    assert !is_true(p, "a")?
+    assert string_in(p, "flag")? is .None
+}
+
+test "broken replies fail" {
+    assert (try { let _ = parse_json("{\"a\":1")?; false } catch { Error.Parse { .. } => true, err => fail err })
+    assert (try { let _ = parse_home_page("{\"contents\":")?; false } catch { Error.Parse { .. } => true, err => fail err })
+}

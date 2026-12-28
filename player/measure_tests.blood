@@ -1,0 +1,145 @@
+namespace ytm.player
+
+priv fn proc_rss_kb() -> u64 needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("/proc/self/status")? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
+    for line in text.lines() {
+        if line.starts_with("VmRSS:") {
+            let rest = line.replace("VmRSS:", "").trim()
+            let parts = rest.split(" ")
+            for p in parts {
+                let t = p.trim()
+                if !t.is_empty() {
+                    return std.num.parse_u64(t) ?? 0u64
+                }
+            }
+        }
+    }
+    0u64
+}
+
+priv fn proc_cpu_ticks() -> u64 needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("/proc/self/stat")? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
+    let chunks = text.split(") ")
+    let tail = chunks[chunks.len() - 1u64].clone()
+    let fields = tail.split(" ")
+    if fields.len() <= 12u64 { return 0u64 }
+    let utime = std.num.parse_u64(fields[11u64].trim()) ?? 0u64
+    let stime = std.num.parse_u64(fields[12u64].trim()) ?? 0u64
+    utime + stime
+}
+
+test "measure one versus two mpv handles and wakeup latency" {
+    // A measurement, not a check: a busy CI machine misses its deadlines.
+    if provide { std.sys.SystemEnv } { std.sys.Env.var_non_empty("CI") } is .Some(_) { return }
+    provide { Player.Live, std.sys.Clock.Live, std.sys.SystemFs } {
+        let base_rss = proc_rss_kb()
+        let h = Player.open(Options { ao: "null", volume: 0.0 })
+        assert h != 0u64
+        let fd = Player.wakeup_fd(h)
+        assert fd >= 0i32
+        let one = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=8", gain_db: 0.0 }
+        assert Player.load(h, one)
+        assert wait_loaded(h)
+
+        let wake_min = 999999u64
+        let wake_max = 0u64
+        let wake_sum = 0u64
+        let event_min = 999999u64
+        let event_max = 0u64
+        let event_sum = 0u64
+        for trial in 0..5u64 {
+            let _ = Player.poll(h)
+            let _ = Player.drain_wakeup(fd)
+            let stream = ytm.model.Stream { url: "av://lavfi:sine=frequency=${450u64 + trial}:duration=8", gain_db: 0.0 }
+            let t0 = std.sys.Clock.now()
+            assert Player.load(h, stream)
+            let woke = false
+            loop (i: u64 = 0) {
+                if i >= 2000u64 || woke { break }
+                if Player.fd_readable(fd, 1i32) == 1i32 { woke = true }
+                continue(i + 1u64)
+            }
+            let t1 = std.sys.Clock.now()
+            assert woke
+            let _ = Player.drain_wakeup(fd)
+            let got = false
+            let t2 = t1
+            loop (i: u64 = 0) {
+                if i >= 200u64 || got { break }
+                let ev = Player.wait(h, 0.05)
+                if ev is .Some(e) {
+                    match e {
+                        Event.FileLoaded => {
+                            got = true
+                            t2 = std.sys.Clock.now()
+                        }
+                        _ => {}
+                    }
+                }
+                continue(i + 1u64)
+            }
+            assert got
+            let wake_us = (t1 - t0) / 1000u64
+            let event_us = (t2 - t0) / 1000u64
+            if wake_us < wake_min { wake_min = wake_us }
+            if wake_us > wake_max { wake_max = wake_us }
+            wake_sum += wake_us
+            if event_us < event_min { event_min = event_us }
+            if event_us > event_max { event_max = event_us }
+            event_sum += event_us
+            let _ = trial
+        }
+        let wake_avg = wake_sum / 5u64
+        let event_avg = event_sum / 5u64
+
+        assert wait_duration(h, 2.0) >= 2.0
+        let rss_one = proc_rss_kb()
+        let cpu_one0 = proc_cpu_ticks()
+        let start = std.sys.Clock.now()
+        loop (i: u64 = 0) {
+            if std.sys.Clock.now() - start >= 1_000_000_000u64 || i >= 200u64 { break }
+            let _ = Player.fd_readable(fd, 10i32)
+            let _ = Player.poll(h)
+            std.sys.Clock.sleep(std.time.millis(20))
+            continue(i + 1u64)
+        }
+        let cpu_one_ticks = proc_cpu_ticks() - cpu_one0
+        let rss_one_end = proc_rss_kb()
+        let _ = Player.stop(h)
+        Player.close(h)
+
+        let e = engine_open(Options { ao: "null", volume: 0.0 })
+        assert engine_is_open(e)
+        defer engine_close(mut e)
+        let first = ytm.model.Stream { url: "av://lavfi:sine=frequency=440:duration=8", gain_db: 0.0 }
+        let second = ytm.model.Stream { url: "av://lavfi:sine=frequency=660:duration=8", gain_db: 0.0 }
+        let h0 = engine_slot_handle(e, 0u64)
+        assert engine_load(mut e, first, std.sys.Clock.now())
+        assert wait_loaded(h0)
+        assert wait_duration(h0, 2.0) >= 2.0
+        assert engine_crossfade_to(mut e, second, 1.5, std.sys.Clock.now())
+        let h1 = engine_slot_handle(e, 1u64)
+        assert wait_loaded(h1)
+        let rss_two = proc_rss_kb()
+        let cpu_two0 = proc_cpu_ticks()
+        let start2 = std.sys.Clock.now()
+        loop (i: u64 = 0) {
+            let now = std.sys.Clock.now()
+            if now - start2 >= 1_000_000_000u64 || i >= 200u64 { break }
+            let evs = engine_update(mut e, now)
+            let _ = evs.len()
+            std.sys.Clock.sleep(std.time.millis(33))
+            continue(i + 1u64)
+        }
+        let cpu_two_ticks = proc_cpu_ticks() - cpu_two0
+        let rss_two_end = proc_rss_kb()
+        engine_stop(mut e)
+
+        let cpu_one_ms = cpu_one_ticks * 10u64
+        let cpu_two_ms = cpu_two_ticks * 10u64
+        let _ = dbg("player metrics: base_rss_kb=$base_rss rss_one_kb=$rss_one rss_one_end_kb=$rss_one_end rss_two_kb=$rss_two rss_two_end_kb=$rss_two_end cpu_one_1s_ms=$cpu_one_ms cpu_two_1s_ms=$cpu_two_ms wake_us_min=$wake_min wake_us_avg=$wake_avg wake_us_max=$wake_max event_us_min=$event_min event_us_avg=$event_avg event_us_max=$event_max")
+        assert rss_one > base_rss
+        assert rss_two > base_rss
+        assert event_avg >= wake_avg
+    }
+}

@@ -1,0 +1,79 @@
+namespace ytm
+
+test "player buttons stay centred between the sides at every width" {
+    let (x, w) = player_center(1120.0)
+    assert x == 340.0 && w == 440.0
+    let (x2, w2) = player_center(800.0)
+    assert x2 + CONTROLS_W * 0.5 == 400.0 && w2 == 120.0
+    let (x3, w3) = player_center(640.0)
+    assert x3 + CONTROLS_W * 0.5 == 340.0 && w3 == 0.0
+}
+
+priv fn button_pixels(playing: bool, scale: u64) -> buf<u8> needs { ui.WindowHost } {
+    let backing = if scale == 2000u64 { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
+    let sh = ui.Window.open(44.0, 44.0, "playback", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: backing })
+    assert sh.is_open()
+    defer sh.close()
+    if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
+    let sc = ui.Scene.new<Msg>(44.0, 44.0)
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, playing, mut sh, |active, mut v| play_button(mut v, active))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+    let w = 44u64 * scale / 1000u64
+    let size = w * w * 4u64
+    let px = std.buf.filled<u8>(size, 0u8)
+    let n = {
+        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
+        sh.read_pixels(mut dst)
+    }
+    assert n == size
+    px
+}
+
+test "pause bars are solid, separated and symmetric at desktop display scales" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
+            let px = button_pixels(true, scale)
+            let w = 44u64 * scale / 1000u64
+            let edge = 12u64 * scale / 1000u64
+            for y in edge..(w - edge) {
+                for x in edge..(w / 2u64 + 1u64) {
+                    let value = px[(y * w + x) * 4u64 + 1u64]
+                    let right = px[(y * w + w - 1u64 - x) * 4u64 + 1u64]
+                    let upper = px[((w - 1u64 - y) * w + x) * 4u64 + 1u64]
+                    assert (value.to_i64() - right.to_i64()).abs() <= 8
+                    assert (value.to_i64() - upper.to_i64()).abs() <= 8
+                    if x >= 16u64 * scale / 1000u64 && x < 20u64 * scale / 1000u64
+                        && y >= (15u64 * scale + 999u64) / 1000u64 && y < 29u64 * scale / 1000u64 {
+                        assert value < 25u8
+                    }
+                    if x == w / 2u64 { assert value > 235u8 }
+                }
+            }
+        }
+    }
+}
+
+test "play is solid and symmetric at desktop display scales" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
+            let px = button_pixels(false, scale)
+            let w = 44u64 * scale / 1000u64
+            let edge = 12u64 * scale / 1000u64
+            for x in edge..(w - edge) {
+                let last = 0u8
+                for y in (w / 2u64)..(w - edge) {
+                    let lower = px[(y * w + x) * 4u64 + 1u64]
+                    let upper = px[((w - 1u64 - y) * w + x) * 4u64 + 1u64]
+                    assert (lower.to_i64() - upper.to_i64()).abs() <= 8
+                    let dx = (x.to_f32() + 0.5) * 1000.0 / scale.to_f32()
+                    let dy = (y.to_f32() + 0.5) * 1000.0 / scale.to_f32() - 22.0
+                    if dx >= 16.5 && dx <= 28.0 && dy < (29.0 - dx) * 0.51 { assert lower < 25u8 }
+                    if dx < 15.0 || dy > (31.0 - dx) * 0.6 + 1.0 { assert lower > 235u8 }
+                    assert lower >= last
+                    last = lower
+                }
+            }
+        }
+    }
+}

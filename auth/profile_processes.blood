@@ -1,0 +1,113 @@
+/// The browser processes that use the sign-in profile.
+namespace ytm.auth
+
+priv fn read_proc_cmdline(pid: u64) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read("/proc/${pid}/cmdline") catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn proc_parent(pid: u64) -> Option<u64> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/${pid}/stat") catch {
+        std.sys.IoError { .. } => return Option.None,
+        std.Malformed { .. } => return Option.None,
+    }
+    let close = 0u64
+    for i in 0..stat.len() {
+        if stat.byte(i) == 41u8 { close = i + 1u64 }
+    }
+    if close == 0u64 || close >= stat.len() { return Option.None }
+    let fields = std.text.split_whitespace(stat[close..stat.len()].clone())
+    if fields.len() < 2u64 { return Option.None }
+    let ppid = std.num.parse_u64((fields.get_cloned(1u64) ?? "").clone()) catch {
+        std.Malformed { .. } => return Option.None,
+        std.Overflow { .. } => return Option.None,
+    }
+    Option.Some(ppid)
+}
+
+/// PowerShell that prints the PIDs of browsers whose command line names `profile`.
+pub fn windows_profile_query(profile: str) -> str {
+    let quoted = ytm.platform.native_path_in(true, profile).replace("'", "''")
+    let out = r#"Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='brave.exe' OR Name='vivaldi.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('"#
+    out.push(quoted)
+    out.push(r#"', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }"#)
+    out
+}
+
+pub fn parse_pids(text: str) -> Vec<u64> {
+    let pids: Vec<u64> = []
+    for line in text.lines() {
+        let pid = std.num.parse_u64(line.trim()) catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        pids.push(pid)
+    }
+    pids
+}
+
+priv fn windows_profile_processes(profile: str) -> Vec<u64> needs { std.sys.Process } {
+    let cmd = std.sys.command("powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-Command"] { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, windows_profile_query(profile))
+    std.sys.timeout(mut cmd, 10_000_000_000u64)
+    let out = std.sys.run_bytes(cmd, 65_536u64) catch { std.sys.IoError { .. } => return [] }
+    parse_pids(std.text.from_utf8_lossy(out.stdout.view_of()))
+}
+
+/// PIDs of browser processes using this profile, including their child process tree.
+pub fn profile_processes(profile: str) -> Vec<u64> needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .Windows { return windows_profile_processes(profile) }
+    let needle = "--user-data-dir=${profile}"
+    let self_pid = std.sys.Process.pid().to_u64()
+    let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return Vec.new() }
+    let roots: Vec<u64> = []
+    let parents: Map<u64, u64> = Map.new()
+    let all_pids: Vec<u64> = []
+    for entry in entries {
+        let pid = std.num.parse_u64(entry.name) catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        if pid == self_pid { continue }
+        all_pids.push(pid)
+        if proc_parent(pid) is Option.Some(ppid) { parents.insert(pid, ppid) }
+        if pid != self_pid && read_proc_cmdline(pid).contains(needle) {
+            roots.push(pid)
+        }
+    }
+    if roots.is_empty() { return roots }
+    let tree: Map<u64, u64> = Map.new()
+    for r in roots.clone() { tree.insert(r, r) }
+    loop {
+        let added = false
+        for pid in all_pids.clone() {
+            if tree.contains(pid) { continue }
+            if parents.lookup(pid) is Option.Some(ppid) {
+                if tree.contains(ppid) {
+                    tree.insert(pid, pid)
+                    added = true
+                }
+            }
+        }
+        if !added { break }
+    }
+    let out: Vec<u64> = []
+    for p in all_pids {
+        if tree.contains(p) && p != self_pid { out.push(p) }
+    }
+    out
+}
+
+pub fn kill_profile_processes(profile: str, timeout_ms: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    loop {
+        let pids = profile_processes(profile)
+        if pids.is_empty() { return }
+        for pid in pids {
+            let _ = try { std.sys.Process.kill(pid, 9i32)?; true } catch { std.os.Errno { .. } => false }
+        }
+        if std.sys.Clock.now() >= deadline { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}

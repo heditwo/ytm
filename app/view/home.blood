@@ -1,0 +1,72 @@
+namespace ytm
+
+/// Tracks a shelf of songs shows, in two columns.
+priv const TRACK_SHELF_LIMIT: u64 = 8u64
+
+fn home_page(s: AppState, mut v: ui.View<Msg>) {
+    if s.shelves.is_empty() {
+        ytm.theme.hint(mut v, "home-empty", if s.live && !s.home_loaded { "Loading…" } else { "Nothing here yet" })
+        return
+    }
+    let inner_w = page_inner_w(v)
+    v.col("home", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+        v.scroll("home-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col(
+                "home-content",
+                ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 32.0 }
+                    gap: 28.0
+                },
+                |mut v| {
+                    for i in 0..s.shelves.len() { shelf(mut v, s, i, inner_w) }
+                },
+            )
+        })
+    })
+}
+
+fn section_title(mut v: ui.View<Msg>, title: str) {
+    ytm.theme.label(mut v, title, ytm.theme.font(18.0, 700u16), ytm.theme.palette().text)
+}
+
+priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
+    let sh = s.shelves[ix]
+    let all_tracks = true
+    for item in sh.items {
+        if item is .Coll(_) { all_tracks = false }
+    }
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        section_title(mut v, sh.title)
+        if all_tracks {
+            track_shelf(mut v, s, sh, inner_w)
+        } else {
+            ytm.theme.card_strip(mut v, |mut v| {
+                for j in 0..sh.items.len() {
+                    match sh.items[j] {
+                        .Song(t) => track_card(mut v, s, j, t),
+                        .Coll(c) => collection_card(mut v, s, j, c),
+                    }
+                }
+            })
+        }
+    })
+}
+
+priv fn track_shelf(mut v: ui.View<Msg>, s: AppState, sh: ytm.model.Shelf, inner_w: f32) {
+    let count = if sh.items.len() < TRACK_SHELF_LIMIT { sh.items.len() } else { TRACK_SHELF_LIMIT }
+    let col_w = (inner_w - 16.0) / 2.0
+    let text_w = if col_w > 150.0 { col_w - 146.0 } else { 60.0 }
+    v.row("track-shelf", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        for side in 0u64..2u64 {
+            v.col_ix(side, ui.Box { w: .Fill, h: .Hug, min_w: 0.0 }, |mut v| {
+                for i in 0..count {
+                    if i % 2u64 == side && sh.items[i] is .Song(t) {
+                        track_row(mut v, s, t, i, text_w, Msg.PlayTrackId { id: t.id.clone() }, .List, "", .None)
+                    }
+                }
+            })
+        }
+    })
+}

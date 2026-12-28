@@ -1,0 +1,311 @@
+namespace ytm.views.downloads
+
+priv const PROGRESS_W: f32 = 180.0
+
+pub fn view(s: State, mut v: ui.View<Msg>, _w: f32) {
+    let pal = ytm.theme.palette()
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.col("downloads-page", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: root_st }, |mut v| {
+        downloads_header(s, mut v)
+        v.scroll("downloads-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col(
+                "downloads-body",
+                ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 16.0 }
+                },
+                |mut v| {
+                    let snapshot = s.snapshot
+                    if snapshot.active.is_empty() && snapshot.collections.is_empty() && snapshot.tracks.is_empty() {
+                        downloads_empty(mut v)
+                        return
+                    }
+                    if !snapshot.active.is_empty() {
+                        section_title(mut v, "In progress", "downloads-title-active")
+                        for ix in 0..snapshot.active.len() {
+                            active_row(mut v, s.images, snapshot.active[ix], ix)
+                        }
+                    }
+                    if !snapshot.collections.is_empty() {
+                        section_title(mut v, "Collections", "downloads-title-collections")
+                        for ix in 0..snapshot.collections.len() {
+                            collection_row(mut v, s.images, snapshot.collections[ix])
+                        }
+                    }
+                    if !snapshot.tracks.is_empty() {
+                        let heading = "Songs (${snapshot.tracks.len()})"
+                        section_title(mut v, heading, "downloads-title-songs")
+                        for ix in 0..snapshot.tracks.len() {
+                            downloaded_track_row(mut v, s, snapshot.tracks[ix].track, ix)
+                        }
+                    }
+                },
+            )
+        })
+    })
+}
+
+priv fn downloads_header(s: State, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let snapshot = s.snapshot
+    let summary = if snapshot.tracks.is_empty() {
+        "0 tracks"
+    } else {
+        "${format_bytes(snapshot.total_bytes)} • ${snapshot.tracks.len()} tracks"
+    }
+    v.row(
+        "downloads-heading",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 8.0 }
+            gap: 12.0
+            align: .Center
+        },
+        |mut v| {
+            v.col("downloads-heading-text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
+                ytm.theme.label(mut v, "Downloads", ytm.theme.font(22.0, 700u16), pal.text)
+                ytm.theme.label(mut v, summary, ytm.theme.font(12.0, 500u16), pal.text_secondary)
+            })
+            if !snapshot.tracks.is_empty() {
+                play_all_button(mut v)
+            }
+        },
+    )
+}
+
+priv fn play_all_button(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(pal.text)
+        hover_bg: .Some(pal.knob)
+        radius: 18.0
+    })
+    ytm.theme.click_row(
+        mut v,
+        "downloads-play-all",
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: 36.0 }
+            pad: ui.Insets { left: 18.0, top: 0.0, right: 18.0, bottom: 0.0 }
+            gap: 8.0
+            align: .Center
+            style: st
+        },
+        Msg.PlayAll,
+        |mut v| {
+            ytm.icons.draw(mut v, "glyph", .Play, 15.0, pal.bg)
+            ytm.theme.label(mut v, "Play all", ytm.theme.font(12.0, 500u16), pal.bg)
+        },
+    )
+}
+
+priv fn section_title(mut v: ui.View<Msg>, label: str, key: str) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style { font: ytm.theme.font(16.0, 650u16), color: .Some(pal.text_secondary) })
+    v.col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 6.0 }
+        },
+        |mut v| {
+            v.label_styled(label, st)
+        },
+    )
+}
+
+priv fn downloads_empty(mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    v.col(
+        "downloads-empty",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: 80.0, right: 0.0, bottom: 80.0 }
+            align: .Center
+            justify: .Center
+            gap: 6.0
+        },
+        |mut v| {
+            ytm.theme.label(mut v, "No downloads yet", ytm.theme.font_aligned(13.0, 400u16, .Center), pal.text)
+        },
+    )
+}
+
+priv fn active_row(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, active: ytm.model.ActiveDownload, ix: u64) {
+    let row = ytm.theme.track_row_box(mut v)
+    let id = active.track.id
+    if active.state is .Failed { .. } {
+        ytm.theme.click_row_ix(mut v, ix, row, Msg.Retry { id: id.clone() }, |mut v| active_row_content(mut v, images, active))
+    } else {
+        v.row_ix(ix, row, |mut v| {
+            active_row_content(mut v, images, active)
+            close_button(mut v, "download-cancel", Msg.Cancel { id: id.clone() })
+        })
+    }
+}
+
+priv fn active_row_content(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, active: ytm.model.ActiveDownload) {
+    let pal = ytm.theme.palette()
+    cover(mut v, images, active.track.cover, active.track.id, ytm.theme.TRACK_ROW_COVER)
+    row_text(mut v, active.track.title, active.track.artists, false)
+    v.col(
+        "active-progress",
+        ui.Box { w: .Fixed { pt: PROGRESS_W }, h: .Hug, gap: 4.0, align: .End },
+        |mut v| {
+            let font = ytm.theme.font_aligned(12.0, 500u16, .Right)
+            let part = progress_part(active)
+            ytm.theme.label(mut v, "${(part * 100.0 + 0.5).to_u32()}%", font, pal.text_secondary)
+            match active.state {
+                .Queued => {
+                    progress_bar(mut v, part)
+                    ytm.theme.label(mut v, "Waiting…", font, pal.text_secondary)
+                }
+                .Downloading => {
+                    progress_bar(mut v, part)
+                    ytm.theme.label(mut v, progress_label(active.bytes, active.total), font, pal.text_secondary)
+                }
+                .Failed { reason } => {
+                    ytm.theme.label(mut v, "Failed: $reason", font, ui.Color.from_rgb(0xFF6B6Bu32, 1.0))
+                    ytm.theme.label(mut v, "Retry", font, pal.text)
+                }
+            }
+        },
+    )
+}
+
+priv fn progress_part(active: ytm.model.ActiveDownload) -> f32 {
+    let total = active.total ?? 0u64
+    if total == 0u64 { return 0.0 }
+    std.f32.min(active.bytes.to_f32() / total.to_f32(), 1.0)
+}
+
+/// Title and credits that take the room the row has left.
+priv fn row_text(mut v: ui.View<Msg>, title: str, credits: str, playing: bool) {
+    v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| row_text_lines(mut v, title, credits, playing))
+}
+
+priv fn row_text_lines(mut v: ui.View<Msg>, title: str, credits: str, playing: bool) {
+    let pal = ytm.theme.palette()
+    let title_st = v.style(ui.Style { font: ytm.theme.font(13.0, 400u16), color: .Some(if playing { pal.accent } else { pal.text }) })
+    v.text_box("title", title, .Fill, .Hug, title_st)
+    let credits_st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(pal.text_secondary) })
+    v.text_box("credits", credits, .Fill, .Hug, credits_st)
+}
+
+priv fn progress_bar(mut v: ui.View<Msg>, part: f32) {
+    let pal = ytm.theme.palette()
+    let track_st = v.style(ui.Style { bg: .Some(pal.control_off), radius: 3.0 })
+    v.row("download-progress-bar", ui.Box { w: .Fixed { pt: PROGRESS_W }, h: .Fixed { pt: 5.0 }, style: track_st }, |mut v| {
+        let fill_st = v.style(ui.Style { bg: .Some(pal.accent), radius: 3.0 })
+        v.rect("download-progress-fill", ui.Box { w: .Fixed { pt: std.f32.max(part * PROGRESS_W, 2.0) }, h: .Fill, style: fill_st })
+    })
+}
+
+priv fn progress_label(bytes: u64, total: Option<u64>) -> str {
+    match total {
+        .Some(t) if t > 0u64 => "${format_bytes(bytes)} of ${format_bytes(t)}"
+        _ if bytes > 0u64 => "${format_bytes(bytes)} downloaded"
+        _ => "Starting…"
+    }
+}
+
+priv fn close_button(mut v: ui.View<Msg>, key: str, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(pal.hover)
+        radius: 14.0
+        corners: .Circle
+    })
+    ytm.theme.click_col(
+        mut v,
+        key,
+        ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st },
+        move msg,
+        |mut v| ytm.icons.draw(mut v, "glyph", .Close, 13.0, pal.text_secondary),
+    )
+}
+
+priv fn collection_row(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, entry: ytm.model.DownloadedCollection) {
+    let c = entry.collection
+    let row = ytm.theme.track_row_box(mut v)
+    row.h = .Fixed { pt: 68.0 }
+    v.row("download-collection-${c.id}", row, |mut v| {
+        ytm.theme.click_col(
+            mut v,
+            "collection-cover-hit",
+            ui.Box { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 52.0 } },
+            Msg.OpenCollection { id: c.id.clone() },
+            |mut v| cover(mut v, images, c.cover, c.id, 52.0),
+        )
+        ytm.theme.click_col(
+            mut v,
+            "collection-info",
+            ui.Box { w: .Fill, h: .Fill, min_w: 0.0, gap: 2.0, justify: .Center },
+            Msg.OpenCollection { id: c.id.clone() },
+            |mut v| row_text_lines(mut v, c.title, "${collection_kind_label(c.kind)} • ${entry.downloaded}/${entry.track_ids.len()} downloaded", false),
+        )
+        small_button(mut v, "collection-play", "Play", Msg.PlayCollection { id: c.id.clone() })
+        small_button(mut v, "collection-remove", "Remove", Msg.DeleteCollection { id: c.id.clone() })
+    })
+}
+
+priv fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(pal.hover)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        radius: 15.0
+    })
+    ytm.theme.click_row(
+        mut v,
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: 30.0 }
+            pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+        move msg,
+        |mut v| {
+            ytm.theme.label(mut v, label, ytm.theme.font(12.0, 500u16), pal.text)
+        },
+    )
+}
+
+priv fn downloaded_track_row(mut v: ui.View<Msg>, s: State, track: ytm.model.Track, ix: u64) {
+    let g = v.open_row_ix(ix, ytm.theme.track_row_box(mut v))
+    defer v.end(move g)
+    v.on_click(Msg.PlayTrack { id: track.id.clone() })
+    cover(mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER)
+    row_text(mut v, track.title, ytm.theme.credits_text(track.artists, track.album), s.playing is .Some(id) && id == track.id)
+    let duration = match track.duration {
+        .Some(secs) => ytm.theme.duration_text(secs)
+        .None => ""
+    }
+    let duration_st = v.style(ui.Style { font: ytm.theme.font(12.0, 500u16), color: .Some(ytm.theme.palette().text_secondary) })
+    v.text_box("track-duration", duration, .Fixed { pt: 36.0 }, .Hug, duration_st)
+    close_button(mut v, "track-delete", Msg.DeleteTrack { id: track.id.clone() })
+}
+
+priv fn cover(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, url: Option<str>, seed: str, size: f32) {
+    let image = ytm.theme.loaded_cover(images, "s:", url)
+    ytm.theme.cover(mut v, "cover", image, ytm.theme.placeholder_color(seed), size, ytm.theme.cover_radius(size), false)
+}
+
+priv fn collection_kind_label(kind: ytm.model.CollectionKind) -> str {
+    match kind {
+        .Playlist => "Playlist"
+        .Album => "Album"
+        .Mix => "Mix"
+        .Artist => "Artist"
+    }
+}

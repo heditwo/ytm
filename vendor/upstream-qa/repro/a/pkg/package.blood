@@ -1,9 +1,0 @@
-Package {
-    name: "repro_a"
-    caps: []
-    entry: "repro_a.main"
-    ffi: .Some { value: Ffi {
-        symbols: ["repro_*"]
-        linux: Link { c_sources: ["asm.c"], c_flags: ["-std=c23"], libs: ["m"] }
-    } }
-}

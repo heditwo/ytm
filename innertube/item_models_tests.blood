@@ -1,0 +1,8 @@
+namespace ytm.innertube
+
+test "podcast episodes among new videos are playable" {
+    let text = "{\"musicTwoRowItemRenderer\":{\"title\":{\"runs\":[{\"text\":\"Talk\"}]},\"subtitle\":{\"runs\":[{\"text\":\"5 min\"},{\"text\":\" • \"},{\"text\":\"Host\",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"UC1\",\"browseEndpointContextSupportedConfigs\":{\"browseEndpointContextMusicConfig\":{\"pageType\":\"MUSIC_PAGE_TYPE_ARTIST\"}}}}}]},\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"MPEDabc\"}}}}"
+    let at = open_json(text)?
+    let item = read_shelf_item(mut at, false)?
+    assert item is .Some(.Song { track }) && track.id == "abc" && track.artists == "Host"
+}

@@ -1,0 +1,216 @@
+namespace ytm.views.menus
+
+@derive(Copy, Eq)
+pub enum MenuAction {
+    PlayNext
+    AddToQueue
+    StartRadio
+    Like
+    Dislike
+    AddToPlaylist
+    Download
+    RemoveDownload
+    RemoveFromQueue
+    MoveUp
+    MoveDown
+    RemoveFromPlaylist
+    GoToArtist
+    GoToAlbum
+    CopyLink
+}
+
+@derive(Copy, Eq)
+pub enum DownloadStatus {
+    None
+    Downloaded
+    Active
+    Failed
+}
+
+pub enum MenuOrigin {
+    List
+    Queue { index: u64 }
+    Collection { id: str, kind: ytm.model.CollectionKind, owned: bool, index: u64 }
+}
+
+@derive(Eq)
+pub struct PlaylistRef {
+    pub id: str
+    pub title: str
+}
+
+pub struct TrackMenuState {
+    pub open: bool = false
+    pub track: Option<ytm.model.Track> = .None
+    pub origin: MenuOrigin = .List
+    pub liked: bool = false
+    pub disliked: bool = false
+    pub download: DownloadStatus = .None
+    pub signed_in: bool = true
+    pub playlists: Vec<PlaylistRef> = []
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub highlighted: Option<u64> = .None
+    pub submenu_open: bool = false
+    pub submenu_highlighted: Option<u64> = .None
+}
+
+@derive(Copy)
+pub enum TrackMenuMsg {
+    Close
+    Dismiss
+    Up
+    Down
+    Left
+    Right
+    Confirm
+    Hover { row: u64 }
+    HoverSubmenu { row: u64 }
+    Activate { action: MenuAction }
+    ChoosePlaylist { index: u64 }
+    NewPlaylist
+}
+
+pub enum TrackMenuIntent {
+    PlayNext { track: ytm.model.Track }
+    AddToQueue { track: ytm.model.Track }
+    StartRadio { track: ytm.model.Track }
+    Like { track: ytm.model.Track }
+    Unlike { id: str }
+    Dislike { track: ytm.model.Track }
+    RemoveDislike { id: str }
+    AddToPlaylist { playlist_id: str, title: str, track: ytm.model.Track }
+    NewPlaylist { track: ytm.model.Track }
+    Download { track: ytm.model.Track }
+    RemoveDownload { id: str }
+    RemoveFromQueue { index: u64 }
+    RemoveFromPlaylist { playlist_id: str, index: u64, track: ytm.model.Track }
+    MoveInPlaylist { playlist_id: str, index: u64, down: bool }
+    GoToArtist { id: str }
+    GoToAlbum { id: str }
+    CopyLink { id: str }
+}
+
+priv fn close_submenu(mut s: TrackMenuState) {
+    s.submenu_open = false
+    s.submenu_highlighted = .None
+}
+
+priv fn close_menu(mut s: TrackMenuState) {
+    s.open = false
+    s.highlighted = .None
+    close_submenu(mut s)
+}
+
+priv fn open_submenu(mut s: TrackMenuState) {
+    s.submenu_open = true
+    s.submenu_highlighted = .None
+    s.submenu_highlighted = step_submenu(s, true)
+}
+
+priv fn choose_playlist(mut s: TrackMenuState, index: u64) -> Option<TrackMenuIntent> {
+    close_menu(mut s)
+    let Some(track) = s.track else { return .None }
+    if index >= s.playlists.len() { return .None }
+    let playlist = s.playlists[index]
+    .Some(.AddToPlaylist { playlist_id: playlist.id.clone(), title: playlist.title.clone(), track: track.clone() })
+}
+
+priv fn choose_new_playlist(mut s: TrackMenuState) -> Option<TrackMenuIntent> {
+    close_menu(mut s)
+    let Some(track) = s.track else { return .None }
+    .Some(.NewPlaylist { track: track.clone() })
+}
+
+priv fn activate(mut s: TrackMenuState, action: MenuAction) -> Option<TrackMenuIntent> {
+    if action is .AddToPlaylist {
+        open_submenu(mut s)
+        return .None
+    }
+    close_menu(mut s)
+    match action {
+        .RemoveFromQueue => return if s.origin is .Queue { index } { .Some(.RemoveFromQueue { index }) } else { .None }
+        .MoveUp | .MoveDown => {
+            if s.origin is .Collection { id, index, .. } {
+                return .Some(.MoveInPlaylist { playlist_id: id.clone(), index, down: action is .MoveDown })
+            }
+            return .None
+        }
+        _ => {}
+    }
+    let Some(track) = s.track else { return .None }
+    track_intent(s, action, track)
+}
+
+priv fn track_intent(s: TrackMenuState, action: MenuAction, track: ytm.model.Track) -> Option<TrackMenuIntent> {
+    match action {
+        .PlayNext => .Some(.PlayNext { track: track.clone() })
+        .AddToQueue => .Some(.AddToQueue { track: track.clone() })
+        .StartRadio => .Some(.StartRadio { track: track.clone() })
+        .Like => if s.liked { .Some(.Unlike { id: track.id.clone() }) } else { .Some(.Like { track: track.clone() }) }
+        .Dislike => if s.disliked { .Some(.RemoveDislike { id: track.id.clone() }) } else { .Some(.Dislike { track: track.clone() }) }
+        .Download => .Some(.Download { track: track.clone() })
+        .RemoveDownload => .Some(.RemoveDownload { id: track.id.clone() })
+        .RemoveFromPlaylist => {
+            if s.origin is .Collection { id, index, .. } {
+                .Some(.RemoveFromPlaylist { playlist_id: id.clone(), index, track: track.clone() })
+            } else {
+                .None
+            }
+        }
+        .GoToArtist => if first_artist_id(track) is .Some(id) { .Some(.GoToArtist { id }) } else { .None }
+        .GoToAlbum => if track.album_id is .Some(id) { .Some(.GoToAlbum { id: id.clone() }) } else { .None }
+        .CopyLink => .Some(.CopyLink { id: track.id.clone() })
+        .AddToPlaylist | .RemoveFromQueue | .MoveUp | .MoveDown => .None
+    }
+}
+
+priv fn confirm(mut s: TrackMenuState) -> Option<TrackMenuIntent> {
+    if s.submenu_open {
+        let Some(ix) = s.submenu_highlighted else { return .None }
+        let rows = submenu_rows(s)
+        if ix >= rows.len() { return .None }
+        return match rows[ix] {
+            .Playlist { index, .. } => choose_playlist(mut s, index)
+            .NewPlaylist => choose_new_playlist(mut s)
+            .Separator => .None
+        }
+    }
+    if highlighted_action(s) is .Some(action) { activate(mut s, action) } else { .None }
+}
+
+priv fn highlighted_action(s: TrackMenuState) -> Option<MenuAction> {
+    let Some(ix) = s.highlighted else { return .None }
+    let rows = menu_rows(s)
+    if ix < rows.len() && rows[ix] is .Item { action, .. } { .Some(action) } else { .None }
+}
+
+pub fn track_menu_update(mut s: TrackMenuState, move m: TrackMenuMsg) -> Option<TrackMenuIntent> {
+    if !s.open { return .None }
+    match m {
+        .Confirm => return confirm(mut s)
+        .Activate { action } => return activate(mut s, action)
+        .ChoosePlaylist { index } => return choose_playlist(mut s, index)
+        .NewPlaylist => return choose_new_playlist(mut s)
+        .Dismiss => close_menu(mut s)
+        .Close => if s.submenu_open { close_submenu(mut s) } else { close_menu(mut s) }
+        .Up => step(mut s, false)
+        .Down => step(mut s, true)
+        .Right => if !s.submenu_open && highlighted_action(s) is .Some(action) && action is .AddToPlaylist { open_submenu(mut s) }
+        .Left => close_submenu(mut s)
+        .Hover { row } => {
+            close_submenu(mut s)
+            let rows = menu_rows(s)
+            if row < rows.len() && !(rows[row] is .Separator) { s.highlighted = .Some(row) }
+        }
+        .HoverSubmenu { row } => {
+            let rows = submenu_rows(s)
+            if row < rows.len() && !(rows[row] is .Separator) { s.submenu_highlighted = .Some(row) }
+        }
+    }
+    .None
+}
+
+priv fn step(mut s: TrackMenuState, down: bool) {
+    if s.submenu_open { s.submenu_highlighted = step_submenu(s, down) } else { s.highlighted = step_menu(s, down) }
+}

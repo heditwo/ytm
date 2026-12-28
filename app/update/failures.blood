@@ -1,0 +1,52 @@
+namespace ytm
+
+/// Content that is already there stays, with the message in the header.
+fn load_failed(mut s: AppState, part: Part, message: str) {
+    if has_content(s, part) {
+        if part != .Saved { s.status = message.clone() }
+        return
+    }
+    let _ = s.load_errors.insert(part.key(), message.clone())
+}
+
+fn load_worked(mut s: AppState, part: Part) {
+    if s.load_errors.remove(part.key()) is .Some(message) && s.status == message { s.status = "" }
+}
+
+fn on_retry(mut s: AppState, part: Part) {
+    load_worked(mut s, part)
+    if s.account.due_ms != 0u64 { s.account.due_ms = s.now_ms }
+    match part {
+        .Home => {
+            request_home(mut s)
+            if load_error(s, .Saved) is .Some(_) { on_retry(mut s, .Saved) }
+        }
+        .Saved => request_library(mut s),
+        .Library => {
+            s.library_data_loaded = false
+            request_library_data(mut s)
+        }
+        .Liked => {
+            s.liked_loaded = false
+            request_liked(mut s)
+        }
+        .Recent => {
+            s.recent_loaded = false
+            request_recent(mut s)
+        }
+        .Explore => {
+            s.explore_loaded = false
+            request_explore(mut s)
+        }
+        .Genre => {
+            s.genre_loaded = false
+            request_genre(mut s)
+        }
+        .Artist => request_artist(mut s, s.artist_id.clone()),
+        .Collection => if s.collection is .Some(c) {
+            s.collection_failed = false
+            request_collection(mut s, c.id.clone())
+        },
+        .Search => request_search(mut s),
+    }
+}

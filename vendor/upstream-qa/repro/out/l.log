@@ -1,7 +1,0 @@
-query-v2 test scope=reaching
-repro.l_tests.5% white over #1c1d20 blends in encoded sRGB like CSS (depth 0, Direct) native
-  fail cases=1: blood failure: assert failed in repro:repro.l_tests.5% white over #1c1d20 blends in encoded sRGB like CSS#6da32e47351a (pkg/repro/repro_l_tests.blood:34)
-4605511 != 2566187
-
-  rerun: blood test 'repro.l_tests.5% white over #1c1d20 blends in encoded sRGB like CSS' --engine native
-listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

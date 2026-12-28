@@ -1,7 +1,0 @@
-query-v2 test scope=reaching
-repro.i_tests.text_fit truncates with an ellipsis to max width (depth 0, Direct) unprepared
-refused repro.i_tests.text_fit truncates with an ellipsis to max width: [check] rejected dot_call: text_fit (repro.i_tests.text_fit truncates with an ellipsis to max width) at pkg/repro/repro_i_tests.blood:16:5 (expr 9)
-  --> pkg/repro/repro_i_tests.blood:16:5
-   |
-16 |     v.text_fit("long", "abcdefghij", st, 30.0)
-listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

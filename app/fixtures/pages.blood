@@ -1,0 +1,208 @@
+/// Example pages as YouTube Music would send them.
+namespace ytm.fixtures
+
+fn home_shelves() -> Vec<ytm.model.Shelf> {
+    let listen_again: Vec<ytm.model.Collection> = [
+        collection("RDsupermix", .Playlist, "My Supermix", "Daft Punk, Justice, Fred again.."),
+        collection("LM", .Playlist, "Liked Music", "Auto playlist"),
+        collection("PL_late_night", .Playlist, "Late Night Drive", "12 songs"),
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("RD_throwback", .Playlist, "Throwback Mix", "LCD Soundsystem, Hot Chip, MGMT"),
+        collection("MPREb_cross", .Album, "Cross", "Justice • 2007"),
+        collection("RD_chill", .Playlist, "Chill Mix", "Bonobo, Tycho, Boards of Canada"),
+        collection("UC_artists", .Artist, "Fred again..", "Artist"),
+    ]
+    let mixed_for_you: Vec<ytm.model.Collection> = [
+        collection("RD_daft", .Playlist, "Daft Punk Mix", "Daft Punk, Justice, SebastiAn"),
+        collection("RD_electronic", .Playlist, "Electronic Mix", "The Chemical Brothers, Fatboy Slim"),
+        collection("RD_dance", .Playlist, "Dance Party", "Calvin Harris, Dua Lipa, Purple Disco Machine"),
+        collection("RD_indie", .Playlist, "Indie Mix", "Tame Impala, Phoenix, Vampire Weekend"),
+        collection("RD_focus", .Playlist, "Focus Flow", "Ólafur Arnalds, Nils Frahm, Hania Rani"),
+        collection("RD_energize", .Playlist, "Energize", "Muse, Royal Blood, Nothing But Thieves"),
+    ]
+    let albums_for_you: Vec<ytm.model.Collection> = [
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_memory", .Album, "In Rainbows", "Radiohead • 2007"),
+        collection("MPREb_bloom", .Album, "Bloom", "Beach House • 2012"),
+        collection("MPREb_currents", .Album, "Currents", "Tame Impala • 2015"),
+        collection("MPREb_immunity", .Album, "Immunity", "Jon Hopkins • 2013"),
+        collection("MPREb_glow", .Album, "The Glow", "Mitski • 2025"),
+        collection("MPREb_lux", .Album, "Lux", "Röyksopp • 2025"),
+    ]
+    let recaps: Vec<ytm.model.Collection> = [
+        collection("PL_recap_2026", .Playlist, "2026 Recap", "100 songs"),
+        collection("PL_recap_winter", .Playlist, "Winter Recap", "42 songs"),
+        collection("PL_recap_summer", .Playlist, "Summer Recap", "61 songs"),
+        collection("PL_recap_2025", .Playlist, "2025 Recap", "100 songs"),
+    ]
+    [
+        ytm.model.Shelf { title: "Listen again", items: coll_items(listen_again) },
+        ytm.model.Shelf { title: "Quick picks", items: track_items(quick_picks()) },
+        ytm.model.Shelf { title: "Mixed for you", items: coll_items(mixed_for_you) },
+        ytm.model.Shelf { title: "Albums for you", items: coll_items(albums_for_you) },
+        ytm.model.Shelf { title: "Recaps", items: coll_items(recaps) },
+    ]
+}
+
+fn explore_shelves() -> Vec<ytm.model.Shelf> {
+    let new_albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_memory", .Album, "In Rainbows", "Radiohead • 2007"),
+        collection("MPREb_bloom", .Album, "Bloom", "Beach House • 2012"),
+        collection("MPREb_currents", .Album, "Currents", "Tame Impala • 2015"),
+        collection("MPREb_immunity", .Album, "Immunity", "Jon Hopkins • 2013"),
+        collection("MPREb_glow", .Album, "The Glow", "Mitski • 2025"),
+        collection("MPREb_lux", .Album, "Lux", "Röyksopp • 2025"),
+        collection("MPREb_justice", .Album, "Cross", "Justice • 2007"),
+    ]
+    let new_videos: Vec<ytm.model.Track> = [
+        track("v1", "Get Lucky (feat. Pharrell Williams)", "Daft Punk, Pharrell Williams, Nile Rodgers", 369u32),
+        track("v2", "Instant Crush (feat. Julian Casablancas)", "Daft Punk, Julian Casablancas", 337u32),
+        track("v3", "Midnight City", "M83", 243u32),
+        track("v4", "D.A.N.C.E.", "Justice", 242u32),
+        track("v5", "Time to Pretend", "MGMT", 261u32),
+        track("v6", "Electric Feel", "MGMT", 229u32),
+        track("v7", "Genesis", "Justice", 234u32),
+        track("v8", "One More Time", "Daft Punk", 320u32),
+    ]
+    let top_songs: Vec<ytm.model.Track> = take_tracks(new_videos, 6u64)
+    let top_artists: Vec<ytm.model.Collection> = [
+        collection("UC_daft", .Artist, "Daft Punk", "Artist"),
+        collection("UC_justice", .Artist, "Justice", "Artist"),
+        collection("UC_m83", .Artist, "M83", "Artist"),
+        collection("UC_mgmt", .Artist, "MGMT", "Artist"),
+        collection("UC_lcd", .Artist, "LCD Soundsystem", "Artist"),
+        collection("UC_hotchip", .Artist, "Hot Chip", "Artist"),
+        collection("UC_phoenix", .Artist, "Phoenix", "Artist"),
+    ]
+    [
+        ytm.model.Shelf { title: "Top songs", items: track_items(top_songs) },
+        ytm.model.Shelf { title: "New albums", items: coll_items(new_albums) },
+        ytm.model.Shelf { title: "Top artists", items: coll_items(top_artists) },
+        ytm.model.Shelf { title: "New videos", items: track_items(new_videos) },
+    ]
+}
+
+fn explore_genres() -> Vec<ytm.model.Genre> {
+    [
+        ytm.model.Genre { id: "g_pop", name: "Pop", color: .Some(0xFFE8465Au32) },
+        ytm.model.Genre { id: "g_chill", name: "Chill", is_mood: true, color: .Some(0xFF3D9BE9u32) },
+        ytm.model.Genre { id: "g_rock", name: "Rock", color: .Some(0xFFD97A2Bu32) },
+        ytm.model.Genre { id: "g_energy", name: "Energy", is_mood: true, color: .Some(0xFFE2B33Au32) },
+        ytm.model.Genre { id: "g_hiphop", name: "Hip-hop & rap", color: .Some(0xFF8A63D2u32) },
+        ytm.model.Genre { id: "g_focus", name: "Focus", is_mood: true, color: .Some(0xFF3BB273u32) },
+        ytm.model.Genre { id: "g_electronic", name: "Electronic", color: .Some(0xFF33B5C7u32) },
+        ytm.model.Genre { id: "g_workout", name: "Workout", is_mood: true, color: .Some(0xFFE0567Au32) },
+        ytm.model.Genre { id: "g_jazz", name: "Jazz", color: .Some(0xFFC49A52u32) },
+        ytm.model.Genre { id: "g_sleep", name: "Sleep", is_mood: true, color: .Some(0xFF5267B8u32) },
+    ]
+}
+
+fn daft_search() -> ytm.model.SearchResults {
+    let artist = ytm.model.ArtistSummary {
+        id: "UC_daft"
+        name: "Daft Punk"
+        subscribers: .Some("12.4M subscribers")
+    }
+    let albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_homework", .Album, "Homework", "Daft Punk • 1997"),
+        collection("MPREb_alive", .Album, "Alive 2007", "Daft Punk • 2007"),
+    ]
+    let artists: Vec<ytm.model.ArtistSummary> = [
+        ytm.model.ArtistSummary { id: "UC_daft", name: "Daft Punk", subscribers: .Some("12.4M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_justice", name: "Justice", subscribers: .Some("2.8M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_chemical", name: "The Chemical Brothers", subscribers: .Some("3.4M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_kavinsky", name: "Kavinsky", subscribers: .Some("1.6M subscribers") },
+    ]
+    let playlists: Vec<ytm.model.Collection> = [
+        collection("RD_daft_mix", .Playlist, "Daft Punk Mix", "Daft Punk, Justice, SebastiAn"),
+        collection("PL_electro", .Playlist, "French Touch Essentials", "YouTube Music"),
+        collection("PL_robots", .Playlist, "Robots & Synths", "Alex • 48 songs"),
+    ]
+    let videos: Vec<ytm.model.Track> = [
+        linked_track("v1", "Daft Punk - Get Lucky (Official Audio)", [("UC_daft", "Daft Punk")], "", "", 248u32),
+        linked_track("v2", "Daft Punk - One More Time (Official Video)", [("UC_daft", "Daft Punk")], "", "", 334u32),
+    ]
+    ytm.model.SearchResults {
+        query: "daft punk"
+        top_result: .Some(ytm.model.TopResult.Artist(artist))
+        songs: take_tracks(daft_linked_tracks(), 5u64)
+        videos: videos
+        albums: albums
+        artists: artists
+        playlists: playlists
+    }
+}
+
+fn daft_artist() -> ytm.model.ArtistPage {
+    let albums: Vec<ytm.model.Collection> = [
+        collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"),
+        collection("MPREb_ram", .Album, "Random Access Memories", "Daft Punk • 2013"),
+        collection("MPREb_homework", .Album, "Homework", "Daft Punk • 1997"),
+        collection("MPREb_alive", .Album, "Alive 2007", "Daft Punk • 2007"),
+    ]
+    let singles: Vec<ytm.model.Collection> = [
+        collection("MPREb_starboy", .Album, "Starboy", "The Weeknd, Daft Punk • 2016"),
+        collection("MPREb_getlucky", .Album, "Get Lucky", "Daft Punk • 2013"),
+        collection("MPREb_extra", .Album, "Daft Punk (Remixes)", "Daft Punk • 2013"),
+    ]
+    let videos: Vec<ytm.model.Track> = [
+        linked_track("v1", "Get Lucky (Official Video)", [("UC_daft", "Daft Punk")], "", "", 248u32),
+        linked_track("v2", "Instant Crush (Official Video)", [("UC_daft", "Daft Punk")], "", "", 337u32),
+        linked_track("v3", "One More Time (Official Video)", [("UC_daft", "Daft Punk")], "", "", 334u32),
+    ]
+    let featured: Vec<ytm.model.Collection> = [
+        collection("PL_electro", .Playlist, "French Touch Essentials", "YouTube Music"),
+        collection("PL_robots", .Playlist, "Robots & Synths", "Alex • 48 songs"),
+        collection("RD_friday", .Mix, "Release Radar", "New music for you"),
+    ]
+    let similar: Vec<ytm.model.ArtistSummary> = [
+        ytm.model.ArtistSummary { id: "UC_justice", name: "Justice", subscribers: .Some("2.8M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_lcd", name: "LCD Soundsystem", subscribers: .Some("1.9M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_chemical", name: "The Chemical Brothers", subscribers: .Some("3.4M subscribers") },
+        ytm.model.ArtistSummary { id: "UC_kavinsky", name: "Kavinsky", subscribers: .Some("1.6M subscribers") },
+    ]
+    ytm.model.ArtistPage {
+        id: "UC_daft"
+        name: "Daft Punk"
+        subscribers: .Some("12.4M subscribers")
+        description: .Some("French electronic duo Thomas Bangalter and Guy-Manuel de Homem-Christo, known for house and disco-inflected productions.")
+        tracks: take_tracks(daft_linked_tracks(), 5u64)
+        albums: albums
+        singles: singles
+        videos: videos
+        featured: featured
+        similar: similar
+    }
+}
+
+fn get_lucky_lyrics() -> ytm.model.Lyrics {
+    let raw = [
+        (0u32, "♪"),
+        (31650u32, "Like the legend of the phoenix"),
+        (35840u32, "All ends with beginnings"),
+        (40200u32, "What keeps the planet spinning"),
+        (44240u32, "The force from the beginning (huh, look)"),
+        (52000u32, ""),
+        (58000u32, "We've come too far"),
+        (62000u32, "To give up who we are"),
+        (66000u32, "So let's raise the bar"),
+        (70000u32, "And our cups to the stars"),
+        (78000u32, ""),
+        (84000u32, "She's up all night 'til the sun"),
+        (88000u32, "I'm up all night to get some"),
+        (92000u32, "She's up all night for good fun"),
+        (96000u32, "I'm up all night to get lucky"),
+        (100000u32, "We're up all night 'til the sun"),
+        (104000u32, "We're up all night to get some"),
+        (108000u32, "We're up all night for good fun"),
+        (112000u32, "We're up all night to get lucky"),
+    ]
+    let lines: Vec<ytm.model.LyricLine> = []
+    for i in 0..raw.len() {
+        lines.push(ytm.model.LyricLine { start_ms: raw[i].0, text: raw[i].1.clone() })
+    }
+    ytm.model.Lyrics { lines: lines, synced: true, source: "Source: Musixmatch" }
+}

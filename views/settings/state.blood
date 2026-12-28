@@ -1,0 +1,316 @@
+namespace ytm.views.settings
+
+priv const GIB: u64 = 1073741824u64
+const MAX_CROSSFADE: f32 = 12.0
+pub const REPO_URL: str = "https://github.com/heditwo/ytm"
+pub const ISSUES_URL: str = "https://github.com/heditwo/ytm/issues"
+pub const RELEASES_URL: str = "https://github.com/heditwo/ytm/releases"
+
+pub enum UpdateState {
+    Idle
+    Checking
+    Available { version: str }
+    Downloading { pct: u8 }
+    Ready { version: str }
+    NotifyOnly { version: str }
+    Error { message: str }
+}
+
+pub struct State {
+    pub audio_quality: ytm.model.AudioQuality = .Auto
+    pub crossfade_seconds: f32 = 0.0
+    pub normalize_volume: bool = true
+    pub auto_update: bool = true
+    pub update: UpdateState = .Idle
+    pub release_notes_url: str = "https://github.com/heditwo/ytm/releases"
+    pub sleep_mode_index: u64 = 0u64
+    pub sleep_status: str = ""
+    pub discord_presence: bool = true
+    pub report_history: bool = true
+    pub cache_limit_bytes: u64 = 2147483648u64
+    pub cache_bytes: u64 = 0u64
+    pub cache_loaded: bool = false
+    pub clearing: bool = false
+    pub notice: str = ""
+    pub signed_in: bool = true
+    pub signing_in: bool = false
+}
+
+pub enum Msg {
+    PickAudioQuality { index: u64 }
+    SetCrossfade { seconds: f32, done: bool }
+    ToggleNormalize
+    ToggleAutoUpdate
+    CheckUpdate
+    InstallUpdate
+    RestartUpdate
+    OpenReleaseNotes
+    PickSleepMode { index: u64 }
+    ToggleDiscord
+    ToggleReportHistory
+    PickCacheLimit { index: u64 }
+    ClearCache
+    OpenDataFolder
+    SignIn
+    SignOut
+    OpenRepo
+    OpenIssues
+    OpenLog
+    CacheUsage { bytes: u64 }
+    CacheCleared
+    CacheClearFailed
+    UpdateChanged { state: UpdateState }
+    AccountChanged { signed_in: bool, signing_in: bool }
+    SleepChanged { mode_index: u64, status: str }
+    NoticeChanged { notice: str }
+    ReleaseNotesChanged { url: str }
+}
+
+pub enum Intent {
+    SetAudioQuality { quality: ytm.model.AudioQuality }
+    SetCrossfade { seconds: f32, done: bool }
+    SetNormalizeVolume { on: bool }
+    SetAutoUpdate { on: bool }
+    CheckUpdate
+    InstallUpdate
+    RestartUpdate
+    OpenUrl { url: str }
+    SetSleepMode { index: u64 }
+    ToggleDiscord
+    SetReportHistory { on: bool }
+    SetCacheLimit { bytes: u64 }
+    ClearCache
+    OpenDataFolder
+    SignIn
+    SignOut
+    OpenLog
+}
+
+pub const SLEEP_LABELS: [str; 6] = ["Off", "15 min", "30 min", "45 min", "60 min", "End of track"]
+pub const CAP_LABELS: [str; 4] = ["1 GiB", "2 GiB", "5 GiB", "10 GiB"]
+pub const CAP_BYTES: [u64; 4] = [1073741824u64, 2147483648u64, 5368709120u64, 10737418240u64]
+pub const QUALITY_LABELS: [str; 4] = ["Auto", "High", "Normal", "Data saver"]
+
+pub fn quality_index(q: ytm.model.AudioQuality) -> u64 {
+    match q {
+        ytm.model.AudioQuality.Auto => 0u64
+        ytm.model.AudioQuality.High => 1u64
+        ytm.model.AudioQuality.Normal => 2u64
+        ytm.model.AudioQuality.DataSaver => 3u64
+    }
+}
+
+pub fn quality_from_index(index: u64) -> ytm.model.AudioQuality {
+    match index {
+        1u64 => ytm.model.AudioQuality.High
+        2u64 => ytm.model.AudioQuality.Normal
+        3u64 => ytm.model.AudioQuality.DataSaver
+        _ => ytm.model.AudioQuality.Auto
+    }
+}
+
+pub fn clamp_crossfade(seconds: f32) -> f32 {
+    if !std.f32.is_finite(seconds) { return 0.0 }
+    if seconds < 0.0 { 0.0 } else if seconds > MAX_CROSSFADE { MAX_CROSSFADE } else { seconds }
+}
+
+pub fn snapped_crossfade(seconds: f32) -> f32 {
+    clamp_crossfade(std.f32.round(clamp_crossfade(seconds)))
+}
+
+pub fn format_crossfade(seconds: f32) -> str {
+    let v = clamp_crossfade(seconds)
+    if v < 0.5 { return "Off" }
+    let n = std.f32.round(v).to_u64()
+    "$n s"
+}
+
+pub fn human_bytes(bytes: u64) -> str {
+    let MIB: u64 = 1048576u64
+    if bytes >= GIB {
+        let gib = bytes.to_f64() / GIB.to_f64()
+        let rounded = std.f64.round(gib)
+        let diff = gib - rounded
+        let adiff = if diff < 0.0 { -diff } else { diff }
+        if adiff < 0.05 {
+            let n = rounded.to_u64()
+            "$n GiB"
+        } else {
+            let tenths = std.f64.round(gib * 10.0).to_u64()
+            let whole = tenths / 10u64
+            let frac = tenths % 10u64
+            "$whole.$frac GiB"
+        }
+    } else if bytes >= MIB {
+        let mb = (bytes + MIB / 2u64) / MIB
+        "$mb MB"
+    } else if bytes >= 1024u64 {
+        let kb = bytes / 1024u64
+        "$kb KB"
+    } else {
+        "$bytes B"
+    }
+}
+
+pub fn cache_cap_index(bytes: u64) -> u64 {
+    let i: u64 = 0u64
+    let best = 0u64
+    let best_diff = u64.MAX
+    while i < 4u64 {
+        let cap = CAP_BYTES[i]
+        let d = if bytes >= cap { bytes - cap } else { cap - bytes }
+        if d < best_diff {
+            best_diff = d
+            best = i
+        }
+        i += 1u64
+    }
+    best
+}
+
+pub fn update_busy(s: State) -> bool {
+    match s.update {
+        UpdateState.Checking => true
+        UpdateState.Downloading { .. } => true
+        UpdateState.Ready { .. } => true
+        _ => false
+    }
+}
+
+pub fn update_status(s: State) -> str {
+    match s.update {
+        UpdateState.Idle => "Up to date"
+        UpdateState.Checking => "Checking…"
+        UpdateState.Available { version } => "Version ${version} available"
+        UpdateState.Downloading { pct } => "Downloading… ${pct}%"
+        UpdateState.Ready { version } => "Version ${version} ready"
+        UpdateState.NotifyOnly { version } => "Version ${version} available on GitHub"
+        UpdateState.Error { message } => message.clone()
+    }
+}
+
+pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
+    match move m {
+        Msg.PickAudioQuality { index } => {
+            let q = quality_from_index(index)
+            s.audio_quality = q
+            .Some(Intent.SetAudioQuality { quality: q })
+        }
+        Msg.SetCrossfade { seconds, done } => {
+            let v = snapped_crossfade(seconds)
+            if v == s.crossfade_seconds { return .None }
+            s.crossfade_seconds = v
+            .Some(Intent.SetCrossfade { seconds: v, done })
+        }
+        Msg.ToggleNormalize => {
+            s.normalize_volume = !s.normalize_volume
+            .Some(Intent.SetNormalizeVolume { on: s.normalize_volume })
+        }
+        Msg.ToggleAutoUpdate => {
+            s.auto_update = !s.auto_update
+            .Some(Intent.SetAutoUpdate { on: s.auto_update })
+        }
+        Msg.CheckUpdate => {
+            if update_busy(s) { return .None }
+            s.update = UpdateState.Checking
+            .Some(Intent.CheckUpdate)
+        }
+        Msg.InstallUpdate => {
+            match s.update {
+                UpdateState.Available { .. } => {
+                    s.update = UpdateState.Downloading { pct: 0u8 }
+                    .Some(Intent.InstallUpdate)
+                }
+                _ => .None
+            }
+        }
+        Msg.RestartUpdate => {
+            match s.update {
+                UpdateState.Ready { .. } => .Some(Intent.RestartUpdate)
+                _ => .None
+            }
+        }
+        Msg.OpenReleaseNotes => {
+            .Some(Intent.OpenUrl { url: s.release_notes_url.clone() })
+        }
+        Msg.PickSleepMode { index } => {
+            let ix = if index > 5u64 { 5u64 } else { index }
+            s.sleep_mode_index = ix
+            if ix == 0u64 { s.sleep_status = "" }
+            .Some(Intent.SetSleepMode { index: ix })
+        }
+        Msg.ToggleDiscord => {
+            s.discord_presence = !s.discord_presence
+            .Some(Intent.ToggleDiscord)
+        }
+        Msg.ToggleReportHistory => {
+            s.report_history = !s.report_history
+            .Some(Intent.SetReportHistory { on: s.report_history })
+        }
+        Msg.PickCacheLimit { index } => {
+            let ix = if index > 3u64 { 3u64 } else { index }
+            let bytes = CAP_BYTES[ix]
+            s.cache_limit_bytes = bytes
+            .Some(Intent.SetCacheLimit { bytes })
+        }
+        Msg.ClearCache => {
+            if s.clearing { return .None }
+            s.clearing = true
+            s.notice = ""
+            .Some(Intent.ClearCache)
+        }
+        Msg.OpenDataFolder => .Some(Intent.OpenDataFolder),
+        Msg.SignIn => {
+            if s.signing_in { return .None }
+            s.signing_in = true
+            .Some(Intent.SignIn)
+        }
+        Msg.SignOut => {
+            if !s.signed_in { return .None }
+            s.signed_in = false
+            s.signing_in = false
+            .Some(Intent.SignOut)
+        }
+        Msg.OpenRepo => .Some(Intent.OpenUrl { url: REPO_URL }),
+        Msg.OpenIssues => .Some(Intent.OpenUrl { url: ISSUES_URL }),
+        Msg.OpenLog => .Some(Intent.OpenLog),
+        Msg.CacheUsage { bytes } => {
+            s.cache_bytes = bytes
+            s.cache_loaded = true
+            .None
+        }
+        Msg.CacheCleared => {
+            s.clearing = false
+            s.cache_bytes = 0u64
+            s.cache_loaded = true
+            s.notice = "Cache cleared."
+            .None
+        }
+        Msg.CacheClearFailed => {
+            s.clearing = false
+            .None
+        }
+        Msg.UpdateChanged { state } => {
+            s.update = state
+            .None
+        }
+        Msg.AccountChanged { signed_in, signing_in } => {
+            s.signed_in = signed_in
+            s.signing_in = signing_in
+            .None
+        }
+        Msg.SleepChanged { mode_index, status } => {
+            s.sleep_mode_index = mode_index
+            s.sleep_status = status
+            .None
+        }
+        Msg.NoticeChanged { notice } => {
+            s.notice = notice
+            .None
+        }
+        Msg.ReleaseNotesChanged { url } => {
+            s.release_notes_url = url
+            .None
+        }
+    }
+}

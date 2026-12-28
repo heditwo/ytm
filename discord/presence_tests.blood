@@ -1,0 +1,46 @@
+namespace ytm.discord
+
+priv fn reply(mut out: Vec<u8>, op: u32, json: str) {
+    let frame = encode_frame(op, std.bytes.of_str(json))
+    for b in frame { out.push(b) }
+}
+
+test "Discord pipe paths are pipe names on Windows" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        let paths = candidate_paths()
+        assert paths.len() == 10u64
+        assert paths[0u64] == r"\\.\pipe\discord-ipc-0"
+        assert paths[9u64] == r"\\.\pipe\discord-ipc-9"
+    }
+}
+
+test "the Discord pipe layer reads what has arrived and reports a closed pipe" {
+    let state = ytm.platform.fake_native()
+    let replies: Vec<u8> = []
+    reply(mut replies, OP_PING, "{\"nonce\":\"p\"}")
+    reply(mut replies, OP_FRAME, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}")
+    std.sync.Shared.with_mutex<ytm.platform.FakeNative, ()>(state, |mut st: ytm.platform.FakeNative| {
+        st.server = "b"
+        st.replies = replies.clone()
+    })
+    provide { ytm.platform.Native.Fake(state.share()) } {
+        assert !ytm.platform.Native.pipe_connect("a") && ytm.platform.Native.pipe_connect("b")
+        provide { IpcStream.Pipe } {
+            let p = Presence {}
+            assert start_handshake(mut p, 0u64)
+            assert presence_step(mut p, 1u64, 1u64, 7u32) && p.ready
+            assert presence_step(mut p, 2u64, 2u64, 7u32)
+        }
+        ytm.platform.Native.pipe_disconnect()
+        provide { IpcStream.Pipe } {
+            let p = Presence {}
+            assert !presence_step(mut p, 3u64, 3u64, 7u32)
+        }
+    }
+    let sent = std.sync.Shared.with_mutex<ytm.platform.FakeNative, Vec<u8>>(state, |mut st: ytm.platform.FakeNative| st.sent.clone())
+    let second_at = 8u64 + handshake_json().len()
+    assert decode_frame(sent.view_of()) is Option.Some(f) && f.0 == OP_HANDSHAKE
+    assert decode_frame(sent.view_of()[second_at..sent.len()]) is Option.Some(f) && f.0 == OP_PONG
+    std.sync.Shared.release_mutex(move state)
+}

@@ -1,0 +1,10 @@
+namespace ytm.innertube
+
+test "yt-dlp arguments match Rust parity" {
+    let specs: Vec<str> = ["deno:/usr/bin/deno", "node:/usr/bin/node"]
+    let joined = std.text.join(ytdlp_args("vid1", .Some("/tmp/cookies.txt"), specs), "|")
+    assert joined == "--format|bestaudio|--get-url|--no-warnings|--no-playlist|--no-js-runtimes|--js-runtimes|deno:/usr/bin/deno|--js-runtimes|node:/usr/bin/node|--cookies|/tmp/cookies.txt|https://music.youtube.com/watch?v=vid1"
+    let none: Vec<str> = []
+    let plain = std.text.join(ytdlp_args("vid1", .None, none), "|")
+    assert plain == "--format|bestaudio|--get-url|--no-warnings|--no-playlist|https://music.youtube.com/watch?v=vid1"
+}

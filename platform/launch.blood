@@ -1,0 +1,52 @@
+/// Programs that run on after ytm: the next version of ytm itself, and the desktop's file and link handlers.
+namespace ytm.platform
+
+/// Starts `cmd` without waiting for it and without a console or shared output.
+fn spawn_detached(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }) catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        Result.Ok(_) => true,
+        Result.Err(err) => {
+            let std.sys.IoDetachError { child: failed, .. } = err
+            std.sys.IoChild.abort(move failed)
+            false
+        },
+    }
+}
+
+/// Starts the installed ytm again with the same arguments, for after an update.
+pub fn relaunch(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let exe = exe_path() ?? return false
+    let cmd = std.sys.command(native_path(exe))
+    for a in args { std.sys.arg(mut cmd, a) }
+    spawn_detached(cmd)
+}
+
+/// The program and arguments that open a web page, file or folder in the user's default program.
+fn open_command(windows: bool, target: str) -> Vec<str> {
+    if windows { ["rundll32.exe", "url.dll,FileProtocolHandler", target.clone()] } else { ["xdg-open", target.clone()] }
+}
+
+priv fn open_target(target: str) -> bool needs { std.sys.Process } {
+    let words = open_command(std.os.target() is .Windows, target)
+    let cmd = std.sys.command(words[0u64])
+    for i in 1u64..words.len() { std.sys.arg(mut cmd, words[i]) }
+    spawn_detached(cmd)
+}
+
+/// Opens a web page. Release notes come from the network, so nothing but https goes to the desktop.
+pub fn open_url(url: str) -> bool needs { std.sys.Process } {
+    if !url.starts_with("https://") { return false }
+    open_target(url)
+}
+
+pub fn open_path(path: str) -> bool needs { std.sys.Process } {
+    open_target(native_path(path))
+}

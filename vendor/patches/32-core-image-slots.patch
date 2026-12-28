@@ -1,0 +1,37 @@
+diff --git a/vendor/ui/linux/wgpu_linux.c b/vendor/ui/linux/wgpu_linux.c
+index ad36251da6..ef6ae51481 100644
+--- a/vendor/ui/linux/wgpu_linux.c
++++ b/vendor/ui/linux/wgpu_linux.c
+@@ -49,7 +49,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
+ #define MAX_IMAGE_INSTS 1024u
+ // Image ids are 1..MAX_IMAGES; 0 names none.
+-#define MAX_IMAGES      256u
++#define MAX_IMAGES      1024u
+ #define MAX_IMAGE_DIM   16384u
+ 
+ // One uploaded image: its texture and the bind group image_fs reads it through. Releasing them
+diff --git a/vendor/ui/win/d3d12_win.c b/vendor/ui/win/d3d12_win.c
+index edf8483c00..c2ad605223 100644
+--- a/vendor/ui/win/d3d12_win.c
++++ b/vendor/ui/win/d3d12_win.c
+@@ -45,15 +45,15 @@
+ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
+ #define MAX_STROKES        4096u
+ #define MAX_IMAGE_INSTS    1024u
+-#define MAX_IMAGES         256u
++#define MAX_IMAGES         1024u
+ #define MAX_IMAGE_DIM      16384u
+ 
+-// Shader-visible SRV descriptor heap layout (340 slots total, 0 sampler heap):
++// Shader-visible SRV descriptor heap layout (1108 slots total, 0 sampler heap):
+ //   [0 .. 17]   : RING_COUNT(3) * 6 structured-buffer SRVs (t0..t5 per ring slot)
+ //   [18]        : glyph atlas R8_UNORM SRV (t6)
+ //   [19]        : dummy 1x1 transparent RGBA8 SRV (safe fallback for t7)
+-//   [20 .. 275] : MAX_IMAGES(256) uploaded image SRVs (t7)
+-//   [276 .. 339]: UI_MAX_EXTERNAL(64) external texture SRVs (t7)
++//   [20 .. 1043]  : MAX_IMAGES(1024) uploaded image SRVs (t7)
++//   [1044 .. 1107]: UI_MAX_EXTERNAL(64) external texture SRVs (t7)
+ #define SRV_RING_STRIDE    6u
+ #define SRV_SLOT_ATLAS     (RING_COUNT * SRV_RING_STRIDE)
+ #define SRV_SLOT_DUMMY     (SRV_SLOT_ATLAS + 1u)

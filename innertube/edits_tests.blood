@@ -17,19 +17,6 @@ test "rating endpoints and bodies match expected json" {
     assert rating_endpoint(.Unrated) == "like/removelike"
     assert rate_body(.Video { id: "abc" }) == r#"{"target":{"videoId":"abc"}}"#
     assert rate_body(.Playlist { id: "PL123" }) == r#"{"target":{"playlistId":"PL123"}}"#
-    assert rate_video_body("v1") == r#"{"target":{"videoId":"v1"}}"#
-    assert rate_playlist_body("OLAK1") == r#"{"target":{"playlistId":"OLAK1"}}"#
-}
-
-test "feedback and channel bodies match expected json" {
-    let tokens: Vec<str> = ["tok1", "tok2"]
-    assert feedback_body(tokens) == r#"{"feedbackTokens":["tok1","tok2"]}"#
-    let empty: Vec<str> = []
-    assert feedback_body(empty) == r#"{"feedbackTokens":[]}"#
-    assert subscribe_body("UC1") == r#"{"channelIds":["UC1"]}"#
-    assert unsubscribe_body("UC1") == r#"{"channelIds":["UC1"]}"#
-    let ids: Vec<str> = ["UC1", "UC2"]
-    assert channel_ids_body(ids) == r#"{"channelIds":["UC1","UC2"]}"#
 }
 
 test "playlist edit bodies match expected json" {
@@ -65,21 +52,11 @@ test "write responses are checked for errors and failed statuses" {
     assert malformed is .Rejected { detail: "bad reply from like/like" }
 }
 
-test "extracts save and remove feedback tokens from a track menu" {
-    provide { std.sys.SystemFs } {
-        let text = std.sys.Fs.read_text("innertube/fixtures/library_feedback.json")?
-        assert library_feedback_token(text, "vid_fb", true) is .Some("SYNTHETIC_ADD_TOKEN")
-        assert library_feedback_token(text, "vid_fb", false) is .Some("SYNTHETIC_REMOVE_TOKEN")
-        assert library_feedback_token(text, "missing", true) is .None
-        assert library_feedback_token("not json", "vid_fb", true) is .None
-    }
-}
-
 test "like posts the expected endpoint, body and headers" {
     let cfg = edit_ok_cfg()
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
         let session = ytm.auth.Session { cookie_header: "SID=fake", sapisid: .Some("secret"), auth_user: .Some("0") }
-        let _ = like(session, "vid1")?
+        let _ = set_rating(session, .Video { id: "vid1" }, .Like)?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1
         let req = sent[0]
@@ -103,8 +80,8 @@ test "dislike and remove like use their own endpoints" {
     let cfg = edit_ok_cfg()
     provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
         let session = edit_test_session()
-        let _ = dislike(session, "vid1")?
-        let _ = remove_like(session, "vid1")?
+        let _ = set_rating(session, .Video { id: "vid1" }, .Dislike)?
+        let _ = set_rating(session, .Video { id: "vid1" }, .Unrated)?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 2
         assert sent[0].url == "https://music.youtube.com/youtubei/v1/like/dislike?prettyPrint=false"
@@ -117,7 +94,6 @@ test "playlist and library edits post to the expected endpoints" {
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/playlist/create" }, 200u16, r#"{"playlistId":"PLnew"}"#))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/playlist/delete" }, 200u16, r#"{"status":"STATUS_SUCCEEDED"}"#))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse/edit_playlist" }, 200u16, r#"{"status":"STATUS_SUCCEEDED"}"#))
-        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/feedback" }, 200u16, r#"{"responseContext":{}}"#))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/subscription/subscribe" }, 200u16, r#"{}"#))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/subscription/unsubscribe" }, 200u16, r#"{}"#))
         .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/like/like" }, 200u16, r#"{}"#))
@@ -134,14 +110,10 @@ test "playlist and library edits post to the expected endpoints" {
         let _ = delete_playlist(session, "PLnew")?
         let _ = subscribe(session, "UC1")?
         let _ = unsubscribe(session, "UC1")?
-        let tokens: Vec<str> = ["tok1"]
-        let _ = edit_library_feedback(session, tokens)?
         let _ = add_playlist_to_library(session, "OLAK1")?
         let _ = remove_playlist_from_library(session, "OLAK1")?
-        let _ = add_album_to_library(session, "OLAK2")?
-        let _ = remove_album_from_library(session, "OLAK2")?
         let sent = http.ClientStubCtrl.requests()
-        assert sent.len() == 13
+        assert sent.len() == 10
         let paths = [
             "/youtubei/v1/playlist/create",
             "/youtubei/v1/browse/edit_playlist",
@@ -151,9 +123,6 @@ test "playlist and library edits post to the expected endpoints" {
             "/youtubei/v1/playlist/delete",
             "/youtubei/v1/subscription/subscribe",
             "/youtubei/v1/subscription/unsubscribe",
-            "/youtubei/v1/feedback",
-            "/youtubei/v1/like/like",
-            "/youtubei/v1/like/removelike",
             "/youtubei/v1/like/like",
             "/youtubei/v1/like/removelike",
         ]
@@ -166,11 +135,8 @@ test "playlist and library edits post to the expected endpoints" {
             r#"{"playlistId":"PLnew"}"#,
             r#"{"channelIds":["UC1"]}"#,
             r#"{"channelIds":["UC1"]}"#,
-            r#"{"feedbackTokens":["tok1"]}"#,
             r#"{"target":{"playlistId":"OLAK1"}}"#,
             r#"{"target":{"playlistId":"OLAK1"}}"#,
-            r#"{"target":{"playlistId":"OLAK2"}}"#,
-            r#"{"target":{"playlistId":"OLAK2"}}"#,
         ]
         for i in 0..sent.len() {
             let req = sent[i]
@@ -193,7 +159,7 @@ test "edit failures surface server messages and bad replies" {
         let session = edit_test_session()
         let detail = ""
         let failed = try {
-            let _ = like(session, "v")?
+            let _ = set_rating(session, .Video { id: "v" }, .Like)?
             false
         } catch {
             Error.Action { detail: d } => {
@@ -251,24 +217,5 @@ test "create playlist rejects invalid titles and replies without an id" {
         }
         assert no_id
         assert http.ClientStubCtrl.request_count() == 1
-    }
-}
-
-test "replaceable endpoints accept unsubscribe lists" {
-    let cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok {
-        status: 200u16,
-        body: std.bytes.of_str(r#"{}"#),
-    })
-    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
-        let session = edit_test_session()
-        let ids: Vec<str> = ["UC1", "UC2"]
-        let _ = unsubscribe_artists(session, ids)?
-        let sent = http.ClientStubCtrl.requests()
-        assert sent.len() == 1
-        assert sent[0].url == "https://music.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false"
-        match sent[0].body {
-            http.ClientBody.Json { data } => assert data == r#"{"channelIds":["UC1","UC2"]}"#,
-            _ => assert false,
-        }
     }
 }

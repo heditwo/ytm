@@ -1,0 +1,98 @@
+/// Media keys and the desktop's media controls.
+namespace ytm
+
+pub fn drain_mpris(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { ytm.media.MediaControls } {
+    loop {
+        let cmd = ytm.media.MediaControls.poll()
+        match cmd {
+            .Some(c) => match c {
+                .Play => on(mut s, Msg.SetPaused { paused: false }, mut cmds),
+                .Pause => on(mut s, Msg.SetPaused { paused: true }, mut cmds),
+                .Toggle => on(mut s, Msg.TogglePause, mut cmds),
+                .Stop => on(mut s, Msg.StopPlayback, mut cmds),
+                .Next => on(mut s, Msg.NextTrack, mut cmds),
+                .Previous => on(mut s, Msg.PrevTrack, mut cmds),
+                .Seek { offset_us } => {
+                    let delta = (offset_us.to_f64() / 1000000.0).to_f32()
+                    on(mut s, Msg.SeekBy { delta: delta }, mut cmds)
+                }
+                .SetPosition { us } => {
+                    let seconds = (us.to_f64() / 1000000.0).to_f32()
+                    on(mut s, Msg.Seek { seconds: seconds }, mut cmds)
+                }
+                .SetVolume { volume } => {
+                    on(mut s, Msg.SetVolume { volume: (volume * 100.0).to_f32() }, mut cmds)
+                }
+                .SetShuffle { on: flag } => {
+                    if s.playback.shuffle != flag {
+                        on(mut s, Msg.ToggleShuffle, mut cmds)
+                    }
+                }
+                .SetLoopStatus { status } => {
+                    let target = match status {
+                        .None => RepeatMode.Off
+                        .Playlist => RepeatMode.All
+                        .Track => RepeatMode.One
+                    }
+                    let guard = 0u64
+                    while s.playback.repeat != target && guard < 4u64 {
+                        on(mut s, Msg.CycleRepeat, mut cmds)
+                        guard += 1u64
+                    }
+                }
+                .Raise => (),
+                .Quit => (),
+                .OpenTrack { .. } => (),
+            },
+            .None => break,
+        }
+    }
+}
+
+pub fn sync_mpris(mut s: AppState) needs { ytm.media.MediaControls } {
+    if !s.mpris_enabled { return }
+    let idx = s.playback.index()
+    match idx {
+        .Some(i) => {
+            let id = s.playback.queue[i].id.clone()
+            if s.mpris_sent_id != id {
+                ytm.media.MediaControls.set_metadata(s.playback.queue[i].clone())
+                s.mpris_sent_id = id
+                s.mpris_sent_pos = -100.0
+            }
+            let playing = !s.playback.paused
+            let diff = s.mpris_sent_pos - s.playback.elapsed
+            let far = diff > 1.0 || diff < -1.0
+            if s.mpris_sent_paused != playing || far {
+                ytm.media.MediaControls.set_playback(playing, s.playback.elapsed.to_f64())
+                s.mpris_sent_paused = playing
+                s.mpris_sent_pos = s.playback.elapsed
+            }
+        }
+        .None => {
+            if !s.mpris_sent_id.is_empty() {
+                ytm.media.MediaControls.clear_metadata()
+                s.mpris_sent_id = ""
+                s.mpris_sent_pos = -100.0
+            }
+            ytm.media.MediaControls.set_stopped()
+            s.mpris_sent_paused = true
+        }
+    }
+    ytm.media.MediaControls.set_volume(Playback.volume_fraction(s.playback).to_f64())
+    ytm.media.MediaControls.set_shuffle(s.playback.shuffle)
+    let loop_status: ytm.media.LoopStatus = match s.playback.repeat {
+        .Off => ytm.media.LoopStatus.None
+        .All => ytm.media.LoopStatus.Playlist
+        .One => ytm.media.LoopStatus.Track
+    }
+    ytm.media.MediaControls.set_loop_status(loop_status)
+    let (can_next, can_prev): (bool, bool) = match idx {
+        .Some(i) => {
+            let n = s.playback.queue.len()
+            (i + 1u64 < n || s.playback.repeat is .All, i > 0u64 || s.playback.repeat is .All)
+        }
+        .None => (false, false),
+    }
+    ytm.media.MediaControls.set_queue_state(can_next, can_prev)
+}

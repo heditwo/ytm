@@ -1,0 +1,22 @@
+namespace ytm
+
+test "without flags ytm opens its window" {
+    let launch = parse_launch([])
+    assert launch.mode is .Window && launch.w == 1120.0 && launch.h == 740.0
+    assert parse_launch(["--live", "--unknown", "--snap"]).mode is .Window
+}
+
+test "--snap draws a fixture, and with --live the real pages" {
+    let fixture = parse_launch(["--snap", "a.png", "--scene", "home", "--size", "900x600"])
+    assert fixture.mode is .Snapshot { path, scene } && path == "a.png" && scene == "home"
+    assert fixture.w == 900.0 && fixture.h == 600.0
+    assert parse_launch(["--headless-render", "a.png"]).mode is .Snapshot { scene, .. } && scene == "demo"
+    let real = parse_launch(["--live", "--snap", "a.png", "--query", "daft punk"])
+    assert real.mode is .LiveSnapshot { query, .. } && query is .Some(text) && text == "daft punk"
+}
+
+test "--bench and --smoke-play take their options" {
+    let bench = parse_launch(["--bench", "advance", "--ids", "a,b", "--dwell", "x", "--crossfade", "6", "--count", "3"])
+    assert bench.mode is .Bench { plan } && plan.kind == "advance" && plan.ids == ["a", "b"] && plan.dwell_ms == 5000u64 && plan.crossfade == 6.0 && plan.count == 3u64
+    assert parse_launch(["--smoke-play", "abc"]).mode is .SmokePlay { id } && id == "abc"
+}

@@ -1,0 +1,6 @@
+namespace ytm
+
+test "a VPN or DNS filter that uses private addresses does not cut the app off, and plain HTTP stays refused" {
+    let config = web_config()
+    assert config.allow_private_ips && !config.allow_http
+}

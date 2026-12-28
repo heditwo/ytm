@@ -1,0 +1,21 @@
+namespace ytm
+
+@derive(Copy)
+pub struct AccountLookup {
+    pub seq: u64 = 0u64
+    pub running: bool = false
+    pub attempts: u32 = 0u32
+    /// When to ask again; 0 for never.
+    pub due_ms: u64 = 0u64
+    /// Signed-in requests wait until then.
+    pub hold_until_ms: u64 = 0u64
+    /// Something was loaded without knowing the account.
+    pub guessed: bool = false
+}
+
+fn account_known(s: AppState) -> bool {
+    match s.session { .Some(sess) => sess.auth_user is .Some(_), .None => false }
+}
+
+/// The session that a request goes out with.
+fn request_session(s: AppState) -> Option<ytm.auth.Session> { if s.signed_in { s.session.clone() } else { .None } }

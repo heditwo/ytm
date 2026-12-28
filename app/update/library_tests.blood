@@ -1,0 +1,18 @@
+namespace ytm
+
+test "signed-out liked and library queue local cache reads" {
+    let s = AppState { live: true, signed_in: false }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Nav { page: .Library }, mut cmds)
+    let saw_lib = false
+    for i in 0..s.jobs.len() {
+        if s.jobs[i] is .LibraryLocal { .. } { saw_lib = true }
+    }
+    assert saw_lib
+    on(mut s, Msg.Nav { page: .Liked }, mut cmds)
+    let saw_liked = false
+    for i in 0..s.jobs.len() {
+        if s.jobs[i] is .LikedLocal { .. } { saw_liked = true }
+    }
+    assert saw_liked
+}

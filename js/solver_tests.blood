@@ -15,7 +15,7 @@ test "one engine answers every challenge and reloads for a new player" {
         std.sys.Fs.remove(first)?
         assert Solver.solve("aaaaaaaa", first, .Some("x"), .None)?.0 is .Some(r) && r == "n:x3"
         assert Solver.solve("bbbbbbbb", second, .Some("x"), .None)?.0 is .Some(r) && r == "other:x"
-        let unsolved = try { let _ = Solver.solve("bbbbbbbb", second, .None, .Some("y"))?; false } catch { _ => true }
+        let unsolved = try { let _ = Solver.solve("bbbbbbbb", second, .None, .Some("y"))?; false } catch { JsError { .. } => true }
         assert unsolved
         assert Solver.solve("bbbbbbbb", second, .Some("z"), .None)?.0 is .Some(r) && r == "other:z"
     }

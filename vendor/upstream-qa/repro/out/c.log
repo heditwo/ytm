@@ -1,7 +1,0 @@
-query-v2 test scope=reaching
-repro_c.simple arithmetic (depth 0, Direct) native
-refused repro_c.simple arithmetic: [lower] rejected emit: link exit 1: /usr/bin/ld: __blood_heap_allocs: TLS definition in /home/hedi/Work/worktrees/ytm/blood-work/ui-upstream-qa/blood/.blood/db-repro-c/k2-objects/o8bf8b047ea16d58951e7f6ded1e194e10d1ce187865ce87db10107583c27bc5d.o section .tbss.__blood_heap_allocs mismatches non-TLS reference in /tmp/.blood-std-archive.blood-tmp-3421030-11639242344134646116/libblood_std-0111281bbffa469ca083beb63f5b79b44358fb58da8f65ddaf6cc8bbad909556.a(fn_47.o)
-/usr/bin/ld: /tmp/.blood-std-archive.blood-tmp-3421030-11639242344134646116/libblood_std-0111281bbffa469ca083beb63f5b79b44358fb58da8f65ddaf6cc8bbad909556.a: error adding symbols: bad value
-clang: error: linker command failed with exit code 1 (use -v to see invocation)
- (link /tmp/.k2-test.blood-tmp-3421030-2612903197003232872/selected.bin)
-listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

@@ -1,0 +1,19 @@
+namespace ytm.innertube
+
+priv fn release_json(id: str, kind: str) -> str {
+    "{\"musicTwoRowItemRenderer\":{\"title\":{\"runs\":[{\"text\":\"R $id\"}]},\"subtitle\":{\"runs\":[{\"text\":\"$kind\"},{\"text\":\" • \"},{\"text\":\"2001\"}]},\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"MPREb_$id\"}}}}"
+}
+
+test "the discography lists every release, singles apart" {
+    let text = "{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"gridRenderer\":{\"items\":[${release_json("a", "Album")},${release_json("b", "Single")},${release_json("c", "EP")}],\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"g2\"}}]}}]}}}}]}}}"
+    let (releases, token) = parse_discography(text, "Band")?
+    assert releases.len() == 3
+    assert token is .Some("g2")
+    let page = ytm.model.ArtistPage { id: "UC", name: "Band" }
+    split_releases(mut page, releases)
+    assert page.albums.len() == 2
+    assert page.singles.len() == 1
+    assert page.albums[1].id == "MPREb_c"
+    assert page.singles[0].subtitle == "Band • 2001"
+    assert has_discography("{\"pageType\":\"MUSIC_PAGE_TYPE_ARTIST_DISCOGRAPHY\"}")
+}

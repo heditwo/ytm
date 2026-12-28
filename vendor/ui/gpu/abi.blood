@@ -684,6 +684,12 @@ namespace ui
 @derive(Eq, Show, Copy)
 pub struct ImageId { raw: u32 }
 
+pub const IMAGE_MASK: u32 = 0x40000000u32
+
+pub fn ImageId.mask(index: u32) -> ui.ImageId {
+    ui.ImageId { raw: ui.IMAGE_MASK | index }
+}
+
 pub fn ImageId.none() -> ui.ImageId { ui.ImageId { raw: 0u32 } }
 
 pub fn ImageId.is_none(id: ui.ImageId) -> bool { id.raw == 0u32 }
@@ -898,7 +904,7 @@ priv fn half2(a: f32, b: f32) -> simd<f16, 2> {
 
 /// `c` premultiplied by its alpha times `alpha_mul`.
 @budget(max_heap_allocs: 0)
-priv fn premul(c: ui.Color, alpha_mul: f32) -> simd<f16, 4> {
+fn premul(c: ui.Color, alpha_mul: f32) -> simd<f16, 4> {
     let a: f32 = c.a * alpha_mul
     half4(c.r * a, c.g * a, c.b * a, a)
 }

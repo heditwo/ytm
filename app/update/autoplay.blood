@@ -1,0 +1,43 @@
+/// The radio that follows the queue.
+namespace ytm
+
+fn on_autoplay_loaded(mut s: AppState, seq: u64, video_id: str, tracks: Vec<ytm.model.Track>) {
+    if seq != s.autoplay_seq { return }
+    s.autoplay_loading = false
+    let waiting = s.autoplay_waiting
+    s.autoplay_waiting = false
+    let before = s.playback.queue.len()
+    for t in tracks {
+        if t.id != video_id && index_of_track(s.playback.queue, t.id) is .None { s.playback.queue.push(t.clone()) }
+    }
+    let added = s.playback.queue.len() > before
+    queue_grew(mut s, before)
+    s.next_check_ms = 0u64
+    if !waiting { return }
+    if added {
+        s.status = ""
+        play_on(mut s)
+    } else {
+        s.playback.paused = true
+        s.status = "Nothing more to play"
+    }
+}
+
+fn on_autoplay_failed(mut s: AppState, seq: u64, move message: str) {
+    if seq != s.autoplay_seq { return }
+    s.autoplay_loading = false
+    s.autoplay_for = ""
+    s.next_check_ms = s.now_ms + PREFETCH_RETRY_MS
+    if !s.autoplay_waiting { return }
+    s.autoplay_waiting = false
+    s.playback.paused = true
+    s.status = move message
+}
+
+/// Asks for the radio that follows the queue's track `index`.
+fn request_autoplay(mut s: AppState, index: u64) {
+    s.autoplay_seq += 1u64
+    s.autoplay_loading = true
+    s.autoplay_for = s.playback.queue[index].id.clone()
+    s.jobs.push(Job.Autoplay { seq: s.autoplay_seq, video_id: s.autoplay_for.clone(), session: request_session(s) })
+}

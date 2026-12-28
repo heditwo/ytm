@@ -1,0 +1,125 @@
+namespace ytm.views.menus
+
+test "suggestions keyboard moves selection and wraps" {
+    let s = suggestions_fixture()
+    s.selected = .None
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(0u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(1u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
+    assert s.selected is .Some(0u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Up)
+    assert s.selected is .Some(4u64)
+    let _ = suggestions_update(mut s, SuggestionsMsg.Down)
+    assert s.selected is .Some(0u64)
+    let up = suggestions_fixture()
+    up.selected = .None
+    let _ = suggestions_update(mut up, SuggestionsMsg.Up)
+    assert up.selected is .Some(4u64)
+}
+
+test "suggestions accept, submit and dismiss" {
+    let s = suggestions_fixture()
+    match suggestions_update(mut s, SuggestionsMsg.Accept) {
+        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk get lucky",
+        _ => assert false,
+    }
+    assert !s.open
+    assert s.query == "daft punk get lucky"
+    assert s.selected is .None
+
+    let submit = suggestions_fixture()
+    submit.selected = .None
+    match suggestions_update(mut submit, SuggestionsMsg.Accept) {
+        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
+        _ => assert false,
+    }
+    assert !submit.open
+
+    let explicit = suggestions_fixture()
+    match suggestions_update(mut explicit, SuggestionsMsg.Submit) {
+        .Some(SuggestionsIntent.Submit { query }) => assert query == "daft punk",
+        _ => assert false,
+    }
+    let click = suggestions_fixture()
+    match suggestions_update(mut click, SuggestionsMsg.Select { index: 2u64 }) {
+        .Some(SuggestionsIntent.AcceptSuggestion { text }) => assert text == "daft punk one more time",
+        _ => assert false,
+    }
+    let close = suggestions_fixture()
+    let _ = suggestions_update(mut close, SuggestionsMsg.Close)
+    assert !close.open
+    assert close.selected is .None
+}
+
+test "suggestions query change, focus and loaded state" {
+    let s = suggestions_fixture()
+    s.open = false
+    match suggestions_update(mut s, SuggestionsMsg.Changed { query: "  daft  " }) {
+        .Some(SuggestionsIntent.QueryChanged { query }) => assert query == "daft",
+        _ => assert false,
+    }
+    assert s.open
+    assert s.selected is .None
+    let empty = suggestions_fixture()
+    match suggestions_update(mut empty, SuggestionsMsg.Changed { query: "   " }) {
+        .None => {}
+        .Some(_) => assert false,
+    }
+    assert !empty.open
+    let blur = suggestions_fixture()
+    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: false })
+    assert !blur.focused
+    assert !blur.open
+    assert blur.selected is .None
+    let _ = suggestions_update(mut blur, SuggestionsMsg.Focused { focused: true })
+    assert blur.open
+    let loaded = suggestions_fixture()
+    loaded.suggestions = []
+    loaded.open = false
+    let _ = suggestions_update(mut loaded, SuggestionsMsg.Loaded {
+        suggestions: ["alpha", "beta"]
+    })
+    assert loaded.open
+    assert loaded.suggestions.len() == 2u64
+    assert loaded.selected is .None
+}
+
+test "suggestions dropdown placement anchors below and flips" {
+    let p = place_dropdown(57.0, 8.0, 379.0, 36.0, 5u64, 1120.0, 740.0, 8.0)
+    assert close(p.x, 57.0)
+    assert close(p.y, 50.0)
+    assert close(p.w, 560.0)
+    assert close(p.h, 210.0)
+    assert !p.flip_y
+    let flip = place_dropdown(57.0, 700.0, 379.0, 30.0, 3u64, 1120.0, 740.0, 8.0)
+    assert close(flip.y, 564.0)
+    assert flip.flip_y
+    assert close(flip.h, 130.0)
+    let right = place_dropdown(800.0, 50.0, 300.0, 36.0, 2u64, 1120.0, 740.0, 8.0)
+    assert close(right.x, 552.0)
+    let narrow = place_dropdown(57.0, 50.0, 300.0, 36.0, 2u64, 500.0, 740.0, 8.0)
+    assert close(narrow.w, 484.0)
+    assert close(narrow.x, 8.0)
+}
+
+pub fn suggestions_fixture() -> SuggestionsState {
+    SuggestionsState {
+        query: "daft punk"
+        suggestions: [
+            "daft punk",
+            "daft punk get lucky",
+            "daft punk one more time",
+            "daft punk instant crush",
+            "daft punk veridis quo",
+        ]
+        open: true
+        focused: true
+        selected: .Some(1u64)
+        anchor_x: 57.0
+        anchor_y: 8.0
+        anchor_w: 379.0
+        anchor_h: 36.0
+    }
+}

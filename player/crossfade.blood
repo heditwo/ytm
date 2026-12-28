@@ -1,14 +1,8 @@
 /// Crossfade curves and dual-mpv playback engine, mirroring ytm-core crossfade.rs and player.rs.
 namespace ytm.player
 
-/// Crossfade volume update rate.
-pub const CROSSFADE_UPDATE_HZ: f64 = 30.0
 /// Manual skip fade length, to avoid clicks.
 pub const MANUAL_FADE_SECONDS: f64 = 0.15
-/// Settings clamp for crossfade seconds.
-pub const MAX_CROSSFADE_SECONDS: f64 = 12.0
-/// Sleep timer fade length from the app's SleepMode.
-pub const SLEEP_FADE_SECONDS: f64 = 10.0
 
 /// Equal-power (outgoing, incoming) gains at `progress` (0 to 1).
 pub fn equal_power_gains(progress: f64) -> (f64, f64) {
@@ -23,51 +17,10 @@ pub fn equal_power_gains(progress: f64) -> (f64, f64) {
     (std.f64.cos(angle), std.f64.sin(angle))
 }
 
-/// Crossfade start position in seconds; `None` when off or duration unknown.
-pub fn crossfade_start(duration: f64, crossfade_seconds: f64) -> Option<f64> {
-    if !std.f64.is_finite(duration) || duration <= 0.0
-        || !std.f64.is_finite(crossfade_seconds) || crossfade_seconds <= 0.0 {
-        return .None
-    }
-    let start = duration - crossfade_seconds
-    .Some(if start > 0.0 { start } else { 0.0 })
-}
-
 /// Outgoing gain during a manual skip.
 pub fn manual_fade_gain(progress: f64) -> f64 {
     let (out, _incoming) = equal_power_gains(progress)
     out
-}
-
-pub fn update_interval_ms() -> u64 {
-    (1000.0 / CROSSFADE_UPDATE_HZ + 0.5).to_u64()
-}
-
-pub fn clamp_crossfade(seconds: f64) -> f64 {
-    if !std.f64.is_finite(seconds) { return 0.0 }
-    if seconds < 0.0 { 0.0 } else if seconds > MAX_CROSSFADE_SECONDS { MAX_CROSSFADE_SECONDS } else { seconds }
-}
-
-/// Same non-empty album and artist text; skip crossfade for a gapless transition.
-pub fn same_album(current: ytm.model.Track, next: ytm.model.Track) -> bool {
-    let a = match current.album {
-        .Some(text) => std.text.lower(text.trim()),
-        .None => return false,
-    }
-    let b = match next.album {
-        .Some(text) => std.text.lower(text.trim()),
-        .None => return false,
-    }
-    if a.is_empty() || a != b { return false }
-    std.text.lower(current.artists.trim()) == std.text.lower(next.artists.trim())
-}
-
-/// Sleep timer volume fade used by the app's SleepMode over SLEEP_FADE_SECONDS.
-pub fn fade_volume(base: f64, elapsed_secs: f64) -> f64 {
-    if !std.f64.is_finite(elapsed_secs) || elapsed_secs <= 0.0 { return base }
-    let progress = elapsed_secs / SLEEP_FADE_SECONDS
-    if progress > 1.0 { progress = 1.0 }
-    base * (1.0 - progress)
 }
 
 @derive(Copy)
@@ -90,27 +43,12 @@ pub enum EngineEvent {
     Switched
 }
 
-@derive(Copy)
-pub struct CrossfadeSnapshot {
-    pub active_slot: u64 = 0u64
-    pub progress: f64 = 0.0
-    /// Outgoing gain, 1 to 0.
-    pub outgoing_gain: f64 = 0.0
-    /// Incoming gain, 0 to 1.
-    pub incoming_gain: f64 = 0.0
-    /// Volume sent to the outgoing mpv, in percent.
-    pub outgoing_volume: f64 = 0.0
-    /// Volume sent to the incoming mpv, in percent.
-    pub incoming_volume: f64 = 0.0
-}
-
 /// Two mpv slots and the crossfade state machine. Callers drive ramps with `engine_update`.
 pub struct Engine {
     pub slots: [u64; 2] = [0u64, 0u64]
     pub active: u64 = 0u64
     pub has_track: [bool; 2] = [false, false]
     pub user_volume: f64 = 100.0
-    pub muted: bool = false
     pub paused: bool = false
     pub phase: Phase = Phase.Idle
     pub generation: u64 = 0u64
@@ -182,7 +120,7 @@ priv fn slot_handle(e: Engine, slot: u64) -> u64 {
 }
 
 priv fn base_volume(e: Engine) -> f64 {
-    if e.muted { 0.0 } else { mpv_volume(e.user_volume) }
+    mpv_volume(e.user_volume)
 }
 
 priv fn set_slot_volume(e: Engine, slot: u64, percent: f64) -> bool needs { Player } {
@@ -495,33 +433,6 @@ pub fn engine_update(mut e: Engine, now_ns: u64) -> Vec<EngineEvent> needs { Pla
     out
 }
 
-pub fn engine_next_tick_ns(e: Engine, now_ns: u64) -> u64 {
-    let phase = e.phase
-    let start_ns = match phase {
-        .Crossfade { start_ns, .. } => start_ns,
-        .ManualFade { start_ns, .. } => start_ns,
-        .Idle => return now_ns,
-    }
-    let elapsed_ns = if now_ns > start_ns { now_ns - start_ns } else { 0u64 }
-    let elapsed = elapsed_ns.to_f64() / 1_000_000_000.0
-    let next_tick = std.f64.floor(elapsed * CROSSFADE_UPDATE_HZ).to_u64() + 1u64
-    let offset = (next_tick.to_f64() / CROSSFADE_UPDATE_HZ * 1_000_000_000.0).to_u64()
-    start_ns + offset
-}
-
-pub fn engine_toggle_pause(mut e: Engine) -> bool needs { Player } {
-    e.paused = !e.paused
-    let paused = e.paused
-    let ok = true
-    for slot in 0u64..2u64 {
-        if e.has_track[slot] {
-            let h = slot_handle(e, slot)
-            if !Player.set_paused(h, paused) { ok = false }
-        }
-    }
-    ok
-}
-
 pub fn engine_set_paused(mut e: Engine, paused: bool) -> bool needs { Player } {
     e.paused = paused
     let ok = true
@@ -540,20 +451,8 @@ pub fn engine_seek(mut e: Engine, seconds: f64) -> bool needs { Player } {
     Player.seek(h, seconds)
 }
 
-pub fn engine_seek_relative(mut e: Engine, seconds: f64) -> bool needs { Player } {
-    cancel_crossfade(mut e)
-    let h = slot_handle(e, e.active)
-    Player.seek_relative(h, seconds)
-}
-
 pub fn engine_set_volume(mut e: Engine, percent: f64, now_ns: u64) -> bool needs { Player } {
     e.user_volume = mpv_volume(percent)
-    apply_volumes(e, now_ns)
-    true
-}
-
-pub fn engine_set_muted(mut e: Engine, muted: bool, now_ns: u64) -> bool needs { Player } {
-    e.muted = muted
     apply_volumes(e, now_ns)
     true
 }
@@ -567,29 +466,5 @@ pub fn engine_stop(mut e: Engine) needs { Player } {
         e.has_track[slot] = false
         e.duration[slot] = 0.0
         e.position[slot] = 0.0
-    }
-}
-
-pub fn engine_status(e: Engine) -> Status needs { Player } {
-    Player.status(slot_handle(e, e.active))
-}
-
-pub fn engine_crossfade_snapshot(e: Engine, now_ns: u64) -> Option<CrossfadeSnapshot> {
-    let phase = e.phase
-    match phase {
-        .Crossfade { start_ns, duration, .. } => {
-            let progress = progress_at(now_ns, start_ns, duration)
-            let (outgoing_gain, incoming_gain) = equal_power_gains(progress)
-            let base = base_volume(e)
-            .Some(CrossfadeSnapshot {
-                active_slot: e.active
-                progress: progress
-                outgoing_gain: outgoing_gain
-                incoming_gain: incoming_gain
-                outgoing_volume: base * outgoing_gain
-                incoming_volume: base * incoming_gain
-            })
-        }
-        _ => .None
     }
 }

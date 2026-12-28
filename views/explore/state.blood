@@ -1,0 +1,53 @@
+namespace ytm.views.explore
+
+@derive(Eq)
+pub struct GenreView {
+    pub genre: ytm.model.Genre
+    pub title: str = ""
+    pub shelves: Vec<ytm.model.Shelf> = []
+    pub loading: bool = false
+}
+
+@derive(Eq)
+pub struct State {
+    pub explore: ytm.model.ExplorePage = ytm.model.ExplorePage {}
+    pub genre: Option<GenreView> = .None
+    pub loading: bool = false
+    pub now_playing: Option<str> = .None
+    /// Loaded covers by `s:` (row) or `l:` (card) and URL.
+    pub images: Map<str, ui.ImageId> = Map.new()
+}
+
+@derive(Eq)
+pub enum Msg {
+    OpenGenre { id: str, name: str }
+    OpenCollection { id: str }
+    PlayTrack { id: str }
+}
+
+@derive(Eq)
+pub enum Intent {
+    OpenGenre { id: str, name: str }
+    OpenCollection { id: str }
+    PlayTrack { id: str }
+}
+
+pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
+    match move m {
+        Msg.OpenGenre { id, name } => .Some(Intent.OpenGenre { id: id, name: name }),
+        Msg.OpenCollection { id } => .Some(Intent.OpenCollection { id: id }),
+        Msg.PlayTrack { id } => {
+            s.now_playing = .Some(id.clone())
+            .Some(Intent.PlayTrack { id: id })
+        },
+    }
+}
+
+pub fn genre_state(move genre: ytm.model.Genre, move title: str, move shelves: Vec<ytm.model.Shelf>, loading: bool) -> State {
+    State {
+        explore: ytm.model.ExplorePage {}
+        genre: .Some(GenreView { genre: genre, title: title, shelves: shelves, loading: loading })
+        loading: false
+        now_playing: .None
+    }
+}

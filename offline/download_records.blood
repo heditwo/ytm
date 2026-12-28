@@ -1,0 +1,247 @@
+/// The files of the downloads folder: a record next to each audio file, collections.json and
+/// queue.json. Rust versions of ytm read and write the same files.
+namespace ytm.offline
+
+@derive(std.Json)
+struct ArtistLinkDto {
+    id: Option<str> = .None
+    name: str
+}
+
+@derive(std.Json)
+struct TrackDto {
+    id: str
+    title: str
+    artists: str
+    artist_links: Vec<ArtistLinkDto> = []
+    album: Option<str> = .None
+    album_id: Option<str> = .None
+    duration: Option<u32> = .None
+    cover: Option<str> = .None
+}
+
+@derive(std.Json)
+struct CollectionDto {
+    id: str
+    kind: str
+    title: str
+    subtitle: str
+    cover: Option<str> = .None
+}
+
+@derive(std.Json)
+struct TrackRecordDto {
+    track: TrackDto
+    gain_db: f64 = 0.0
+    ext: str
+    size: u64 = 0u64
+    collection_ids: Vec<str> = []
+    individual: bool = false
+    added_at: u64 = 0u64
+}
+
+@derive(std.Json)
+struct CollectionRecordDto {
+    collection: CollectionDto
+    track_ids: Vec<str> = []
+    added_at: u64 = 0u64
+}
+
+@derive(std.Json)
+struct QueueJobDto {
+    track: TrackDto
+    collection_ids: Vec<str> = []
+    individual: bool = false
+}
+
+@derive(std.Json)
+struct CollectionsDto {
+    collections: Vec<CollectionRecordDto> = []
+}
+
+@derive(std.Json)
+struct QueueDto {
+    queue: Vec<QueueJobDto> = []
+}
+
+fn kind_to_str(k: ytm.model.CollectionKind) -> str {
+    match k {
+        ytm.model.CollectionKind.Album => "album",
+        ytm.model.CollectionKind.Playlist => "playlist",
+        ytm.model.CollectionKind.Mix => "mix",
+        ytm.model.CollectionKind.Artist => "artist",
+    }
+}
+
+fn kind_from_str(s: str) -> Option<ytm.model.CollectionKind> {
+    if s == "album" { .Some(ytm.model.CollectionKind.Album) }
+    else if s == "playlist" { .Some(ytm.model.CollectionKind.Playlist) }
+    else if s == "mix" { .Some(ytm.model.CollectionKind.Mix) }
+    else if s == "artist" { .Some(ytm.model.CollectionKind.Artist) }
+    else { .None }
+}
+
+fn track_to_dto(t: ytm.model.Track) -> TrackDto {
+    TrackDto {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        artists: t.artists.clone(),
+        artist_links: [ArtistLinkDto { id: l.id.clone(), name: l.name.clone() } for l in t.artist_links],
+        album: t.album.clone(),
+        album_id: t.album_id.clone(),
+        duration: t.duration,
+        cover: t.cover.clone(),
+    }
+}
+
+fn track_from_dto(d: TrackDto) -> ytm.model.Track {
+    ytm.model.Track {
+        id: d.id.clone(),
+        title: d.title.clone(),
+        artists: d.artists.clone(),
+        artist_links: [ytm.model.ArtistLink { id: l.id.clone(), name: l.name.clone() } for l in d.artist_links],
+        album: d.album.clone(),
+        album_id: d.album_id.clone(),
+        duration: d.duration,
+        cover: d.cover.clone(),
+    }
+}
+
+fn collection_to_dto(c: ytm.model.Collection) -> CollectionDto {
+    CollectionDto {
+        id: c.id.clone(),
+        kind: kind_to_str(c.kind),
+        title: c.title.clone(),
+        subtitle: c.subtitle.clone(),
+        cover: c.cover.clone(),
+    }
+}
+
+fn collection_from_dto(d: CollectionDto) -> Option<ytm.model.Collection> {
+    .Some(ytm.model.Collection {
+        id: d.id.clone(),
+        kind: kind_from_str(d.kind)?,
+        title: d.title.clone(),
+        subtitle: d.subtitle.clone(),
+        cover: d.cover.clone(),
+    })
+}
+
+fn collections_path(root: str) -> str { std.path.join(root, "collections.json") }
+fn queue_path(root: str) -> str { std.path.join(root, "queue.json") }
+fn tracks_dir(root: str) -> str { std.path.join(root, "tracks") }
+fn record_path(root: str, id: str) -> str { std.path.join(tracks_dir(root), "${safe_name(id)}.json") }
+fn audio_path(root: str, id: str, ext: str) -> str { std.path.join(tracks_dir(root), "${safe_name(id)}.$ext") }
+fn part_path(root: str, id: str, ext: str) -> str { "${audio_path(root, id, ext)}.part" }
+
+/// The text of a file, or nothing when it is missing or damaged.
+priv fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// The record next to a downloaded audio file.
+fn read_record(path: str) -> Option<DownloadedFile> needs { std.sys.Fs } {
+    let rec = std.json.decode<TrackRecordDto>(read_text_or_empty(path)) catch { std.json.Bad { .. } => return .None }
+    if !is_valid_video_id(rec.track.id) || (rec.ext != "webm" && rec.ext != "m4a") { return .None }
+    .Some(DownloadedFile {
+        track: track_from_dto(rec.track),
+        gain_db: rec.gain_db,
+        ext: rec.ext.clone(),
+        size: rec.size,
+        collection_ids: rec.collection_ids.clone(),
+        individual: rec.individual,
+        added_at: rec.added_at,
+    })
+}
+
+/// The tracks whose audio file is there, oldest first.
+priv fn load_tracks(root: str) -> Vec<DownloadedFile> needs { std.sys.Fs } {
+    let dir = tracks_dir(root)
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let tracks: Vec<DownloadedFile> = []
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let rec = read_record(std.path.join(dir, e.name)) ?? continue
+        if ytm.platform.is_file(audio_path(root, rec.track.id, rec.ext)) { tracks.push(rec) }
+    }
+    tracks.sort_by_key(|rec| rec.added_at)
+    tracks
+}
+
+priv fn load_collections(root: str) -> Vec<SavedCollection> needs { std.sys.Fs } {
+    let saved = std.json.decode<CollectionsDto>(read_text_or_empty(collections_path(root))) catch { std.json.Bad { .. } => return [] }
+    let collections: Vec<SavedCollection> = []
+    for rec in saved.collections {
+        let collection = collection_from_dto(rec.collection) ?? continue
+        collections.push(SavedCollection { collection, track_ids: rec.track_ids.clone(), added_at: rec.added_at })
+    }
+    collections
+}
+
+priv fn load_queue(root: str) -> Vec<DownloadJob> needs { std.sys.Fs } {
+    let saved = std.json.decode<QueueDto>(read_text_or_empty(queue_path(root))) catch { std.json.Bad { .. } => return [] }
+    [
+        DownloadJob { track: track_from_dto(job.track), collection_ids: job.collection_ids.clone(), individual: job.individual }
+        for job in saved.queue if is_valid_video_id(job.track.id)
+    ]
+}
+
+/// Removes parts of downloads that nobody waits for.
+priv fn remove_stale_parts(root: str, queue: Vec<DownloadJob>) needs { std.sys.Fs } {
+    let dir = tracks_dir(root)
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if !e.name.ends_with(".part") { continue }
+        if queue.find_index(|job| e.name.starts_with(job.track.id)) is .None { ytm.platform.remove_quietly(std.path.join(dir, e.name)) }
+    }
+}
+
+fn load_state(root: str, limit: u64) -> DownloadState needs { std.sys.Fs } {
+    let tracks = load_tracks(root)
+    let queue = load_queue(root)
+    remove_stale_parts(root, queue)
+    queue.retain(|job| tracks.find_index(|rec| rec.track.id == job.track.id) is .None)
+    DownloadState { root: root.clone(), limit, tracks, collections: load_collections(root), queue }
+}
+
+/// Saves the record of one downloaded track. Rust versions of ytm delete audio files without one.
+fn persist_record(root: str, r: DownloadedFile) needs { std.sys.Fs } {
+    let dto = TrackRecordDto {
+        track: track_to_dto(r.track),
+        gain_db: r.gain_db,
+        ext: r.ext.clone(),
+        size: r.size,
+        collection_ids: r.collection_ids.clone(),
+        individual: r.individual,
+        added_at: r.added_at,
+    }
+    let _ = ytm.platform.try_write_private(record_path(root, r.track.id), std.json.encode(dto))
+}
+
+/// Saves the queue and the collections; `persist_record` saves tracks.
+fn persist(st: DownloadState) needs { std.sys.Fs } {
+    let collections = CollectionsDto {
+        collections: [
+            CollectionRecordDto { collection: collection_to_dto(c.collection), track_ids: c.track_ids.clone(), added_at: c.added_at }
+            for c in st.collections
+        ],
+    }
+    let queue = QueueDto {
+        queue: [
+            QueueJobDto { track: track_to_dto(job.track), collection_ids: job.collection_ids.clone(), individual: job.individual }
+            for job in st.queue
+        ],
+    }
+    let _ = ytm.platform.try_write_private(collections_path(st.root), std.json.encode(collections))
+    let _ = ytm.platform.try_write_private(queue_path(st.root), std.json.encode(queue))
+}
+
+fn delete_parts(root: str, id: str) needs { std.sys.Fs } {
+    for ext in AUDIO_EXTS { ytm.platform.remove_quietly(part_path(root, id, ext)) }
+}
+
+fn delete_track_files(root: str, id: str) needs { std.sys.Fs } {
+    for ext in AUDIO_EXTS { ytm.platform.remove_quietly(audio_path(root, id, ext)) }
+    delete_parts(root, id)
+    ytm.platform.remove_quietly(record_path(root, id))
+}

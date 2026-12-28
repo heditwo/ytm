@@ -1,0 +1,21 @@
+namespace ytm.innertube
+
+test "parses search suggestions fixture" {
+    provide { std.sys.SystemFs } {
+        let suggestions = parse_suggestions(read_fixture("suggest.json")?)?
+        assert suggestions.len() == 7
+        assert suggestions[0] == "daft punk"
+        assert suggestions[1] == "daft punk harder better faster stronger"
+        assert suggestions[4] == "Harder, Better, Faster, Stronger"
+        let dups = 0u64
+        for i in 0..suggestions.len() {
+            let first = std.text.lower(suggestions[i])
+            for j in i + 1..suggestions.len() {
+                if first == std.text.lower(suggestions[j]) {
+                    dups += 1
+                }
+            }
+        }
+        assert dups == 0
+    }
+}

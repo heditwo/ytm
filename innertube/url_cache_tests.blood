@@ -1,0 +1,24 @@
+namespace ytm.innertube
+
+test "url cache saves, loads and drops what expired" {
+    provide { std.sys.MemFs } {
+        let e1 = UrlEntry { url: "https://a", user_agent: .Some("ua"), gain_db: -1.5, expires_at: 2000 }
+        save_url("/cache/urls.json", "vid1", e1, 1000)?
+        let e2 = UrlEntry { url: "https://b", expires_at: 500 }
+        save_url("/cache/urls.json", "old", e2, 1000)?
+
+        let got = load_url("/cache/urls.json", "vid1", 1500)
+        assert got.is_some()
+        let hit = got ?? UrlEntry { url: "" }
+        assert hit.url == "https://a"
+        assert hit.user_agent is .Some("ua")
+        assert hit.gain_db == -1.5
+        assert load_url("/cache/urls.json", "vid1", 2000) is .None
+        assert load_url("/cache/urls.json", "old", 1000) is .None
+
+        save_url("/cache/urls.json", "vid1", UrlEntry { url: "https://a", expires_at: 2000 }, 2000)?
+        let cleared = std.sys.Fs.exists("/cache/urls.json")?
+        assert !cleared
+
+    }
+}

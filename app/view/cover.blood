@@ -1,0 +1,11 @@
+namespace ytm
+
+/// The cover of something in the app. A size that is not loaded yet shows as the other one.
+fn cover(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, key: str, url: Option<str>, seed: str, size: f32, round: bool) {
+    let (first, second) = if round { ("r:", "l:") } else if size > 64.0 { ("l:", "s:") } else { ("s:", "l:") }
+    let image = ytm.theme.loaded_cover(images, first, url)
+    if image is .None { image = ytm.theme.loaded_cover(images, second, url) }
+    let fill = if seed.is_empty() { ytm.theme.palette().control_off } else { ytm.theme.placeholder_color(seed) }
+    let radius = if round { size * 0.5 } else { ytm.theme.cover_radius(size) }
+    ytm.theme.cover(mut v, key, image, fill, size, radius, round)
+}

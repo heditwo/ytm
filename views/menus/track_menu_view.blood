@@ -1,0 +1,242 @@
+namespace ytm.views.menus
+
+priv const MENU_MARGIN: f32 = 8.0
+priv const MENU_PAD: f32 = 4.0
+priv const MENU_ROW_H: f32 = 28.0
+priv const MENU_SEP_H: f32 = 7.0
+priv const MENU_MIN_W: f32 = 160.0
+priv const MENU_MAX_W: f32 = 320.0
+priv const MENU_TEXT_PAD: f32 = 34.0
+
+priv const NEW_PLAYLIST: str = "New playlist"
+
+@derive(Copy, Eq)
+pub struct Placement {
+    pub x: f32
+    pub y: f32
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+pub fn place_menu(
+    anchor_x: f32,
+    anchor_y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> Placement {
+    let m = if margin > 0.0 { margin } else { 0.0 }
+    let max_x = if viewport_w - m - menu_w > m { viewport_w - m - menu_w } else { m }
+    let max_y = if viewport_h - m - menu_h > m { viewport_h - m - menu_h } else { m }
+    let x = anchor_x
+    let y = anchor_y
+    let flip_x = false
+    let flip_y = false
+    if x > max_x {
+        let left = anchor_x - menu_w
+        if left >= m {
+            x = left
+            flip_x = true
+        } else {
+            x = max_x
+        }
+    }
+    if x < m { x = m }
+    if y > max_y {
+        let above = anchor_y - menu_h
+        if above >= m {
+            y = above
+            flip_y = true
+        } else {
+            y = max_y
+        }
+    }
+    if y < m { y = m }
+    Placement { x, y, flip_x, flip_y }
+}
+
+pub fn place_submenu(
+    item_x: f32,
+    item_y: f32,
+    item_w: f32,
+    sub_w: f32,
+    sub_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    margin: f32,
+) -> Placement {
+    let m = if margin > 0.0 { margin } else { 0.0 }
+    let x = item_x + item_w
+    let flip_x = false
+    if x + sub_w > viewport_w - m {
+        let left = item_x - sub_w
+        if left >= m {
+            x = left
+            flip_x = true
+        } else {
+            let max_x = if viewport_w - m - sub_w > m { viewport_w - m - sub_w } else { m }
+            if x > max_x {
+                x = max_x
+            }
+        }
+    }
+    if x < m { x = m }
+    let max_y = if viewport_h - m - sub_h > m { viewport_h - m - sub_h } else { m }
+    let y0 = item_y
+    let y = if y0 > max_y { max_y } else { y0 }
+    if y < m { y = m }
+    Placement { x, y, flip_x, flip_y: y != y0 }
+}
+
+priv fn menu_font() -> ui.Font { ytm.theme.font(12.0, 500u16) }
+
+priv fn menu_size(mut v: ui.View<TrackMenuMsg>, rows: Vec<MenuRow>) -> (f32, f32) {
+    let widest: f32 = 0.0
+    let h = MENU_PAD * 2.0
+    for row in rows {
+        match row {
+            .Item { action, label } => {
+                let arrow_w: f32 = if action is .AddToPlaylist { 14.0 } else { 0.0 }
+                widest = std.f32.max(widest, v.measure_text(label, menu_font()) + arrow_w)
+                h += MENU_ROW_H
+            }
+            .Separator => h += MENU_SEP_H
+        }
+    }
+    (std.f32.clamp(widest + MENU_TEXT_PAD, MENU_MIN_W, MENU_MAX_W), h)
+}
+
+priv fn submenu_size(mut v: ui.View<TrackMenuMsg>, rows: Vec<SubRow>) -> (f32, f32) {
+    let widest: f32 = 0.0
+    let h = MENU_PAD * 2.0
+    for row in rows {
+        match row {
+            .Playlist { title, .. } => {
+                widest = std.f32.max(widest, v.measure_text(title, menu_font()))
+                h += MENU_ROW_H
+            }
+            .NewPlaylist => {
+                widest = std.f32.max(widest, v.measure_text(NEW_PLAYLIST, menu_font()))
+                h += MENU_ROW_H
+            }
+            .Separator => h += MENU_SEP_H
+        }
+    }
+    (std.f32.max(widest + MENU_TEXT_PAD, MENU_MIN_W), h)
+}
+
+/// Top of the "Add to playlist" row, measured from the first row.
+priv fn submenu_row_top(rows: Vec<MenuRow>) -> f32 {
+    let top: f32 = 0.0
+    for row in rows {
+        match row {
+            .Separator => top += MENU_SEP_H
+            .Item { action, .. } => {
+                if action is .AddToPlaylist { return top }
+                top += MENU_ROW_H
+            }
+        }
+    }
+    top
+}
+
+priv fn separator_row(mut v: ui.View<TrackMenuMsg>, key: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: MENU_SEP_H }, pad: ui.Insets.xy(4.0, 3.0) }, |mut v| {
+        let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().separator) })
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+    })
+}
+
+priv fn item_row(mut v: ui.View<TrackMenuMsg>, key: str, label: str, active: bool, submenu: bool, move msg: TrackMenuMsg) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
+        hover_bg: .Some(pal.hover)
+        radius: 6.0
+    })
+    ytm.theme.click_row(
+        mut v,
+        key,
+        ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW_H }, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center, style: st },
+        msg,
+        |mut v| {
+            ytm.theme.label(mut v, label, menu_font(), pal.text)
+            if submenu {
+                v.spacer("grow", .Fill, .Fixed { pt: 0.0 })
+                ytm.theme.label(mut v, "›", ytm.theme.font(14.0, 500u16), pal.text_secondary)
+            }
+        },
+    )
+}
+
+priv fn panel(mut v: ui.View<TrackMenuMsg>, key: str, place: Placement, size: (f32, f32), rows: |mut ui.View<TrackMenuMsg>| -> ()) {
+    let pal = ytm.theme.palette()
+    let st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(pal.card)
+        border_w: 1.0
+        border: .Some(pal.card_border)
+        radius: 10.0
+        shadow_blur: 18.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.35
+    })
+    let (w, h) = size
+    v.col("${key}-pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 } }, |mut v| {
+        v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets.all(MENU_PAD), style: st }, |mut v| rows(mut v))
+    })
+}
+
+pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport_w: f32, viewport_h: f32) {
+    if !s.open || s.track is .None { return }
+    let vw = if viewport_w > 0.0 { viewport_w } else { v.vp().w }
+    let vh = if viewport_h > 0.0 { viewport_h } else { v.vp().h }
+    let rows = menu_rows(s)
+    let (w, h) = menu_size(mut v, rows)
+    let place = place_menu(s.x, s.y, w, h, vw, vh, MENU_MARGIN)
+    let block_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    v.stack("track-menu-layer", ui.Box { w: .Fill, h: .Fill, style: block_st }, |mut v| {
+        let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("track-menu-backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(.Dismiss)
+        v.decorative()
+    })
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.stack("track-menu-panel-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.key(.Up, ui.Mods {}, .Up)
+        v.key(.Down, ui.Mods {}, .Down)
+        v.key(.Enter, ui.Mods {}, .Confirm)
+        v.key(.Left, ui.Mods {}, .Left)
+        v.key(.Right, ui.Mods {}, .Right)
+        panel(mut v, "track-menu", place, (w, h), |mut v| {
+            for i in 0..rows.len() {
+                match rows[i] {
+                    .Separator => separator_row(mut v, "track-menu-sep-$i")
+                    .Item { action, label } => {
+                        item_row(mut v, "track-menu-row-$i", label, s.highlighted == .Some(i), action is .AddToPlaylist, .Activate { action })
+                    }
+                }
+            }
+        })
+    })
+    if !s.submenu_open { return }
+    let sub_rows = submenu_rows(s)
+    let (sub_w, sub_h) = submenu_size(mut v, sub_rows)
+    let sub_place = place_submenu(place.x, place.y + MENU_PAD + submenu_row_top(rows), w, sub_w, sub_h, vw, vh, MENU_MARGIN)
+    v.stack("submenu-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
+        panel(mut v, "track-submenu", sub_place, (sub_w, sub_h), |mut v| {
+            for i in 0..sub_rows.len() {
+                let active = s.submenu_highlighted == .Some(i)
+                match sub_rows[i] {
+                    .Separator => separator_row(mut v, "track-submenu-sep-$i")
+                    .Playlist { index, title } => item_row(mut v, "track-submenu-row-$i", title, active, false, .ChoosePlaylist { index })
+                    .NewPlaylist => item_row(mut v, "track-submenu-row-$i", NEW_PLAYLIST, active, false, .NewPlaylist)
+                }
+            }
+        })
+    })
+}

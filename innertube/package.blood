@@ -1,9 +1,9 @@
 Package {
     name: "ytm.innertube"
     version: "0.1.0"
-    entry: "ytm.innertube.main"
     deps: [
         Dep { name: "ytm.model" }
+        Dep { name: "ytm.platform", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.js", allow_ffi: true }
         Dep { name: "ytm.auth", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

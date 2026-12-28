@@ -1,0 +1,36 @@
+namespace ytm.theme
+
+/// How a slider at `ratio` looks. It takes no input: put it over the control that does.
+pub fn slider_visual<Msg>(mut v: ui.View<Msg>, ratio: f32, width: f32, knob: f32, track: ui.Color, knob_style: ui.StyleId) {
+    let travel = width - knob
+    let knob_x = travel * ratio
+    let fill_w = if ratio > 0.0 { knob_x + knob * 0.5 } else { 0.0 }
+    v.stack("visual", ui.Box.fill(), |mut v| {
+        v.decorative()
+        v.row("track-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+            let track_st = v.style(ui.Style { bg: .Some(track), corners: .Capsule, clip_children: true })
+            v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st }, |mut v| {
+                let fill_st = v.style(ui.Style {
+                    bg: .Some(palette().accent)
+                    corners: .Capsule
+                    opacity: if ratio > 0.0 { 1.0 } else { 0.0 }
+                })
+                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+            })
+        })
+        let knob_row = ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            pad: ui.Insets { left: knob_x, top: 0.0, right: travel - knob_x, bottom: 0.0 }
+        }
+        v.row("thumb-row", knob_row, |mut v| {
+            v.rect("thumb", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: knob_style })
+        })
+    })
+}
+
+/// The style of the invisible button under a slider, which keyboards and screen readers use.
+pub fn slider_action_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+}

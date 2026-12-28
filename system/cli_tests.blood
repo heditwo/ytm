@@ -9,7 +9,7 @@ test "CLI help, unknown command and usage errors" {
         std.sys.SystemEnv,
         std.sys.SystemFs,
         std.sys.SystemProcess,
-        Native.Live,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Net.Live,
@@ -44,7 +44,7 @@ test "CLI login from cookies.txt filters expired cookies and logout clears sessi
         std.sys.Env.Test,
         std.sys.SystemFs,
         std.sys.SystemProcess,
-        Native.Live,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Net.Live,
@@ -69,7 +69,7 @@ test "CLI login from cookies.txt filters expired cookies and logout clears sessi
         let stored_text = std.sys.Fs.read_text(stored)?
         assert stored_text.contains("SID\tok") && !stored_text.contains("OLD") && !stored_text.contains("google.com")
         assert std.sys.Fs.stat(stored)?.mode & 0o777 == 0o600
-        assert std.sys.Fs.stat(ytm.auth.data_dir())?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat(ytm.platform.data_dir())?.mode & 0o777 == 0o700
         std.sys.Stdio.Capture.clear_stdout()
         std.sys.Stdio.Capture.clear_stderr()
         assert run(["logout"]) == Option.Some(0u8)
@@ -83,7 +83,7 @@ test "CLI install and uninstall --purge use HOME and XDG directories" {
         std.sys.SystemEnv,
         std.sys.SystemFs,
         std.sys.SystemProcess,
-        Native.Live,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Net.Live,
@@ -130,7 +130,7 @@ test "CLI update reports up to date from an offline stub" {
         std.sys.SystemEnv,
         std.sys.SystemFs,
         std.sys.SystemProcess,
-        Native.Live,
+        ytm.platform.Native.Fake(ytm.platform.fake_native()),
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Net.Live,

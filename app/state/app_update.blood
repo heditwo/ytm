@@ -1,0 +1,18 @@
+namespace ytm
+
+pub enum UpdateStatus {
+    Idle
+    Checking
+    Available { version: str, notes_url: str }
+    Downloading { pct: u8 }
+    Ready { version: str, notes_url: str }
+    NotifyOnly { version: str, notes_url: str }
+    Error { message: str }
+}
+
+pub fn UpdateStatus.busy(u: UpdateStatus) -> bool {
+    match u {
+        .Checking | .Downloading { .. } | .Ready { .. } => true
+        _ => false
+    }
+}

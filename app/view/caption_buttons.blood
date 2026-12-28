@@ -1,0 +1,97 @@
+namespace ytm
+
+const CAPTION_W: f32 = 138.0
+
+/// The window's own hit test puts minimize, maximize and close here, 46 points each.
+fn caption_buttons(s: AppState, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette()
+    let ink = if s.window_focused { pal.text } else { pal.text_secondary }
+    let wash = ui.Color.from_rgb(0x29292Bu32, 1.0)
+    let left = v.vp().w - CAPTION_W
+    let scale = s.window_scale
+    v.row("captions", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, justify: .End }, |mut v| {
+        caption_button(mut v, "minimize", wash, |mut v| {
+            let g = CaptionGrid.new(left, scale)
+            g.bar(mut v, 0.0, 5.0, 10.0, g.line, ink)
+        })
+        caption_button(mut v, "maximize", wash, |mut v| {
+            let g = CaptionGrid.new(left + CAPTION_W / 3.0, scale)
+            if s.maximized {
+                g.frame(mut v, 0.0, 2.0, 8.0, ink)
+                g.bar(mut v, 2.0, 0.0, 8.0, g.line, ink)
+                g.bar(mut v, 10.0 - g.line, 0.0, g.line, 8.0, ink)
+                g.bar(mut v, 2.0, 0.0, g.line, 2.0, ink)
+                g.bar(mut v, 8.0, 8.0 - g.line, 2.0, g.line, ink)
+            } else {
+                g.frame(mut v, 0.0, 0.0, 10.0, ink)
+            }
+        })
+        caption_button(mut v, "close", ui.Color.from_rgb(0xE81123u32, 1.0), |mut v| {
+            let g = CaptionGrid.new(left + CAPTION_W * 2.0 / 3.0, scale)
+            let i: f32 = 0.0
+            let last = std.f32.round(10.0 / g.px) - 1.0
+            while i <= last {
+                g.stroke_row(mut v, i, i, ink)
+                g.stroke_row(mut v, last - i, i, ink)
+                i += 1.0
+            }
+        })
+    })
+}
+
+/// A caption symbol's 10 point box and its 1 point lines, on whole device pixels to stay sharp.
+@derive(Copy)
+priv struct CaptionGrid {
+    x: f32
+    y: f32
+    px: f32
+    line: f32
+}
+
+priv fn CaptionGrid.new(button_x: f32, scale: f32) -> CaptionGrid {
+    let s = if scale > 0.0 { scale } else { 1.0 }
+    CaptionGrid {
+        x: std.f32.round((button_x + 18.0) * s) / s - button_x
+        y: std.f32.round(21.0 * s) / s
+        px: 1.0 / s
+        line: std.f32.round(s) / s
+    }
+}
+
+priv fn CaptionGrid.snap(g: CaptionGrid, p: f32) -> f32 { std.f32.round(p / g.px) * g.px }
+
+priv fn CaptionGrid.bar(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(g.x + g.snap(x), g.y + g.snap(y), g.snap(w), g.snap(h))
+        fill: ink
+        radius: 0.0
+    })
+}
+
+/// One pixel row of a diagonal line centred on column `x`, both in device pixels.
+priv fn CaptionGrid.stroke_row(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, ink: ui.Color) {
+    let w = g.line * 1.4
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(g.x + (x + 0.5) * g.px - w * 0.5, g.y + y * g.px, w, g.px)
+        fill: ink
+        radius: 0.0
+    })
+}
+
+priv fn CaptionGrid.frame(g: CaptionGrid, mut v: ui.View<Msg>, x: f32, y: f32, size: f32, ink: ui.Color) {
+    g.bar(mut v, x, y, size, g.line, ink)
+    g.bar(mut v, x, y + size - g.line, size, g.line, ink)
+    g.bar(mut v, x, y, g.line, size, ink)
+    g.bar(mut v, x + size - g.line, y, g.line, size, ink)
+}
+
+priv fn caption_button(mut v: ui.View<Msg>, key: str, hover: ui.Color, draw: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hover) })
+    ytm.theme.click_col(
+        mut v,
+        key,
+        ui.Box { w: .Fixed { pt: CAPTION_W / 3.0 }, h: .Fill, style: st },
+        Msg.CaptionButton,
+        draw,
+    )
+}

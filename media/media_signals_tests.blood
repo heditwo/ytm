@@ -1,0 +1,253 @@
+namespace ytm.media
+
+test "metadata and playback updates emit PropertiesChanged" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("signals")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            let mon = start_monitor(dir, bus.address)
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 0.0)
+            let signals = signals_until(mon, "Updated", mut cmds)
+            stop_monitor(mon)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert signals.contains("member=PropertiesChanged")
+            assert signals.contains("org.mpris.MediaPlayer2.Player")
+            assert signals.contains("Metadata")
+            assert signals.contains("PlaybackStatus")
+            assert signals.contains("xesam:title")
+        }
+    }
+}
+
+test "close releases the bus name" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("name")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let cmds: Vec<Command> = []
+            let before = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
+            assert MediaControls.is_connected()
+            MediaControls.close()
+            assert !MediaControls.is_connected()
+            let fd_closed = MediaControls.fd()
+            let after = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
+            let reopened = MediaControls.open(.Some(bus.address.clone()))
+            let again = drive_busctl(dir, bus.address, ["--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.mpris.MediaPlayer2.ytm"], mut cmds)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert before.ok && before.stdout.contains("true")
+            assert fd_closed == -1
+            assert after.ok && after.stdout.contains("false")
+            assert reopened
+            assert again.ok && again.stdout.contains("true")
+        }
+    }
+}
+
+test "seek and set position emit Seeked and queue commands" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("seeked")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(false, 10.0)
+            let mon = start_monitor(dir, bus.address)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            let seek = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "2500000"], mut cmds)
+            let setpos = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "5000000"], mut cmds)
+            let setpos_wrong = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/twrong", "9000000"], mut cmds)
+            let seek_zero = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "0"], mut cmds)
+            let seek_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "Seek", "x", "--", "-99999999"], mut cmds)
+            let setpos_neg = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player.clone(), "SetPosition", "ox", "/io/github/heditwo/ytm/track/tdQw4w9WgXcQ", "--", "-1"], mut cmds)
+            MediaControls.set_stopped()
+            let stopped = get_prop(dir, bus.address, player, "PlaybackStatus", mut cmds)
+            let after_stop = drive_busctl(dir, bus.address, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player, "Seek", "x", "1000000"], mut cmds)
+            let signals = signals_until(mon, "Sought", mut cmds)
+            stop_monitor(mon)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert seek.ok && setpos.ok && setpos_wrong.ok && seek_zero.ok && seek_neg.ok && setpos_neg.ok && after_stop.ok
+            assert stopped.ok && stopped.stdout.contains("Stopped")
+            assert cmds.len() == 3
+            assert cmds[0] == Command.Seek { offset_us: 2500000 }
+            assert cmds[1] == Command.SetPosition { us: 5000000 }
+            assert cmds[2] == Command.Seek { offset_us: -99999999 }
+            assert count_occurrences(signals, "member=Seeked") >= 3
+            let seeks = seeked_values(signals)
+            assert seeks.len() == 3
+            assert seeks[0] == 12500000
+            assert seeks[1] == 5000000
+            assert seeks[2] == 0
+        }
+    }
+}
+
+test "updates batch signals and playing ticks stay quiet" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("batch")
+            make_test_dir(dir)
+            let bus = start_test_bus() ?? TestBus { address: "", pid: 0 }
+            let opened = MediaControls.open(.Some(bus.address.clone()))
+            let mon = start_monitor(dir, bus.address)
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            let s1 = signals_until(mon, "Step1", mut cmds)
+            assert count_occurrences(s1, "member=PropertiesChanged") == 1
+            assert s1.contains("Metadata") && s1.contains("CanSeek")
+            let start = std.sys.Clock.now()
+            MediaControls.set_playback(true, 0.0)
+            let s2 = signals_until(mon, "Step2", mut cmds)
+            assert count_occurrences(s2, "member=PropertiesChanged") == 2
+            // A tick that this process was held up in reports an old position, which is a real jump.
+            let held_up = if std.sys.Clock.now() - start > 100_000_000u64 { 1u64 } else { 0u64 }
+            loop (i: u64 = 0) {
+                if i >= 30 { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+                let at = std.sys.Clock.now()
+                MediaControls.set_playback(true, (at - start).to_f64() / 1000000000.0)
+                if std.sys.Clock.now() - at > 100_000_000u64 { held_up += 1u64 }
+                continue(i + 1)
+            }
+            let pos = get_prop(dir, bus.address, player, "Position", mut cmds)
+            let s3 = signals_until(mon, "Step3", mut cmds)
+            assert count_occurrences(s3, "member=PropertiesChanged") == 2
+            assert count_occurrences(s3, "member=Seeked") <= held_up * 2u64
+            assert json_data_u64(pos.stdout) > 150000
+            MediaControls.set_playback(false, 0.5)
+            assert count_occurrences(signals_until(mon, "Step7", mut cmds), "member=PropertiesChanged") == 3
+            MediaControls.set_volume(0.4)
+            assert count_occurrences(signals_until(mon, "Step8", mut cmds), "member=PropertiesChanged") == 4
+            MediaControls.set_volume(0.4)
+            assert count_occurrences(signals_until(mon, "Step9", mut cmds), "member=PropertiesChanged") == 4
+            MediaControls.set_shuffle(true)
+            assert count_occurrences(signals_until(mon, "Step10", mut cmds), "member=PropertiesChanged") == 5
+            MediaControls.set_shuffle(true)
+            assert count_occurrences(signals_until(mon, "Step11", mut cmds), "member=PropertiesChanged") == 5
+            MediaControls.set_loop_status(.Playlist)
+            let s6 = signals_until(mon, "Step4", mut cmds)
+            assert count_occurrences(s6, "member=PropertiesChanged") == 6
+            assert s6.contains("LoopStatus")
+            MediaControls.set_loop_status(.Playlist)
+            MediaControls.set_queue_state(false, false)
+            let s7 = signals_until(mon, "Step5", mut cmds)
+            assert count_occurrences(s7, "member=PropertiesChanged") == 7
+            assert s7.contains("CanGoNext") && s7.contains("CanGoPrevious")
+            MediaControls.set_queue_state(false, false)
+            assert count_occurrences(signals_until(mon, "Step12", mut cmds), "member=PropertiesChanged") == 7
+            MediaControls.set_metadata(sample_track())
+            assert count_occurrences(signals_until(mon, "Step13", mut cmds), "member=PropertiesChanged") == 7
+            let setv = set_prop(dir, bus.address, player, "Volume", "d", "0.65", mut cmds)
+            assert setv.ok
+            assert count_occurrences(signals_until(mon, "Step6", mut cmds), "member=PropertiesChanged") == 8
+            let idle = MediaControls.poll()
+            stop_monitor(mon)
+            MediaControls.close()
+            stop_test_bus(bus)
+            cleanup_dir(dir)
+
+            assert opened
+            assert idle.is_none()
+            assert cmds.len() == 1
+            match cmds[0] {
+                .SetVolume { volume } => assert volume > 0.64 && volume < 0.66
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "reconnects after the bus restarts and restores state" {
+    provide { std.sys.Host } {
+        provide { MediaControls.Live } {
+            let dir = test_dir("reconnect")
+            make_test_dir(dir)
+            let addr = "unix:path=$dir/bus.sock"
+            let bus1 = start_bus_at(addr) ?? TestBus { address: addr.clone(), pid: 0 }
+            let opened = MediaControls.open(.Some(addr.clone()))
+            let player = "org.mpris.MediaPlayer2.Player"
+            let cmds: Vec<Command> = []
+            MediaControls.set_metadata(sample_track())
+            MediaControls.set_playback(true, 5.0)
+            MediaControls.set_volume(0.42)
+            MediaControls.set_shuffle(true)
+            MediaControls.set_loop_status(.Track)
+            MediaControls.set_queue_state(false, true)
+            let connected_before = MediaControls.is_connected()
+            kill_quiet(bus1.pid)
+            let disconnected = false
+            let deadline = std.sys.Clock.now() + PATIENCE_NS
+            while std.sys.Clock.now() < deadline {
+                drain_commands(mut cmds)
+                if !MediaControls.is_connected() {
+                    disconnected = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            let bus2 = start_bus_at(addr) ?? TestBus { address: addr.clone(), pid: 0 }
+            let back = false
+            deadline = std.sys.Clock.now() + PATIENCE_NS
+            while std.sys.Clock.now() < deadline {
+                drain_commands(mut cmds)
+                if MediaControls.is_connected() {
+                    back = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            let fd_after = MediaControls.fd()
+            let count_after = MediaControls.reconnects()
+            let vol = get_prop(dir, addr, player, "Volume", mut cmds)
+            let sh = get_prop(dir, addr, player, "Shuffle", mut cmds)
+            let loop_prop = get_prop(dir, addr, player, "LoopStatus", mut cmds)
+            let status = get_prop(dir, addr, player, "PlaybackStatus", mut cmds)
+            let next = get_prop(dir, addr, player, "CanGoNext", mut cmds)
+            let prev = get_prop(dir, addr, player, "CanGoPrevious", mut cmds)
+            let meta = get_prop(dir, addr, player, "Metadata", mut cmds)
+            let pp = drive_busctl(dir, addr, ["call", "org.mpris.MediaPlayer2.ytm", "/org/mpris/MediaPlayer2", player, "PlayPause"], mut cmds)
+            let idle = MediaControls.poll()
+            MediaControls.close()
+            stop_test_bus(bus2)
+            cleanup_dir(dir)
+
+            assert opened
+            assert connected_before
+            assert disconnected
+            assert back
+            assert fd_after >= 0
+            assert count_after >= 1
+            let v_rec = json_data_number(vol.stdout)
+            assert vol.ok && v_rec > 0.41 && v_rec < 0.43
+            assert sh.ok && sh.stdout.contains("\"data\":true")
+            assert loop_prop.ok && loop_prop.stdout.contains("Track")
+            assert status.ok && status.stdout.contains("Playing")
+            assert next.ok && next.stdout.contains("\"data\":false")
+            assert prev.ok && prev.stdout.contains("\"data\":true")
+            assert meta.ok && meta.stdout.contains("Harder, Better, Faster, Stronger")
+            assert pp.ok && idle.is_none()
+            assert cmds.len() == 1
+            assert cmds[0] == Command.Toggle
+        }
+    }
+}

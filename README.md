@@ -63,7 +63,7 @@ If the ytm folder is not writable, ytm only links to the release.
 
 ### If playback breaks
 
-Update ytm. If that does not help, install or update `yt-dlp`: ytm uses it when YouTube's player API fails. Settings > Open log shows what happened. The log has no cookie values.
+Update ytm. If that does not help, install or update `yt-dlp`: ytm uses it when YouTube's player API fails. Settings > Open log shows the cause.
 
 ## Files
 
@@ -81,35 +81,12 @@ v0.1.x uses the same files, so you can go back to it.
 
 ## Build
 
-Needs Blood 0.0.19, clang 19+, lld, wgpu-native v29 and the development files of libmpv, D-Bus, Wayland, xkbcommon, XCB, FreeType, HarfBuzz and Fontconfig. `tools/ci-setup.sh test` installs all of this on Ubuntu 24.04.
-
 ```sh
-tools/build-linux.sh      # out/ytm and out/ytm-linux-x86_64.tar.gz
-tools/build-windows.sh    # out/ytm-windows-x86_64.zip, cross-compiled from Linux
-tools/test.sh             # all tests; or: tools/test.sh auth -k cookies
-scripts/install-linux.sh  # build and install
+tools/setup.sh test    # Ubuntu 24.04: installs Blood and the libraries
+tools/build.sh         # out/ytm
 ```
 
-Before you run `blood` yourself: `. tools/env.sh`.
-
-Runs without a window:
-
-```sh
-out/ytm --snap out.png --scene demo --size 1120x740          # fixtures
-out/ytm --live --snap out.png --query "daft punk"            # real data
-out/ytm --smoke-play KzLlVKXKnyU                             # playback, silent
-out/ytm --bench switch                                       # see bench/latency.md
-```
-
-These use your data folder. Set `HOME` to a temporary folder for tests.
-
-## Release
-
-`scripts/release.sh 0.2.0` on `main` sets the version in `model/version.blood`, commits and pushes. CI tests, builds and publishes `v0.2.0`. Installed copies then update to it by themselves.
-
-To take a release back, publish a higher version. Installed copies never go to a lower one.
-
-See [docs/architecture.md](docs/architecture.md).
+More: [contributing](docs/contributing.md), [architecture](docs/architecture.md).
 
 ## License
 

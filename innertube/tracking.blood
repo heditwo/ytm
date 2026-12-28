@@ -1,0 +1,206 @@
+namespace ytm.innertube
+
+priv const MIN_WATCH_SECONDS: f64 = 30.0
+priv const REPORT_UA: str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+priv const CPN_ALPHABET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+@derive(Eq)
+pub struct Tracking {
+    pub playback_url: str
+    pub watchtime_url: str
+}
+
+priv fn query_f64(url: str, name: str) -> Option<f64> {
+    let .Some(raw) = find_query_param(url, name) else { return .None }
+    try {
+        let v = std.num.parse_f64(raw)?
+        if !std.f64.is_finite(v) || v < 0.0 { return .None }
+        .Some(v)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn allowed_stats_url(url: str) -> bool {
+    let scheme_end = url.find("://") catch {
+        NotFound {} => return false,
+    }
+    let scheme = std.text.lower(url[0..scheme_end].clone())
+    if scheme != "https" { return false }
+    let rest_start = scheme_end + 3
+    if rest_start >= url.len() { return false }
+    let rest: str = url[rest_start..url.len()].clone()
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            end = i
+            break
+        }
+    }
+    if end == 0 { return false }
+    let authority = rest[0..end]
+    if authority.contains("@") { return false }
+    let colon = authority.find(":") catch {
+        NotFound {} => authority.len(),
+    }
+    let host = if colon < authority.len() {
+        let port = authority[colon + 1..authority.len()]
+        if port != "443" { return false }
+        authority[0..colon]
+    } else {
+        authority
+    }
+    if host.len() == 0 { return false }
+    let lower = std.text.lower(host.clone())
+    if lower == "youtube.com" { return true }
+    lower.ends_with(".youtube.com")
+}
+
+priv fn read_tracking(root: std.json.Pull) -> Option<Tracking> fails { std.json.Bad } {
+    let playback_url = string_on_path(root, ["playbackTracking", "videostatsPlaybackUrl", "baseUrl"])?
+    let watchtime_url = string_on_path(root, ["playbackTracking", "videostatsWatchtimeUrl", "baseUrl"])?
+    if !allowed_stats_url(playback_url) || !allowed_stats_url(watchtime_url) { return .None }
+    .Some(Tracking { playback_url: playback_url, watchtime_url: watchtime_url })
+}
+
+priv fn parse_tracking(text: str) -> Option<Tracking> {
+    try { read_tracking(json_root(text)?)? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn tracking_length(t: Tracking) -> Option<f64> {
+    query_f64(t.playback_url, "len")
+}
+
+priv fn tracking_last_moment(t: Tracking) -> f64 {
+    let len = tracking_length(t) ?? 1.5
+    let moment = len - 1.0
+    if moment > 0.0 { moment } else { 0.0 }
+}
+
+priv fn watched_moment(t: Tracking, seconds_played: f64) -> f64 {
+    let seconds = if seconds_played > 0.0 { seconds_played } else { 0.0 }
+    if tracking_length(t) is .Some(len) {
+        if seconds >= len - 1.0 {
+            let last = len - 1.0
+            if last > 0.0 { return last }
+            return 0.0
+        }
+    }
+    seconds
+}
+
+priv fn should_send_watchtime(t: Tracking, seconds_played: f64) -> bool {
+    if seconds_played >= MIN_WATCH_SECONDS { return true }
+    if tracking_length(t) is .Some(len) {
+        return seconds_played > 0.0 && seconds_played >= len - 1.0
+    }
+    false
+}
+
+pub fn fmt_seconds(seconds: f64) -> str {
+    let raw = std.text.fmt_f64_fixed(seconds, 3)
+    let end = raw.len()
+    if raw.contains(".") {
+        while end > 1 && raw.byte(end - 1) == 48 {
+            end -= 1
+        }
+        if end > 1 && raw.byte(end - 1) == 46 {
+            end -= 1
+        }
+    }
+    let out: str = raw[0..end].clone()
+    if out.len() == 0 || out == "-0" {
+        return "0"
+    }
+    out
+}
+
+priv fn playback_ping_url(t: Tracking, cpn: str) -> str {
+    let params: Vec<(str, str)> = [
+        ("ver", "2"),
+        ("c", "WEB_REMIX"),
+        ("cpn", cpn.clone()),
+        ("cmt", fmt_seconds(tracking_last_moment(t))),
+        ("el", "detailpage"),
+    ]
+    with_query_params(t.playback_url, params)
+}
+
+priv fn watchtime_ping_url(t: Tracking, cpn: str, seconds_played: f64, real_time: f64) -> str {
+    let end = fmt_seconds(watched_moment(t, seconds_played))
+    let real = if real_time > seconds_played { real_time } else { seconds_played }
+    let params: Vec<(str, str)> = [
+        ("ver", "2"),
+        ("c", "WEB_REMIX"),
+        ("cpn", cpn.clone()),
+        ("cmt", end.clone()),
+        ("el", "detailpage"),
+        ("st", "0"),
+        ("et", end.clone()),
+        ("rt", fmt_seconds(real)),
+    ]
+    with_query_params(t.watchtime_url, params)
+}
+
+pub fn new_cpn() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(16)?
+    let out = ""
+    for i in 0..bytes.len() {
+        let idx: u64 = (bytes[i] & 63).to_u64()
+        let ch: str = CPN_ALPHABET[idx..idx + 1].clone()
+        out.push(ch)
+    }
+    out
+}
+
+priv fn send_ping(url: str, cookie: str, user_agent: str) -> u16 needs { http.Client } fails { Error } {
+    if !allowed_stats_url(url) {
+        fail Error.Transport { detail: "untrusted stats url: ${url}" }
+    }
+    let ua = if user_agent.len() == 0 { REPORT_UA.clone() } else { user_agent.clone() }
+    let req = http.ClientRequest.get(url)
+    req = add_header(move req, "user-agent", ua)?
+    req = add_header(move req, "cookie", cookie)?
+    req = add_header(move req, "origin", ORIGIN)?
+    req = add_header(move req, "referer", "https://music.youtube.com/")?
+    let res = http.Client.execute(req) catch {
+        _ => fail Error.Transport { detail: "ping request failed" },
+    }
+    res.status
+}
+
+priv fn tracking_body(video_id: str, sts: u32) -> str {
+    let body = open_body(.None, [("videoId", video_id.clone())])
+    body.push(player_options(sts))
+    body
+}
+
+/// The stats links of a song, which belong to the account that asks.
+priv fn request_tracking(session: ytm.auth.Session, video_id: str, sts: u32) -> Option<Tracking> needs { http.Client, std.sys.Clock } fails { Error } {
+    parse_tracking(send("player", tracking_body(video_id, sts), .Some(session.clone()))?.text)
+}
+
+pub fn fetch_tracking(session: ytm.auth.Session, video_id: str) -> Option<Tracking> needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    try { request_tracking(session, video_id, load_player()?.sts)? } catch { _ => .None }
+}
+
+pub fn report_playback(t: Tracking, cpn: str, cookie: str, user_agent: str) -> u16 needs { http.Client } fails { Error } {
+    let url = playback_ping_url(t, cpn)
+    let status = send_ping(url, cookie, user_agent)?
+    status
+}
+
+pub fn report_watchtime(
+    t: Tracking,
+    cpn: str,
+    seconds_played: f64,
+    real_time: f64,
+    cookie: str,
+    user_agent: str,
+) -> Option<u16> needs { http.Client } fails { Error } {
+    if !should_send_watchtime(t, seconds_played) { return .None }
+    let url = watchtime_ping_url(t, cpn, seconds_played, real_time)
+    let status = send_ping(url, cookie, user_agent)?
+    .Some(status)
+}

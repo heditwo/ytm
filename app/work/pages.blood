@@ -1,0 +1,144 @@
+/// Jobs that load pages, lists and search results from YouTube Music.
+namespace ytm
+
+/// YouTube Music sends the home page in parts.
+const HOME_PAGES: u64 = 3u64
+
+priv fn session_words(session: Option<ytm.auth.Session>, logged_in: Option<bool>) -> str {
+    let .Some(sess) = session else { return "without a session" }
+    let account = match sess.auth_user { .Some(user) => "account number $user", .None => "account not known" }
+    let seen = match logged_in { .Some(yes) => if yes { "signed in" } else { "signed out" }, .None => "no answer about the session" }
+    "$account, YouTube says: $seen"
+}
+
+priv fn home_first(session: Option<ytm.auth.Session>) -> (ytm.innertube.HomePage, ytm.innertube.SignedInMeta) needs { WebNeeds } fails { ytm.innertube.Error } {
+    let began = std.sys.Clock.now()
+    let (page, meta) = ytm.innertube.home_page_with_meta(session, .None, .None)?
+    ytm.platform.log("home: ${page.shelves.len()} shelves in ${(std.sys.Clock.now() - began) / 1_000_000u64} ms, ${session_words(session, meta.logged_in)}")
+    (page, meta)
+}
+
+priv fn run_home(seq: u64, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let found = try { ask_signed_in(session, results, { => home_first(session)? })? } catch {
+        err => return tell(results, Msg.HomeFailed { seq: seq, message: failed("your home page", std.text.show(err)) }),
+    }
+    let .Some(first) = found else { return }
+    tell(results, Msg.HomeLoaded { seq: seq, shelves: first.shelves.clone() })
+    let token = first.continuation.clone()
+    for _page in 1u64..HOME_PAGES {
+        let .Some(next) = token else { break }
+        let more = ytm.innertube.home_more(next, first.visitor, session) catch { err => return ignored("more of home", std.text.show(err)) }
+        token = more.continuation.clone()
+        tell(results, Msg.HomeMore { seq: seq, shelves: more.shelves })
+    }
+}
+
+priv fn run_search(seq: u64, query: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let found: Option<ytm.model.SearchResults> = try {
+        match session {
+            .Some(sess) => ask_signed_in(session, results, { => ytm.innertube.search_signed_in_meta(sess, query)? })?,
+            .None => .Some(ytm.innertube.search(query)?),
+        }
+    } catch {
+        err => return tell(results, Msg.SearchFailed { seq: seq, message: failed("the search results", std.text.show(err)) }),
+    }
+    if found is .Some(page) { tell(results, Msg.SearchLoaded { seq: seq, results: page.clone() }) }
+}
+
+priv fn catalog_filter(filter: SearchFilter) -> ytm.innertube.SearchFilter {
+    match filter {
+        .Top => .Top
+        .Songs => .Songs
+        .Videos => .Videos
+        .Albums => .Albums
+        .Artists => .Artists
+        .Playlists => .CommunityPlaylists
+    }
+}
+
+priv fn run_search_filter(seq: u64, query: str, filter: SearchFilter, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let page = try {
+        match session {
+            .Some(sess) => ytm.innertube.search_filter_signed_in(sess, query, catalog_filter(filter), .None)?,
+            .None => ytm.innertube.search_filter(query, catalog_filter(filter), .None)?,
+        }
+    } catch {
+        err => return ignored("filtered search", std.text.show(err)),
+    }
+    tell(results, Msg.SearchFilled { seq: seq, filter: filter, results: page.results })
+}
+
+priv fn run_suggestions(seq: u64, query: str, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let list: Vec<str> = ytm.innertube.suggestions(query) catch {
+        err => {
+            ignored("suggestions", std.text.show(err))
+            []
+        },
+    }
+    tell(results, Msg.SuggestionsLoaded { seq: seq, query: query.clone(), suggestions: list })
+}
+
+priv fn run_collection(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let found = try { ask_signed_in(session, results, { => ytm.innertube.collection_page_meta(id, session)? })? } catch {
+        err => return tell(results, Msg.CollectionFailed { seq: seq, id: id.clone(), message: failed("this page", std.text.show(err)) }),
+    }
+    let .Some(first) = found else { return }
+    tell(results, Msg.CollectionLoaded { seq: seq, id: id.clone(), page: first.page.clone() })
+    if first.continuation is .Some(token) { tell(results, Msg.CollectionContinues { seq: seq, id: id.clone(), token: token.clone() }) }
+}
+
+priv fn run_track_page(token: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let (more, meta) = try { ytm.innertube.collection_more_meta(token, session)? } catch {
+        err => {
+            ignored("more tracks", std.text.show(err))
+            return tell(results, Msg.TrackPageFailed { token: token.clone() })
+        },
+    }
+    if session is .Some(sess) { let _ = keep_cookies(sess, meta, results) }
+    tell(results, Msg.TrackPageLoaded { token: token.clone(), page: more.page, next: more.continuation })
+}
+
+priv fn run_artist(seq: u64, id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let found = try { ask_signed_in(session, results, { => ytm.innertube.artist_meta(id, session)? })? } catch {
+        err => return tell(results, Msg.ArtistFailed { seq: seq, message: failed("this artist", std.text.show(err)) }),
+    }
+    if found is .Some(page) { tell(results, Msg.ArtistLoaded { seq: seq, page: page.clone() }) }
+}
+
+priv fn run_explore(seq: u64, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let page = try { ytm.innertube.explore()? } catch {
+        err => return tell(results, Msg.ExploreFailed { seq: seq, message: failed("Explore", std.text.show(err)) }),
+    }
+    tell(results, Msg.ExploreLoaded { seq: seq, shelves: page.shelves, genres: page.genres })
+}
+
+priv fn run_genre(seq: u64, params: str, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let shelves = try { ytm.innertube.genre(params)? } catch {
+        err => return tell(results, Msg.GenreFailed { seq: seq, message: failed("this page", std.text.show(err)) }),
+    }
+    tell(results, Msg.GenreLoaded { seq: seq, shelves: shelves })
+}
+
+priv fn run_lyrics(track_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let found: Option<Option<ytm.model.Lyrics>> = try {
+        match session {
+            .Some(sess) => ask_signed_in(session, results, { => ytm.innertube.lyrics_signed_in_meta(sess, track_id)? })?,
+            .None => .Some(ytm.innertube.lyrics(track_id)?),
+        }
+    } catch {
+        err => return tell(results, Msg.LyricsFailed { track_id: track_id.clone(), message: failed("the lyrics", std.text.show(err)) }),
+    }
+    if found is .Some(lyrics) { tell(results, Msg.LyricsLoaded { track_id: track_id.clone(), lyrics: lyrics.clone() }) }
+}
+
+priv fn run_autoplay(seq: u64, video_id: str, session: Option<ytm.auth.Session>, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let tracks: Vec<ytm.model.Track> = try {
+        match session {
+            .Some(sess) => ytm.innertube.radio_page_signed_in(sess, video_id)?.tracks,
+            .None => ytm.innertube.radio(video_id)?,
+        }
+    } catch {
+        err => return tell(results, Msg.AutoplayFailed { seq: seq, message: failed("the next songs", std.text.show(err)) }),
+    }
+    tell(results, Msg.AutoplayLoaded { seq: seq, video_id: video_id.clone(), tracks: tracks })
+}

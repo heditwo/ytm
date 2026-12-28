@@ -1,0 +1,221 @@
+namespace ytm.views.explore
+
+priv const TRACK_SHELF_LIMIT: u64 = 8u64
+priv const CHIP_HEIGHT: f32 = 34.0
+
+pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
+    let inner_w = if w > 48.0 { w - 48.0 } else { 0.0 }
+    if s.genre is .Some(g) {
+        genre_page(mut v, s, g, inner_w)
+    } else {
+        explore_page(mut v, s, inner_w)
+    }
+}
+
+priv fn page_box(mut v: ui.View<Msg>) -> ui.Box {
+    ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) }) }
+}
+
+priv fn page_title(mut v: ui.View<Msg>, text: str) {
+    ytm.theme.label(mut v, text, ytm.theme.font(22.0, 700u16), ytm.theme.palette().text)
+}
+
+priv fn section_title(mut v: ui.View<Msg>, text: str) {
+    ytm.theme.label(mut v, text, ytm.theme.font(18.0, 650u16), ytm.theme.palette().text)
+}
+
+priv fn scrolled_page(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let page = page_box(mut v)
+    v.col(key, page, |mut v| {
+        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col(
+                "content",
+                ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 32.0 }
+                    gap: 26.0
+                },
+                |mut v| body(mut v),
+            )
+        })
+    })
+}
+
+priv fn explore_page(mut v: ui.View<Msg>, s: State, inner_w: f32) {
+    if s.explore.shelves.is_empty() && s.explore.genres.is_empty() {
+        ytm.theme.hint(mut v, "explore-empty", if s.loading { "Loading…" } else { "Nothing here yet" })
+        return
+    }
+    scrolled_page(mut v, "explore-page", |mut v| {
+        page_title(mut v, "Explore")
+        if !s.explore.genres.is_empty() { genres_section(mut v, s.explore.genres) }
+        for i in 0..s.explore.shelves.len() { shelf_view(mut v, s, s.explore.shelves[i], i, inner_w) }
+    })
+}
+
+priv fn genre_page(mut v: ui.View<Msg>, s: State, g: GenreView, inner_w: f32) {
+    let title = if g.title.is_empty() { g.genre.name.clone() } else { g.title.clone() }
+    if g.shelves.is_empty() {
+        let page = page_box(mut v)
+        v.col("genre-page", page, |mut v| {
+            v.col(
+                "genre-header",
+                ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 0.0 } },
+                |mut v| page_title(mut v, title),
+            )
+            ytm.theme.hint(mut v, "genre-empty", if g.loading { "Loading…" } else { "Nothing here yet" })
+        })
+        return
+    }
+    scrolled_page(mut v, "genre-root", |mut v| {
+        page_title(mut v, title)
+        for i in 0..g.shelves.len() { shelf_view(mut v, s, g.shelves[i], i, inner_w) }
+    })
+}
+
+priv fn genres_section(mut v: ui.View<Msg>, genres: Vec<ytm.model.Genre>) {
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col("genres-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        section_title(mut v, "Moods & genres")
+        v.col(
+            "genres-clip",
+            ui.Box { w: .Fill, h: .Fixed { pt: CHIP_HEIGHT }, style: clip_st },
+            |mut v| {
+                v.row(
+                    "genres-row",
+                    ui.Box { w: .Hug, h: .Fixed { pt: CHIP_HEIGHT }, gap: 8.0, align: .Center },
+                    |mut v| {
+                        for i in 0..genres.len() {
+                            genre_chip(mut v, genres[i], i)
+                        }
+                    },
+                )
+            },
+        )
+    })
+}
+
+priv fn genre_chip(mut v: ui.View<Msg>, genre: ytm.model.Genre, ix: u64) {
+    let pal = ytm.theme.palette()
+    let (fill, border) = chip_colors(genre.color, pal)
+    let chip_st = v.style(ui.Style {
+        bg: .Some(fill)
+        border_w: 1.0
+        border: .Some(border)
+        hover_bg: .Some(pal.hover)
+        radius: CHIP_HEIGHT / 2.0
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let label_font = ytm.theme.font(12.0, 500u16)
+    let label_st = v.style(ui.Style { font: label_font, color: .Some(pal.text) })
+    let chip_w = v.measure_text(genre.name, label_font) + 32.0
+    let chip_box = ui.Box {
+        w: .Fixed { pt: chip_w }
+        h: .Fixed { pt: CHIP_HEIGHT }
+        pad: ui.Insets.xy(16.0, 0.0)
+        align: .Center
+        style: chip_st
+    }
+    let g = v.open_row("genre-chip/$ix", chip_box)
+    defer v.end(move g)
+    v.on_click(Msg.OpenGenre { id: genre.id.clone(), name: genre.name.clone() })
+    v.label_styled(genre.name, label_st)
+}
+
+priv fn chip_colors(color: Option<u32>, pal: ytm.theme.Palette) -> (ui.Color, ui.Color) {
+    let c = match color {
+        .Some(v) => v,
+        .None => return (pal.control_off, pal.card_border),
+    }
+    let r = ((c >> 16u32) & 0xffu32).to_f32() / 255.0
+    let g = ((c >> 8u32) & 0xffu32).to_f32() / 255.0
+    let b = (c & 0xffu32).to_f32() / 255.0
+    let fill = ui.Color { r: r * 0.34, g: g * 0.34, b: b * 0.34, a: 1.0 }
+    let border = ui.Color {
+        r: std.f32.min(r * 0.34 + 0.18, 1.0)
+        g: std.f32.min(g * 0.34 + 0.18, 1.0)
+        b: std.f32.min(b * 0.34 + 0.18, 1.0)
+        a: 1.0
+    }
+    (fill, border)
+}
+
+priv fn is_all_tracks(sh: ytm.model.Shelf) -> bool {
+    for item in sh.items {
+        if item is .Coll(_) { return false }
+    }
+    true
+}
+
+priv fn shelf_view(
+    mut v: ui.View<Msg>,
+    s: State,
+    sh: ytm.model.Shelf,
+    index: u64,
+    inner_w: f32,
+) {
+    let all_tracks = is_all_tracks(sh)
+    v.col("shelf/$index", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        section_title(mut v, sh.title)
+        if all_tracks {
+            track_shelf(mut v, s, sh, inner_w)
+        } else {
+            card_shelf(mut v, s, sh)
+        }
+    })
+}
+
+priv fn track_shelf(mut v: ui.View<Msg>, s: State, sh: ytm.model.Shelf, inner_w: f32) {
+    let count = if sh.items.len() < TRACK_SHELF_LIMIT { sh.items.len() } else { TRACK_SHELF_LIMIT }
+    let col_w = if inner_w > 16.0 { (inner_w - 16.0) / 2.0 } else { 0.0 }
+    v.row("track-shelf", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        for side in 0u64..2u64 {
+            v.col_ix(side, ui.Box { w: .Fill, h: .Hug, min_w: 0.0 }, |mut v| {
+                for i in 0..count {
+                    if i % 2u64 == side && sh.items[i] is .Song(track) { track_row(mut v, s, track, i, col_w) }
+                }
+            })
+        }
+    })
+}
+
+priv fn track_row(mut v: ui.View<Msg>, s: State, track: ytm.model.Track, ix: u64, col_w: f32) {
+    let duration = match track.duration {
+        .Some(secs) => ytm.theme.duration_text(secs)
+        .None => ""
+    }
+    let duration_font = ytm.theme.font(12.0, 500u16)
+    let text_w = col_w - 16.0 - ytm.theme.TRACK_ROW_COVER - 36.0 - 28.0 - v.measure_text(duration, duration_font)
+    let g = v.open_row_ix(ix, ytm.theme.track_row_box(mut v))
+    defer v.end(move g)
+    v.on_click(Msg.PlayTrack { id: track.id.clone() })
+    cover(mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER)
+    ytm.theme.track_row_text(mut v, track.title, track.artists, s.now_playing is .Some(id) && id == track.id, text_w)
+    ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette().text_secondary)
+    v.spacer("track-menu-space", .Fixed { pt: 28.0 }, .Fixed { pt: 1.0 })
+}
+
+priv fn card_shelf(mut v: ui.View<Msg>, s: State, sh: ytm.model.Shelf) {
+    ytm.theme.card_strip(mut v, |mut v| {
+        for i in 0..sh.items.len() {
+            match sh.items[i] {
+                .Coll(c) => card(mut v, s, i, c.id, c.title, c.subtitle, c.cover, Msg.OpenCollection { id: c.id.clone() }),
+                .Song(t) => card(mut v, s, i, t.id, t.title, t.artists, t.cover, Msg.PlayTrack { id: t.id.clone() }),
+            }
+        }
+    })
+}
+
+priv fn card(mut v: ui.View<Msg>, s: State, ix: u64, id: str, title: str, subtitle: str, url: Option<str>, move msg: Msg) {
+    let g = v.open_col_ix(ix, ytm.theme.card_box(mut v, .Start))
+    defer v.end(move g)
+    v.on_click(move msg)
+    cover(mut v, s.images, url, id, ytm.theme.CARD_COVER)
+    ytm.theme.card_text(mut v, title, subtitle, ytm.theme.CARD_COVER)
+}
+
+priv fn cover(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, url: Option<str>, seed: str, size: f32) {
+    let image = ytm.theme.loaded_cover(images, if size > 64.0 { "l:" } else { "s:" }, url)
+    ytm.theme.cover(mut v, "cover", image, ytm.theme.cover_fill(url, seed), size, ytm.theme.cover_radius(size), false)
+}

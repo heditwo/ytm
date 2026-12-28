@@ -39,6 +39,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
 // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
 #include "shaders_wgsl.h"
 #include "../ui_clips.h"
+#include "../ui_masks.h"
 #include "../ui_builtin_fonts.h"
 
 #define MAX_QUADS       4096u
@@ -61,6 +62,7 @@ typedef struct {
 } Image;
 
 struct UiGpu {
+    UiMaskCache masks;
     UiLinuxPostPass     post_next;
     void               *post_ctx;
     WGPUInstance        instance;
@@ -888,6 +890,7 @@ uint64_t ui_gpu_render_scene(
     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
     uint32_t in_n = base_i + ov_i;
+    ui_resolve_masks(g, &g->masks, g->imgs, in_n, g->scale);
     ui_band_mask_or(base_mask, prim_base_mask);
     ui_band_mask_or(ov_mask, prim_ov_mask);
     if (base_i_max > base_max_band) base_max_band = base_i_max;

@@ -1,0 +1,25 @@
+demo small big
+search small big
+album small big
+settings small big
+library-page small big
+artist
+downloads
+error
+explore
+home
+library
+library-empty
+library-page-artists
+library-page-songs
+loading
+lyrics
+offline
+playlist
+seek-hover
+signed-out
+suggestions
+track-menu
+update-available
+update-downloading
+update-ready

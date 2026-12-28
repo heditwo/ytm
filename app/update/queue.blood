@@ -1,0 +1,196 @@
+namespace ytm
+
+fn on_play_track(mut s: AppState, track: ytm.model.Track) {
+    s.menu = .None
+    s.suggestions_open = false
+    play_with_radio(mut s, track)
+    ensure_lyrics(mut s)
+}
+
+fn on_play_track_id(mut s: AppState, id: str) {
+    if find_track(s, id) is .Some(track) { on_play_track(mut s, track) }
+}
+
+fn on_start_radio(mut s: AppState, track: ytm.model.Track) {
+    s.menu = .None
+    play_with_radio(mut s, track)
+}
+
+fn on_play_at(mut s: AppState, index: u64) {
+    if index >= s.playback.queue.len() { return }
+    set_current(mut s, index)
+    ensure_lyrics(mut s)
+    begin_stream(mut s)
+}
+
+fn on_next_track(mut s: AppState) {
+    advance(mut s, true)
+    if !s.playback.paused { begin_stream(mut s) }
+}
+
+fn on_prev_track(mut s: AppState) {
+    let before = s.playback.index()
+    previous(mut s)
+    let after = s.playback.index()
+    if !s.live || after is .None { return }
+    if after != before {
+        begin_stream(mut s)
+    } else if s.playback.elapsed == 0.0 && !s.player_loaded_id.is_empty() {
+        s.player_ops.push(PlayerOp.Seek { seconds: 0.0 })
+        s.player_ops.push(PlayerOp.SetPaused { paused: s.playback.paused })
+    }
+}
+
+fn on_play_next(mut s: AppState, track: ytm.model.Track) {
+    queue_insert_next(mut s, track)
+    if s.playback.current is .None { set_current(mut s, 0u64) }
+    s.menu = .None
+    s.status = "Playing next"
+}
+
+fn on_add_to_queue(mut s: AppState, track: ytm.model.Track) {
+    queue_append(mut s, track)
+    if s.playback.current is .None { set_current(mut s, 0u64) }
+    s.menu = .None
+    s.status = "Added to queue"
+}
+
+fn on_remove_from_queue(mut s: AppState, index: u64) {
+    s.menu = .None
+    if index >= s.playback.queue.len() { return }
+    if s.playback.current is .Some(cur) && cur == index {
+        on_stop_playback(mut s)
+        s.playback.current = .None
+        s.playback.duration = 0.0
+    }
+    queue_remove(mut s, index)
+    let left = s.playback.queue.len()
+    if left == 0u64 {
+        s.playback.current = .None
+        s.playback.paused = true
+        s.playback.elapsed = 0.0
+        s.playback.duration = 0.0
+    } else if s.playback.current is .Some(cur) {
+        if cur >= left {
+            s.playback.current = .Some(left - 1u64)
+        } else if cur > index {
+            s.playback.current = .Some(cur - 1u64)
+        }
+    }
+}
+
+fn on_clear_queue(mut s: AppState) {
+    report_play_stopped(mut s, false)
+    s.playback.queue.clear()
+    s.playback.shuffle_original = .None
+    reset_list(mut s, .Queue)
+    s.queue_feed = TrackFeed {}
+    s.playback.current = .None
+    s.playback.paused = true
+    s.playback.elapsed = 0.0
+    s.playback.duration = 0.0
+    s.playback.progress_frac = -1.0
+    s.play_gen += 1u64
+    s.play_retries = 0u32
+    s.crossfading = false
+    s.player_loaded_id = ""
+    if s.live { s.player_ops.push(PlayerOp.Stop) }
+}
+
+fn on_toggle_shuffle(mut s: AppState) {
+    toggle_shuffle(mut s)
+    s.settings_dirty = true
+}
+
+fn on_cycle_repeat(mut s: AppState) {
+    s.playback.repeat = match s.playback.repeat {
+        .Off => .All
+        .All => .One
+        .One => .Off
+    }
+    s.settings_dirty = true
+}
+
+priv fn set_current(mut s: AppState, index: u64) {
+    if index >= s.playback.queue.len() { return }
+    report_play_stopped(mut s, false)
+    s.play_retries = 0u32
+    s.recorded_play_id = ""
+    s.autoplay_loading = false
+    s.autoplay_waiting = false
+    s.autoplay_for = ""
+    show_from_start(mut s, index)
+}
+
+/// Puts the queue's track `index` in the player bar, at its start.
+fn show_from_start(mut s: AppState, index: u64) {
+    s.playback.current = .Some(index)
+    s.playback.paused = false
+    s.playback.elapsed = 0.0
+    s.playback.duration = (s.playback.queue[index].duration ?? 180u32).to_f32()
+    s.playback.progress_frac = -1.0
+}
+
+/// Goes to the next song after one ended by itself. The end of the queue pauses.
+fn play_on(mut s: AppState) {
+    advance(mut s, false)
+    if !s.playback.paused && s.playback.elapsed == 0.0 { begin_stream(mut s) }
+}
+
+fn advance(mut s: AppState, manual: bool) {
+    if s.playback.index() is .None { return }
+    if !manual && s.playback.repeat is .One {
+        s.playback.elapsed = 0.0
+        return
+    }
+    match next_index(s) {
+        .Some(target) => set_current(mut s, target)
+        .None => {
+            if manual {
+                set_current(mut s, 0u64)
+            } else {
+                s.playback.paused = true
+                s.playback.elapsed = s.playback.duration
+            }
+        }
+    }
+}
+
+fn previous(mut s: AppState) {
+    let .Some(i) = s.playback.index() else { return }
+    if s.playback.elapsed > 3.0 {
+        s.playback.elapsed = 0.0
+        return
+    }
+    if i > 0u64 {
+        set_current(mut s, i - 1u64)
+    } else {
+        set_current(mut s, if s.playback.repeat is .All { s.playback.queue.len() - 1u64 } else { 0u64 })
+    }
+}
+
+/// Plays one song outside a list: the queue becomes that song, then its radio.
+fn play_with_radio(mut s: AppState, track: ytm.model.Track) {
+    play_queue_from(mut s, [track.clone()], 0u64)
+    if s.live { request_autoplay(mut s, 0u64) }
+}
+
+fn play_queue_from(mut s: AppState, move tracks: Vec<ytm.model.Track>, index: u64) {
+    if index >= tracks.len() { return }
+    report_play_stopped(mut s, false)
+    s.playback.queue = move tracks
+    s.recorded_play_id = ""
+    // A radio still on its way belongs to the old queue.
+    s.autoplay_seq += 1u64
+    s.autoplay_loading = false
+    s.autoplay_waiting = false
+    s.autoplay_for = ""
+    s.queue_feed = TrackFeed {}
+    reset_list(mut s, .Queue)
+    s.queue_start = index
+    s.play_retries = 0u32
+    show_from_start(mut s, index)
+    s.playback.shuffle_original = .None
+    if s.playback.shuffle { shuffle_upcoming(mut s) }
+    begin_stream(mut s)
+}

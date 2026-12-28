@@ -72,7 +72,7 @@ fn test_get(url: str, range: Option<str>) -> TestResp needs { std.sys.Net } {
     let rounds = 0u64
     while rounds < 4000u64 {
         let f = std.os.from_raw(raw)
-        let n = std.sys.Net.recv_upto(f, mut buf, 65536u64) catch { _ => 0u64 }
+        let n = std.sys.Net.recv_upto(f, mut buf, 65536u64) catch { std.sys.IoError { .. } => 0u64 }
         let _ = std.os.into_raw(move f)
         if n == 0u64 { break }
         rounds += 1u64
@@ -82,7 +82,7 @@ fn test_get(url: str, range: Option<str>) -> TestResp needs { std.sys.Net } {
     let sep_bytes = std.bytes.of_str("\r\n\r\n")
     let at = std.bytes.find(buf.view_of(), 0u64, buf.len(), sep_bytes.view_of())
     if at >= buf.len() { return empty }
-    let head = std.bytes.to_str(buf.view_of()[0u64..at]) catch { std.Malformed { .. } => "" }
+    let head = std.bytes.to_str(buf.view_of()[0u64..at]) ?? ""
     let body = Vec.with_capacity<u8>(buf.len() - at - 4u64)
     body.push_bytes(buf.view_of()[at + 4u64..buf.len()])
     let first = substr(head, 0u64, head.find("\r\n") catch { std.NotFound { .. } => head.len() })
@@ -102,7 +102,7 @@ test "proxy serves exact bytes and writes full sequential read to cache" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let fake_port = std.sys.Net.local_port(listener)?
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -164,7 +164,7 @@ test "proxy range seek is byte exact and partial read leaves no cache" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let fake_port = std.sys.Net.local_port(listener)?
-        let proxy = Proxy.open(root.clone(), DEFAULT_AUDIO_LIMIT)?
+        let proxy = Proxy.open(root, DEFAULT_AUDIO_LIMIT)?
         defer Proxy.close(move proxy)
         let stop = std.sync.Shared.new_mutex<u64>(0u64)
         defer std.sync.Shared.release_mutex(move stop)
@@ -200,7 +200,7 @@ test "proxy range seek is byte exact and partial read leaves no cache" {
                 }
             }
             assert !is_cached(root, "trackSeek01")
-            assert !is_file(std.path.join(root, "trackSeek01.webm.part"))
+            assert !ytm.platform.is_file(std.path.join(root, "trackSeek01.webm.part"))
         }
     }
 }

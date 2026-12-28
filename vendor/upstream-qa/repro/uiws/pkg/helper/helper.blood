@@ -1,8 +1,0 @@
-namespace helper
-
-pub fn run_with_view<S, Msg: std.Storable>(state: S, draw: |S, mut ui.View<Msg>| -> ()) -> u64 {
-    let v = ui.View.empty<Msg>(100.0, 100.0)
-    draw(state, mut v)
-    v.finish_build()
-    v.decl.len()
-}

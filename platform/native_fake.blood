@@ -1,0 +1,62 @@
+/// `Native` without Windows, for the tests of other packages.
+namespace ytm.platform
+
+pub struct FakeNative {
+    pub connects: Vec<str> = []
+    pub sent: Vec<u8> = []
+    pub replies: Vec<u8> = []
+    pub open: bool = false
+    /// The only pipe that exists; empty for none.
+    pub server: str = ""
+    pub shortcuts: Vec<str> = []
+    pub registry: Vec<str> = []
+}
+
+pub fn fake_native() -> std.sync.Shared<std.sync.Mutex<FakeNative>> {
+    std.sync.Shared.new_mutex<FakeNative>(FakeNative {})
+}
+
+pub layer Native.Fake(move state: std.sync.Shared<std.sync.Mutex<FakeNative>>): Native {
+    fn create_shortcut(shortcut: Shortcut) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| {
+            st.shortcuts.push("${shortcut.path}|${shortcut.target}|${shortcut.dir}|${shortcut.app_id}")
+        })
+        0i32
+    }
+    fn reg_set(key: str, name: str, value: str) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| {
+            st.registry.push("$name=$value")
+        })
+        let _ = key
+        0i32
+    }
+    fn reg_delete(_key: str) -> i32 {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| { st.registry.clear() })
+        0i32
+    }
+    fn fetch(_url: str, _user_agent: str, _accept: str, _max_bytes: u64) -> Fetched { Fetched { status: -1i32, body: [] } }
+    fn pipe_connect(path: str) -> bool {
+        std.sync.Shared.with_mutex<FakeNative, bool>(state, |mut st: FakeNative| {
+            st.connects.push(path.clone())
+            st.open = path == st.server
+            st.open
+        })
+    }
+    fn pipe_disconnect() {
+        std.sync.Shared.with_mutex<FakeNative, ()>(state, |mut st: FakeNative| { st.open = false })
+    }
+    fn pipe_write(bytes: [u8]) -> bool {
+        std.sync.Shared.with_mutex<FakeNative, bool>(state, |mut st: FakeNative| {
+            for i in 0u64..bytes.len() { st.sent.push(bytes[i]) }
+            st.open
+        })
+    }
+    fn pipe_receive(mut into: std.bytes.Bytes) -> bool {
+        let got = std.sync.Shared.with_mutex<FakeNative, (Vec<u8>, bool)>(state, |mut st: FakeNative| {
+            let replies = std.mem.replace(mut st.replies, [])
+            (move replies, st.open)
+        })
+        into.push_bytes(got.0)
+        got.1
+    }
+}

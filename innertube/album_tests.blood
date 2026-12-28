@@ -1,0 +1,29 @@
+namespace ytm.innertube
+
+priv fn album_track(id: str, title: str) -> ytm.model.Track {
+    ytm.model.Track { id: id.clone(), title: title.clone(), artists: "", duration: .Some(100u32) }
+}
+
+test "album videos become songs and tracks past the page limit are added" {
+    let tracks: Vec<ytm.model.Track> = [album_track("v1", "One"), album_track("s2", "Two")]
+    let rows: Vec<AlbumRow> = [
+        AlbumRow { track: ytm.model.Track { id: "s1", title: "One", artists: "A", duration: .Some(90u32) }, is_video: false },
+        AlbumRow { track: album_track("s2", "Two"), is_video: false },
+        AlbumRow { track: album_track("s3", "Three"), is_video: false },
+    ]
+    merge_album_playlist(mut tracks, [true, false], rows)
+    assert tracks.len() == 3
+    assert tracks[0].id == "s1"
+    assert tracks[0].duration is .Some(90)
+    assert tracks[2].id == "s3"
+}
+
+test "album details come from the page header" {
+    provide { std.sys.SystemFs } {
+        let .Some(details) = album_details(read_fixture("collection_album.json")?)? else { assert false; return }
+        assert details.artists.len() == 1
+        assert details.artists[0].name == "Daft Punk"
+        assert details.track_count == 13
+        assert details.playlist_id is .Some(id) && id.starts_with("OLAK5uy_")
+    }
+}

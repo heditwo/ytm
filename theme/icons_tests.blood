@@ -1,0 +1,13 @@
+namespace ytm.icons
+
+test "each theme icon has its own mask" {
+    let icons = [
+        Icon.Home, Icon.Explore, Icon.Recent, Icon.Heart, Icon.Library, Icon.Download,
+        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play, Icon.Pause,
+        Icon.Prev, Icon.Next, Icon.Shuffle, Icon.Repeat, Icon.RepeatOne,
+        Icon.VolumeHigh, Icon.VolumeLow, Icon.VolumeMuted, Icon.Note, Icon.More,
+    ]
+    for i in 0..icons.len() {
+        assert slot(icons[i]) == i.to_u32()
+    }
+}

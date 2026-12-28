@@ -1,0 +1,47 @@
+namespace ytm.platform
+
+test "data dirs use xdg and home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        assert data_dir() == "/home/u/.local/share/ytm"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg")
+        assert data_dir() == "/xdg/ytm"
+        std.sys.Env.Test.unset("XDG_CACHE_HOME")
+        assert cache_dir() == "/home/u/.cache/ytm"
+    }
+}
+
+test "Windows data and cache live under LOCALAPPDATA with forward slashes" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OS", "Windows_NT")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/ignored")
+        std.sys.Env.Test.set("LOCALAPPDATA", r"C:\Users\John Doe\AppData\Local\")
+        assert data_dir() == "C:/Users/John Doe/AppData/Local/ytm"
+        assert cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache"
+        assert updates_cache_dir() == "C:/Users/John Doe/AppData/Local/ytm/cache/updates"
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+        std.sys.Env.Test.set("USERPROFILE", r"C:\Users\me")
+        assert data_dir() == "C:/Users/me/AppData/Local/ytm"
+    }
+}
+
+test "separators convert only on Windows" {
+    assert slash_path_in(true, r"C:\a\b c") == "C:/a/b c"
+    assert slash_path_in(false, r"/home/a\b") == r"/home/a\b"
+    assert native_path_in(true, "C:/a/b c") == r"C:\a\b c"
+    assert native_path_in(false, "/home/a") == "/home/a"
+}
+
+test "Windows helpers next to ytm.exe win" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "/tmp/opencode/ytm-win-helper-${std.sys.Process.pid()}"
+        let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        std.sys.Fs.make_dir_all("$root/app")?
+        std.sys.Fs.write("$root/app/qjs.exe", std.bytes.of_str(""))?
+        assert find_windows_program(.Some("$root/app"), "qjs") == Option.Some("$root/app/qjs.exe")
+        assert find_windows_program(.Some("$root/app"), "deno") is Option.None
+        assert find_windows_program(.None, "qjs") is Option.None
+    }
+}

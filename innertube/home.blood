@@ -1,0 +1,51 @@
+namespace ytm.innertube
+
+@derive(Eq)
+pub struct HomePage {
+    pub shelves: Vec<ytm.model.Shelf> = []
+    pub continuation: Option<str> = .None
+    pub visitor: Option<str> = .None
+}
+
+priv fn read_home(root: std.json.Pull) -> HomePage fails { std.json.Bad } {
+    let page = HomePage { visitor: root_visitor(root)? }
+    let .Some(sections) = section_list(root)? else { return page }
+    let inside = false
+    while next_key(mut sections, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "continuations") {
+            page.continuation = read_list_token(mut sections)?
+        } else if std.json.key_eq(key, "contents") {
+            let in_contents = false
+            while next_item(mut sections, mut in_contents)? {
+                if read_shelf_section(mut sections, true)? is .Some(shelf) { page.shelves.push(shelf) }
+            }
+        }
+    }
+    page
+}
+
+priv fn parse_home_page(text: str) -> HomePage fails { Error } {
+    read_home(open_json(text)?) catch { _ => fail bad_json() }
+}
+
+pub fn home_page_with_meta(
+    session: Option<ytm.auth.Session>,
+    continuation: Option<str>,
+    visitor: Option<str>,
+) -> (HomePage, SignedInMeta) needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = if continuation is .Some(token) {
+        request_body(visitor, [("continuation", token.clone())])
+    } else {
+        request_body(visitor, [("browseId", "FEmusic_home")])
+    }
+    let reply = request_as_visitor("browse", body, session, visitor)?
+    (parse_home_page(reply.text)?, reply.meta)
+}
+
+pub fn home_more(
+    continuation: str,
+    visitor: Option<str>,
+    session: Option<ytm.auth.Session>,
+) -> HomePage needs { http.Client, std.sys.Clock } fails { Error } {
+    home_page_with_meta(session, .Some(continuation.clone()), visitor)?.0
+}

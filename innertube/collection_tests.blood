@@ -1,0 +1,172 @@
+namespace ytm.innertube
+
+test "parses album collection fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/collection_album.json")?
+        let page = parse_collection_page(text)?.page
+        assert page.title == "Random Access Memories"
+        assert page.subtitle == "Album • 2013"
+        assert page.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert page.tracks.len() == 13
+        let t = page.tracks[0]
+        assert t.id == "IluRBvnYMoY"
+        assert t.title == "Give Life Back to Music"
+        assert t.artists == "Daft Punk"
+        assert t.duration is .Some(276)
+        assert t.artist_links.len() == 1
+        assert t.artist_links[0].id is .Some("UCRr1xG_2WIDs18a6cIiCxeA")
+        assert t.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        if page.cover is .Some(pc) && t.cover is .Some(tc) {
+            assert pc == tc
+        } else {
+            assert false
+        }
+    }
+}
+
+test "parses public playlist collection fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/collection_playlist.json")?
+        let page = parse_collection_page(text)?.page
+        assert page.title == "Presenting Daft Punk"
+        assert page.subtitle == "Playlist • 2026"
+        assert page.cover is .Some(c) && c.ends_with("=w160-h160-l90-rj")
+        assert page.tracks.len() == 24
+        let t = page.tracks[0]
+        assert t.id == "PwILkY9gRrc"
+        assert t.title == "Da Funk"
+        assert t.artists == "Daft Punk"
+        assert t.duration is .Some(329)
+        assert t.artist_links.len() == 1
+        assert t.cover is .Some(c) && c.contains("ytimg.com")
+    }
+}
+
+test "parses collection page and modern continuation" {
+    provide { std.sys.SystemFs } {
+        let result = parse_collection_page(read_fixture("collection_album.json")?)?
+        assert result.page.title == "Random Access Memories"
+        assert result.page.tracks.len() == 13
+        assert result.continuation is .None
+        let more = parse_collection_more(read_fixture("collection_cont.json")?)?
+        assert more.page.tracks.len() == 4
+        assert more.continuation is .None
+        assert more.page.tracks[0].id == "NMNgbISmF4I"
+        assert more.page.tracks[0].title == "Crazy (Official Music Video)"
+        assert more.page.tracks[0].artists == "Aerosmith"
+        assert more.page.tracks[1].id == "_ZcmuKsyvzg"
+    }
+}
+
+test "a playlist continuation inside a command list is found" {
+    let more = "{\"continuationItemRenderer\":{\"continuationEndpoint\":{\"commandExecutorCommand\":{\"commands\":[{\"playlistVotingRefreshPopupCommand\":{}},{\"continuationCommand\":{\"token\":\"next\"}}]}}}}"
+    let page = parse_collection_more("{\"onResponseReceivedActions\":[{\"appendContinuationItemsAction\":{\"continuationItems\":[${row_json("a", "One", "")},$more]}}]}")?
+    assert page.page.tracks.len() == 1
+    assert page.continuation is .Some("next")
+}
+
+test "a mix without a playlist page plays from its radio, page after page" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/browse" }, 200u16, "{\"responseContext\":{}}"))
+        .with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Exact { path: "/youtubei/v1/next" }, 200u16, "{\"responseContext\":{\"visitorData\":\"VIS\"},${next_json("${queue_json("a")},${queue_json("b")}", "tok")[1..next_json("${queue_json("a")},${queue_json("b")}", "tok").len()]}"))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let first = collection_page_meta("RDAMVMx", .None)?.0
+        assert first.page.tracks.len() == 2
+        let .Some(token) = first.continuation else { assert false; return }
+        let second = collection_more_meta(token, .None)?.0
+        assert second.page.tracks.len() == 2
+        assert second.continuation is .Some(_)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        assert sent[2].url.contains("/next?")
+        assert sent[2].headers.get("x-goog-visitor-id") is .Some("VIS")
+        match sent[2].body {
+            http.ClientBody.Json { data } => assert data.contains("\"continuation\":\"tok\""),
+            _ => assert false,
+        }
+    }
+}
+
+priv fn page_json(header: str, rows: str) -> str {
+    "{\"contents\":{\"twoColumnBrowseResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[$header]}}}}],\"secondaryContents\":{\"sectionListRenderer\":{\"contents\":[{\"musicPlaylistShelfRenderer\":{\"contents\":[$rows]}}]}}}}}"
+}
+
+priv fn header_json(buttons: str) -> str {
+    "{\"musicResponsiveHeaderRenderer\":{\"title\":{\"runs\":[{\"text\":\"Page\"}]},\"buttons\":[$buttons]}}"
+}
+
+priv fn save_json(id: str, saved: bool) -> str {
+    "{\"toggleButtonRenderer\":{\"isToggled\":false,\"defaultServiceEndpoint\":{\"commandExecutorCommand\":{}}}},{\"toggleButtonRenderer\":{\"isToggled\":$saved,\"defaultServiceEndpoint\":{\"likeEndpoint\":{\"status\":\"LIKE\",\"target\":{\"playlistId\":\"$id\"}}}}}"
+}
+
+priv fn channel_session() -> ytm.auth.Session {
+    ytm.auth.Session { cookie_header: "SID=1", sapisid: .Some("s"), auth_user: .Some("1"), page_id: .Some("1234567890") }
+}
+
+/// Opens `id` for a secondary channel; returns the page and the browse id that was asked for.
+priv fn open_as_channel(id: str, reply: str) -> (CollectionResult, str) fails { Error } {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, reply))
+    provide { http.Client.Stub(move cfg), std.sys.Clock.Test } {
+        let page = collection_page_meta(id, .Some(channel_session()))?.0
+        let sent = http.ClientStubCtrl.requests()
+        let asked = if sent[0].headers.get("x-goog-pageid") is .Some("1234567890") {
+            match sent[0].body { http.ClientBody.Json { data } => data.clone(), _ => "" }
+        } else { "no page id" }
+        (page, asked)
+    }
+}
+
+test "an owned playlist gives the item id of each row" {
+    provide { std.sys.SystemFs } {
+        let row = "{\"musicResponsiveListItemRenderer\":{\"playlistItemData\":{\"playlistSetVideoId\":\"S1\",\"videoId\":\"a\"},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"One\"}]}}}]}}"
+        let header = "{\"musicEditablePlaylistDetailHeaderRenderer\":{\"header\":${header_json("")}}}"
+        let (own, asked) = open_as_channel("PLmine", page_json(header, "$row,${row_json("b", "Two", "")}"))?
+        assert asked.contains("\"browseId\":\"VLPLmine\"")
+        assert own.page.owned
+        assert own.page.save_id is .None
+        assert own.page.set_ids.len() == 2
+        assert own.page.set_ids[0] == "S1"
+        assert own.page.set_ids[1] == ""
+    }
+}
+
+test "a saved page says which playlist to rate" {
+    provide { std.sys.SystemFs } {
+        let (page, _) = open_as_channel("PLother", page_json(header_json(save_json("PLother", true)), row_json("a", "One", "")))?
+        assert !page.page.owned
+        assert page.page.saved
+        assert page.page.save_id is .Some("PLother")
+    }
+}
+
+test "a podcast show opens as its playlist" {
+    provide { std.sys.SystemFs } {
+        let grid = "{\"continuationContents\":{\"gridContinuation\":{\"items\":[{\"musicTwoRowItemRenderer\":{\"title\":{\"runs\":[{\"text\":\"Show\"}]},\"subtitle\":{\"runs\":[{\"text\":\"Podcast\"}]},\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"MPSPPLshow\",\"browseEndpointContextSupportedConfigs\":{\"browseEndpointContextMusicConfig\":{\"pageType\":\"MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE\"}}}}}}],\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"p2\"}}]}}}"
+        let page = parse_library_page(grid, .Podcasts)?
+        let shows = page.collections
+        let token = page.continuation
+        assert shows.len() == 1
+        assert shows[0].kind == .Playlist
+        assert token is .Some("p2")
+        let (page, asked) = open_as_channel(shows[0].id, page_json(header_json(""), row_json("ep1", "Episode", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE")))?
+        assert asked.contains("\"browseId\":\"VLPLshow\"")
+        assert page.page.tracks.len() == 1
+        assert page.page.tracks[0].id == "ep1"
+    }
+}
+
+test "an uploaded album opens its own page" {
+    provide { std.sys.SystemFs } {
+        let row = "{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Demo\",\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"up1\"}}}]}}}],\"fixedColumns\":[{\"musicResponsiveListItemFixedColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:05\"}]}}}]}}"
+        let text = "{\"header\":{\"musicDetailHeaderRenderer\":{\"title\":{\"runs\":[{\"text\":\"Tapes\"}]},\"subtitle\":{\"runs\":[{\"text\":\"Album\"},{\"text\":\" • \"},{\"text\":\"My Band\"}]}}},\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"contents\":[$row]}}]}}}}]}}}"
+        let id = "FEmusic_library_privately_owned_release_detailb_po_abc"
+        let (page, asked) = open_as_channel(id, text)?
+        assert asked.contains("\"browseId\":\"$id\"")
+        assert page.page.title == "Tapes"
+        assert page.page.tracks.len() == 1
+        assert page.page.tracks[0].id == "up1"
+        assert page.page.tracks[0].album is .Some("Tapes")
+        assert page.page.tracks[0].duration is .Some(185)
+        assert !page.page.owned
+    }
+}

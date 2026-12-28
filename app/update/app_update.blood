@@ -1,0 +1,70 @@
+namespace ytm
+
+priv const PLAYER_CHECK_MS: u64 = 1_800_000u64
+priv const UPDATE_CHECK_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
+
+fn on_update_available(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = .Available { version: version, notes_url: notes_url }
+    if s.auto_update { on_install_update(mut s) }
+}
+
+fn on_update_downloading(mut s: AppState, pct: u8) {
+    s.update = UpdateStatus.Downloading { pct: if pct > 100u8 { 100u8 } else { pct } }
+}
+
+fn on_update_ready(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = .Ready { version: version, notes_url: notes_url }
+}
+
+fn on_update_failed(mut s: AppState, move message: str) {
+    s.update = UpdateStatus.Error { message: message }
+}
+
+fn on_update_none(mut s: AppState) {
+    s.update = UpdateStatus.Idle
+}
+
+fn on_update_notify_only(mut s: AppState, move version: str, move notes_url: str) {
+    s.update = UpdateStatus.NotifyOnly { version: version, notes_url: notes_url }
+}
+
+fn on_update_banner_view(mut s: AppState, move m: ytm.views.menus.UpdateBannerMsg) {
+    let st = update_banner_state(s)
+    let .Some(wanted) = ytm.views.menus.update_banner_update(mut st, move m) else { return }
+    match wanted {
+        .Install { .. } => on_install_update(mut s),
+        .Restart { .. } => on_restart_update(mut s),
+        .OpenReleaseNotes { url } => open_url(mut s, url),
+    }
+}
+
+/// Looks for new versions of ytm and of YouTube's player while the app stays open.
+fn tick_checks(mut s: AppState) {
+    if !s.live || s.headless { return }
+    if s.now_ms >= s.player_check_ms + PLAYER_CHECK_MS {
+        s.player_check_ms = s.now_ms
+        s.jobs.push(Job.WarmPlayer)
+    }
+    if s.now_ms >= s.update_check_ms + UPDATE_CHECK_MS {
+        s.update_check_ms = s.now_ms
+        on_check_updates(mut s)
+    }
+}
+
+fn on_check_updates(mut s: AppState) {
+    if s.headless || s.update.busy() { return }
+    s.update = UpdateStatus.Checking
+    if s.live { s.jobs.push(Job.CheckUpdates) }
+}
+
+fn on_install_update(mut s: AppState) {
+    if s.headless || !(s.update is .Available { .. }) { return }
+    s.update = UpdateStatus.Downloading { pct: 0u8 }
+    if s.live { s.jobs.push(Job.InstallUpdate) }
+}
+
+fn on_restart_update(mut s: AppState) {
+    if !(s.update is .Ready { .. }) { return }
+    s.status = "Restarting…"
+    s.restarting = s.live
+}

@@ -1,6 +1,0 @@
-query-v2 test scope=reaching
-repro.j_tests.system font slots can be rebound with Window.font on Linux (depth 0, Direct) native
-  fail cases=1: blood failure: assert failed in repro:repro.j_tests.system font slots can be rebound with Window.font on Linux#062b0bea5485 (pkg/repro/repro_j_tests.blood:9)
-
-  rerun: blood test 'repro.j_tests.system font slots can be rebound with Window.font on Linux' --engine native
-listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

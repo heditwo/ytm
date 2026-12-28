@@ -1,0 +1,131 @@
+namespace ytm.views.downloads
+
+@derive(Eq)
+pub struct State {
+    pub snapshot: ytm.model.DownloadsSnapshot
+    pub playing: Option<str> = .None
+    pub offline: bool = false
+    /// Loaded covers by `s:` and URL.
+    pub images: Map<str, ui.ImageId> = Map.new()
+}
+
+@derive(Eq)
+pub enum Msg {
+    PlayAll
+    PlayTrack { id: str }
+    PlayCollection { id: str }
+    OpenCollection { id: str }
+    DeleteTrack { id: str }
+    DeleteCollection { id: str }
+    Retry { id: str }
+    Cancel { id: str }
+}
+
+@derive(Eq)
+pub enum Intent {
+    PlayTrack { track: ytm.model.Track }
+    OpenCollection { collection: ytm.model.Collection }
+    Delete { track: Option<ytm.model.Track>, collection: Option<ytm.model.Collection> }
+    Retry { track: ytm.model.Track }
+    Cancel { track: ytm.model.Track }
+}
+
+priv fn find_downloaded_track(s: State, id: str) -> Option<ytm.model.Track> {
+    for i in 0..s.snapshot.tracks.len() {
+        if s.snapshot.tracks[i].track.id == id { return .Some(s.snapshot.tracks[i].track.clone()) }
+    }
+    for i in 0..s.snapshot.active.len() {
+        if s.snapshot.active[i].track.id == id { return .Some(s.snapshot.active[i].track.clone()) }
+    }
+    .None
+}
+
+priv fn find_downloaded_collection(s: State, id: str) -> Option<ytm.model.Collection> {
+    for i in 0..s.snapshot.collections.len() {
+        if s.snapshot.collections[i].collection.id == id { return .Some(s.snapshot.collections[i].collection.clone()) }
+    }
+    .None
+}
+
+pub fn update(mut s: State, move m: Msg) -> Option<Intent> {
+    match move m {
+        Msg.PlayAll => {
+            if s.snapshot.tracks.is_empty() { return .None }
+            let track = s.snapshot.tracks[0].track.clone()
+            s.playing = .Some(track.id.clone())
+            .Some(Intent.PlayTrack { track })
+        }
+        Msg.PlayTrack { id } => match find_downloaded_track(s, id) {
+            .Some(track) => {
+                s.playing = .Some(track.id.clone())
+                .Some(Intent.PlayTrack { track })
+            }
+            .None => .None
+        },
+        Msg.PlayCollection { id } => {
+            let found: Option<ytm.model.Track> = .None
+            for entry in s.snapshot.collections {
+                if entry.collection.id == id {
+                    for track_id in entry.track_ids {
+                        if found is .None {
+                            for downloaded in s.snapshot.tracks {
+                                if downloaded.track.id == track_id {
+                                    found = .Some(downloaded.track.clone())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            match found {
+                .Some(track) => {
+                    s.playing = .Some(track.id.clone())
+                    .Some(Intent.PlayTrack { track })
+                }
+                .None => .None
+            }
+        }
+        Msg.OpenCollection { id } => match find_downloaded_collection(s, id) {
+            .Some(collection) => .Some(Intent.OpenCollection { collection })
+            .None => .None
+        },
+        Msg.DeleteTrack { id } => match find_downloaded_track(s, id) {
+            .Some(track) => .Some(Intent.Delete { track: .Some(track), collection: .None })
+            .None => .None
+        },
+        Msg.DeleteCollection { id } => match find_downloaded_collection(s, id) {
+            .Some(collection) => .Some(Intent.Delete { track: .None, collection: .Some(collection) })
+            .None => .None
+        },
+        Msg.Retry { id } => match find_downloaded_track(s, id) {
+            .Some(track) => .Some(Intent.Retry { track })
+            .None => .None
+        },
+        Msg.Cancel { id } => match find_downloaded_track(s, id) {
+            .Some(track) => .Some(Intent.Cancel { track })
+            .None => .None
+        },
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    let kib: f64 = 1024.0
+    let value = bytes.to_f64()
+    if value < kib {
+        "$bytes B"
+    } else if value < kib * kib {
+        let n = (value / kib + 0.5).to_u64()
+        "$n KB"
+    } else if value < kib * kib * kib {
+        let tenths = (value / (kib * kib) * 10.0 + 0.5).to_u64()
+        "${tenths / 10u64}.${tenths % 10u64} MB"
+    } else {
+        let hundredths = (value / (kib * kib * kib) * 100.0 + 0.5).to_u64()
+        let frac = hundredths % 100u64
+        if frac < 10u64 {
+            "${hundredths / 100u64}.0$frac GB"
+        } else {
+            "${hundredths / 100u64}.$frac GB"
+        }
+    }
+}

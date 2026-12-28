@@ -1,0 +1,101 @@
+/// Jobs for the user's library: the account's lists on YouTube and the copy in `library.db`.
+namespace ytm
+
+const RECENT_MAX: u64 = 500u64
+
+/// Opens `library.db` for one job.
+priv fn in_library<T>(use_it: (mut ytm.offline.Library) -> T fails E) -> T needs { DiskNeeds } fails { bsqlite.Error, E } {
+    let lib = ytm.offline.Library.open_default()?
+    defer ytm.offline.Library.close(move lib)
+    use_it(mut lib)?
+}
+
+priv fn run_library(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let lists = try { ytm.innertube.saved_collections(session)? } catch {
+        err => return tell(results, Msg.LibraryFailed { seq: seq, message: failed("your playlists", std.text.show(err)) }),
+    }
+    ytm.platform.log("sidebar: ${lists.len()} playlists and albums")
+    tell(results, Msg.LibraryLoaded { seq: seq, playlists: lists })
+}
+
+priv fn run_library_data(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let data = try { ytm.innertube.library(session)? } catch {
+        err => return tell(results, Msg.LibraryDataFailed { seq: seq, message: failed("your library", std.text.show(err)) }),
+    }
+    tell(results, Msg.LibraryDataLoaded { seq: seq, data: data })
+}
+
+priv fn run_liked(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let tracks = try { ytm.innertube.liked_songs(session)? } catch {
+        err => return tell(results, Msg.LikedFailed { seq: seq, message: failed("your liked songs", std.text.show(err)) }),
+    }
+    tell(results, Msg.LikedLoaded { seq: seq, tracks: tracks.clone() })
+    in_library({ mut lib => lib.set_liked(tracks)? }) catch { err => ignored("keep liked songs", std.text.show(err)) }
+}
+
+priv fn run_liked_first(seq: u64, session: ytm.auth.Session, results: std.sync.Channel<Msg>) needs { WebNeeds } {
+    let tracks = ytm.innertube.liked_first_page(session) catch { err => return ignored("first liked songs", std.text.show(err)) }
+    tell(results, Msg.LikedFirstLoaded { seq: seq, tracks: tracks })
+}
+
+/// Liked songs from the last run.
+priv fn run_liked_cache(results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let tracks: Vec<ytm.model.Track> = in_library({ mut lib => lib.liked_tracks()? }) catch {
+        err => {
+            ignored("liked cache", std.text.show(err))
+            []
+        },
+    }
+    tell(results, Msg.LikedCached { tracks: tracks })
+}
+
+priv struct LocalError { message: str }
+
+/// The liked songs in `library.db`. Fails with the sentence to show, which starts with `name`.
+priv fn local_liked(name: str) -> Vec<ytm.model.Track> needs { DiskNeeds } fails { LocalError } {
+    let read = in_library({ mut lib => try lib.liked_tracks() }) catch {
+        err => {
+            ignored("open library.db", std.text.show(err))
+            fail LocalError { message: "$name unavailable" }
+        },
+    }
+    match read {
+        .Ok(tracks) => tracks
+        .Err(err) => {
+            ignored("read liked songs", std.text.show(err))
+            fail LocalError { message: "$name unreadable" }
+        }
+    }
+}
+
+priv fn run_liked_local(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let tracks = local_liked("Liked cache") catch {
+        LocalError { message } => return tell(results, Msg.LikedFailed { seq: seq, message: message }),
+    }
+    tell(results, Msg.LikedLoaded { seq: seq, tracks: tracks })
+}
+
+priv fn run_library_local(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let tracks = local_liked("Library cache") catch {
+        LocalError { message } => return tell(results, Msg.LibraryDataFailed { seq: seq, message: message }),
+    }
+    tell(results, Msg.LocalLibraryLoaded { seq: seq, data: ytm.model.LibraryData { songs: tracks } })
+}
+
+priv fn run_set_liked(track: Option<ytm.model.Track>, id: str, liked: bool) needs { DiskNeeds } {
+    let row = track ?? ytm.model.Track { id: id.clone(), title: "", artists: "" }
+    in_library({ mut lib => lib.set_liked_track(row, liked)? }) catch { err => ignored("keep a like", std.text.show(err)) }
+}
+
+priv fn run_recent(seq: u64, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let tracks = in_library({ mut lib => lib.recently_played(RECENT_MAX)? }) catch {
+        err => return tell(results, Msg.RecentFailed { seq: seq, message: failed("the songs you played", std.text.show(err)) }),
+    }
+    tell(results, Msg.RecentLoaded { seq: seq, tracks: tracks })
+}
+
+priv fn run_record_play(track: ytm.model.Track, results: std.sync.Channel<Msg>) needs { DiskNeeds } {
+    let _ = in_library({ mut lib => lib.record_play_now(track)? }) catch {
+        err => return tell(results, Msg.ShowToast { message: failed("your listening history", std.text.show(err)) }),
+    }
+}

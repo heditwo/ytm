@@ -1,0 +1,219 @@
+/// Turns rows and cards into the tracks, collections and artists of `ytm.model`.
+namespace ytm.innertube
+
+priv fn is_artist_page(page_type: str) -> bool {
+    page_type == "MUSIC_PAGE_TYPE_ARTIST" || page_type == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+}
+
+priv fn add_artist_links(mut out: Vec<ytm.model.ArtistLink>, text: RichText) {
+    for link in text.links {
+        if link.to.browse_id.len() == 0 || !is_artist_page(link.to.page_type) { continue }
+        let name = link.text.trim()
+        if name.len() == 0 { continue }
+        let known = false
+        for existing in out { if existing.name == name { known = true } }
+        if !known { out.push(ytm.model.ArtistLink { id: .Some(link.to.browse_id.clone()), name: name.clone() }) }
+    }
+}
+
+priv fn join_artists(links: Vec<ytm.model.ArtistLink>) -> str {
+    let out = ""
+    for link in links {
+        if out.len() > 0 { out.push(", ") }
+        out.push(link.name)
+    }
+    out
+}
+
+priv fn album_link(texts: [RichText]) -> Option<Link> {
+    for text in texts {
+        for link in text.links {
+            if link.to.browse_id.len() > 0 && link.to.page_type == "MUSIC_PAGE_TYPE_ALBUM" { return .Some(link.clone()) }
+        }
+    }
+    .None
+}
+
+/// A track from its title and the texts next to it. `fixed` texts carry no links.
+priv fn make_track(id: str, title: str, texts: [RichText], fixed: [RichText], cover: Option<str>) -> Option<ytm.model.Track> {
+    let shown = title.trim()
+    if id.len() == 0 || shown.len() == 0 { return .None }
+    let labels = TrackLabels {}
+    let links: Vec<ytm.model.ArtistLink> = []
+    for text in texts {
+        add_track_labels(mut labels, text.text)
+        add_artist_links(mut links, text)
+    }
+    for text in fixed { add_track_labels(mut labels, text.text) }
+    let album_id: Option<str> = .None
+    if album_link(texts) is .Some(link) {
+        album_id = .Some(link.to.browse_id.clone())
+        let name = link.text.trim()
+        if labels.album is .None && name.len() > 0 { labels.album = .Some(name.clone()) }
+    }
+    .Some(ytm.model.Track {
+        id: id.clone(),
+        title: shown.clone(),
+        artists: labels.artists,
+        artist_links: links,
+        album: labels.album,
+        album_id: album_id,
+        duration: labels.duration,
+        cover: cover.clone(),
+    })
+}
+
+priv fn row_title(row: Row) -> str {
+    if row.columns.len() > 0 { row.columns[0].text.trim().clone() } else { "" }
+}
+
+priv fn row_meta(row: Row) -> str {
+    if row.columns.len() > 1 { row.columns[1].text.clone() } else { "" }
+}
+
+priv fn row_track(row: Row) -> Option<ytm.model.Track> {
+    if row.columns.len() == 0 { return .None }
+    let texts = row.columns[1..row.columns.len()]
+    let .Some(track) = make_track(row.video_id, row.columns[0].text, texts, row.fixed_columns[0..row.fixed_columns.len()], row.cover) else {
+        return .None
+    }
+    if track.artists.len() == 0 { track.artists = join_artists(track.artist_links) }
+    .Some(track)
+}
+
+priv fn mix_or_playlist(id: str) -> ytm.model.CollectionKind {
+    if id.starts_with("RD") { .Mix } else { .Playlist }
+}
+
+priv fn strip_vl(id: str) -> str {
+    std.text.strip_prefix(id, "VL") catch { NotFound {} => id.clone() }
+}
+
+priv fn collection_kind_of(page_type: str, id: str) -> Option<ytm.model.CollectionKind> {
+    if id.len() == 0 { return .None }
+    if page_type == "MUSIC_PAGE_TYPE_ALBUM" { return .Some(.Album) }
+    if page_type == "MUSIC_PAGE_TYPE_PLAYLIST" { return .Some(mix_or_playlist(id)) }
+    if page_type == "MUSIC_PAGE_TYPE_ARTIST" { return .Some(.Artist) }
+    if page_type.len() > 0 { return .None }
+    if id.starts_with("MPREb") { return .Some(.Album) }
+    if id.starts_with("UC") { return .Some(.Artist) }
+    .Some(mix_or_playlist(id))
+}
+
+/// Like `collection_kind_of`, with shows and audiobooks as playlists.
+priv fn collection_kind_for(page_type: str, id: str) -> Option<ytm.model.CollectionKind> {
+    if page_type.starts_with("MUSIC_PAGE_TYPE_PODCAST") || page_type == "MUSIC_PAGE_TYPE_AUDIOBOOK" {
+        return .Some(mix_or_playlist(id))
+    }
+    collection_kind_of(page_type, id)
+}
+
+priv fn make_collection(id: str, kind: ytm.model.CollectionKind, title: str, meta: str, cover: Option<str>) -> ytm.model.Collection {
+    ytm.model.Collection {
+        id: id.clone(),
+        kind: kind,
+        title: title.trim().clone(),
+        subtitle: match kind {
+            .Album => album_subtitle(meta),
+            .Artist => "Artist",
+            .Playlist | .Mix => playlist_subtitle(meta),
+        },
+        cover: cover.clone(),
+    }
+}
+
+priv fn make_artist(id: str, title: str, meta: str, cover: Option<str>) -> ytm.model.ArtistSummary {
+    ytm.model.ArtistSummary { id: id.clone(), name: title.trim().clone(), subscribers: artist_subscribers(meta), cover: cover.clone() }
+}
+
+priv fn row_item(row: Row) -> Option<ytm.model.ShelfItem> {
+    if row_track(row) is .Some(track) { return .Some(.Song { track: track }) }
+    let title = row_title(row)
+    if title.len() == 0 || row.to.browse_id.len() == 0 { return .None }
+    let id = strip_vl(row.to.browse_id)
+    let .Some(kind) = collection_kind_for(row.to.page_type, id) else { return .None }
+    .Some(.Coll { collection: make_collection(id, kind, title, row_meta(row), row.cover) })
+}
+
+priv fn card_track(card: Card, video_id: str) -> Option<ytm.model.Track> {
+    make_track(video_id, card.title.text, [card.subtitle.clone()], [], card.cover)
+}
+
+priv fn card_item(card: Card) -> Option<ytm.model.ShelfItem> {
+    let to = card.to
+    if card_track(card, to.video_id) is .Some(track) { return .Some(.Song { track: track }) }
+    if to.mix_id.len() > 0 {
+        return .Some(.Coll { collection: make_collection(to.mix_id, .Mix, card.title.text, card.subtitle.text, card.cover) })
+    }
+    if to.browse_id.len() == 0 { return .None }
+    let id = strip_vl(to.browse_id)
+    let .Some(kind) = collection_kind_for(to.page_type, id) else { return .None }
+    .Some(.Coll { collection: make_collection(id, kind, card.title.text, card.subtitle.text, card.cover) })
+}
+
+/// Like `card_item`, with podcast episodes as songs. Those link to a page named after the video.
+priv fn card_item_or_episode(card: Card) -> Option<ytm.model.ShelfItem> {
+    let page_id = card.to.browse_id
+    if card.to.video_id.len() > 0 || !page_id.starts_with("MPED") { return card_item(card) }
+    let video_id: str = page_id[4..page_id.len()].clone()
+    let .Some(track) = card_track(card, video_id) else { return .None }
+    if track.artist_links.len() > 0 { track.artists = join_artists(track.artist_links) }
+    track.album = .None
+    .Some(.Song { track: track })
+}
+
+/// The page of a card, also when its picture plays something.
+priv fn card_page(card: Card) -> Endpoint {
+    if !card.to.is_page {
+        for link in card.title.links { if link.to.is_page { return link.to.clone() } }
+    }
+    card.to.clone()
+}
+
+/// The song or collection of a list item, if it is one of the two item kinds. Home leaves podcast
+/// episodes out and shows the whole subtitle of a collection.
+priv fn read_shelf_item(mut p: std.json.Pull, on_home: bool) -> Option<ytm.model.ShelfItem> fails { std.json.Bad } {
+    let item: Option<ytm.model.ShelfItem> = .None
+    let inside = false
+    while next_key(mut p, mut inside)? is .Some(key) {
+        if std.json.key_eq(key, "musicTwoRowItemRenderer") {
+            let card = read_card(mut p)?
+            item = if on_home { home_item(card) } else { card_item_or_episode(card) }
+        } else if std.json.key_eq(key, "musicResponsiveListItemRenderer") {
+            item = row_item(read_row(mut p)?)
+        }
+    }
+    item
+}
+
+priv fn home_item(card: Card) -> Option<ytm.model.ShelfItem> {
+    match card_item(card) {
+        .Some(.Coll { collection }) => {
+            let shown = collection.clone()
+            shown.subtitle = card.subtitle.text.trim().clone()
+            .Some(.Coll { collection: shown })
+        }
+        other => other,
+    }
+}
+
+priv fn push_unique_track(mut list: Vec<ytm.model.Track>, move track: ytm.model.Track) {
+    for existing in list {
+        if existing.id == track.id { return }
+    }
+    list.push(track)
+}
+
+priv fn push_unique_collection(mut list: Vec<ytm.model.Collection>, move coll: ytm.model.Collection) {
+    for existing in list {
+        if existing.id == coll.id { return }
+    }
+    list.push(coll)
+}
+
+priv fn push_unique_artist(mut list: Vec<ytm.model.ArtistSummary>, move artist: ytm.model.ArtistSummary) {
+    for existing in list {
+        if existing.id == artist.id { return }
+    }
+    list.push(artist)
+}

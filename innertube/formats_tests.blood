@@ -1,0 +1,57 @@
+namespace ytm.innertube
+
+test "reads audio format from player fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/player.json")?
+        let fmt = playable_format(text, "fa5IWHDbftI", .Auto)?
+        assert fmt.url.contains("itag=251")
+        assert fmt.url.contains("googlevideo.com")
+        assert fmt.sig_challenge is .None
+        assert find_query_param(fmt.url, "n") is .None
+    }
+}
+
+test "audio quality picks preferred itags with fallback" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("innertube/fixtures/player.json")?
+        let auto = playable_format(text, "fa5IWHDbftI", .Auto)?
+        assert auto.url.contains("itag=251")
+        let high = playable_format(text, "fa5IWHDbftI", .High)?
+        assert high.url.contains("itag=251")
+        let normal = playable_format(text, "fa5IWHDbftI", .Normal)?
+        assert normal.url.contains("itag=251")
+        let saver = playable_format(text, "fa5IWHDbftI", .DataSaver)?
+        assert saver.url.contains("itag=249")
+    }
+    let synthetic = r#"{"adaptiveFormats":[{"itag":137,"mimeType":"video/mp4","bitrate":4000000,"url":"https://x/137"},{"itag":251,"mimeType":"audio/webm","bitrate":133000,"url":"https://x/251"},{"itag":774,"mimeType":"audio/webm","bitrate":264000,"url":"https://x/774"},{"itag":140,"mimeType":"audio/mp4","bitrate":130000,"url":"https://x/140"},{"itag":249,"mimeType":"audio/webm","bitrate":50000,"url":"https://x/249"}]}"#
+    let root = parse_json(synthetic)?
+    let .Some(auto) = pick_audio_format(root, .Auto)? else { assert false; return }
+    assert auto.url == "https://x/774"
+    let .Some(high) = pick_audio_format(root, .High)? else { assert false; return }
+    assert high.url == "https://x/774"
+    let .Some(normal) = pick_audio_format(root, .Normal)? else { assert false; return }
+    assert normal.url == "https://x/251"
+    let .Some(saver) = pick_audio_format(root, .DataSaver)? else { assert false; return }
+    assert saver.url == "https://x/249"
+    assert preferred_audio_rank(774u64, .High) is .Some(0u64)
+    assert preferred_audio_rank(251u64, .Normal) is .Some(0u64)
+    assert preferred_audio_rank(250u64, .DataSaver) is .Some(1u64)
+    assert preferred_audio_rank(774u64, .Auto) is .None
+}
+
+test "caps absurd stream expiries and durations without trapping" {
+    provide { std.sys.Clock.Test } {
+        let raw = r#"{"streamingData":{"expiresInSeconds":"18446744073709551615"},"playerConfig":{"audioConfig":{"loudnessDb":4.5}}}"#
+        let before = ytm.platform.unix_secs()
+        let s = stream_from_response("https://x/stream", raw, BROWSER_UA, DEFAULT_LIFETIME_SECS)?
+        assert s.expires_at >= before
+        assert s.expires_at - before <= MAX_LIFETIME_SECS
+        assert s.gain_db == -4.5
+        assert parse_duration("999999999999999999999:00") is .None
+        assert parse_duration("1000000:00") is .None
+        assert parse_duration("999999999999999999999") is .None
+        assert parse_duration("10001:00:00") is .None
+        let endless = open_json("1e999")?
+        assert read_milliseconds(mut endless)? == 0u32
+    }
+}

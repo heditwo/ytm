@@ -1,0 +1,27 @@
+/// Replies that several tests share. All data in the built ones is made up.
+namespace ytm.innertube
+
+priv fn read_fixture(name: str) -> str needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.read_text("innertube/fixtures/${name}")?
+    } catch {
+        std.sys.IoError { .. } => fail Error.Io { detail: "fixture read failed" },
+        std.Malformed { .. } => fail Error.Parse { detail: "fixture encoding" },
+    }
+}
+
+priv fn row_json(id: str, title: str, kind: str) -> str {
+    "{\"musicResponsiveListItemRenderer\":{\"playlistItemData\":{\"videoId\":\"$id\"},\"overlay\":{\"musicItemThumbnailOverlayRenderer\":{\"content\":{\"musicPlayButtonRenderer\":{\"playNavigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"$id\",\"watchEndpointMusicSupportedConfigs\":{\"watchEndpointMusicConfig\":{\"musicVideoType\":\"$kind\"}}}}}}}},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"$title\"}]}}}]}}"
+}
+
+priv fn more_json(token: str) -> str {
+    "{\"continuationItemRenderer\":{\"continuationEndpoint\":{\"continuationCommand\":{\"token\":\"$token\"}}}}"
+}
+
+priv fn queue_json(id: str) -> str {
+    "{\"playlistPanelVideoRenderer\":{\"videoId\":\"$id\",\"title\":{\"runs\":[{\"text\":\"T $id\"}]},\"longBylineText\":{\"runs\":[{\"text\":\"A\"}]},\"lengthText\":{\"runs\":[{\"text\":\"3:00\"}]}}}"
+}
+
+priv fn next_json(items: str, token: str) -> str {
+    "{\"contents\":{\"singleColumnMusicWatchNextResultsRenderer\":{\"tabbedRenderer\":{\"watchNextTabbedResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"musicQueueRenderer\":{\"content\":{\"playlistPanelRenderer\":{\"contents\":[$items],\"continuations\":[{\"nextRadioContinuationData\":{\"continuation\":\"$token\"}}]}}}}}}]}}}}}"
+}

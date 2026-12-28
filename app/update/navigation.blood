@@ -1,0 +1,89 @@
+namespace ytm
+
+priv const HISTORY_KEPT: u64 = 32u64
+
+fn on_nav(mut s: AppState, page: Page) {
+    if s.page != page || has_query(s) { push_history(mut s) }
+    s.page = page
+    clear_collection(mut s)
+    s.menu = .None
+    s.suggestions_open = false
+    clear_search_state(mut s)
+    reset_list(mut s, .Page)
+    s.library_scroll = 0.0
+    show_browse(mut s)
+    match page {
+        .Home => if !s.home_loaded { request_home(mut s) },
+        .Explore => request_explore(mut s),
+        .Library => {
+            request_library(mut s)
+            request_library_data(mut s)
+        }
+        .Recent => request_recent(mut s),
+        .Liked => request_liked(mut s),
+        .Downloads | .Settings | .Collection | .Artist | .Genre => (),
+    }
+}
+
+fn on_back(mut s: AppState) {
+    if has_query(s) {
+        clear_search_state(mut s)
+        s.suggestions_open = false
+    } else {
+        restore_history(mut s)
+    }
+}
+
+fn push_history(mut s: AppState) {
+    if s.history.len() >= HISTORY_KEPT { s.history = [s.history[i].clone() for i in 1u64..s.history.len()] }
+    s.history.push(HistoryEntry {
+        page: s.page
+        query: s.query.clone()
+        results: s.results.clone()
+        search_loaded: s.search_loaded
+        collection: s.collection.clone()
+        collection_artists: s.collection_artists.clone()
+        collection_meta: s.collection_meta.clone()
+        collection_tracks: s.collection_tracks.clone()
+        collection_loaded: s.collection_loaded
+        collection_failed: s.collection_failed
+        collection_owned: s.collection_owned
+        collection_feed: s.collection_feed.clone()
+        collection_controls: s.collection_controls.clone()
+        artist_id: s.artist_id.clone()
+        artist_page: s.artist_page.clone()
+        artist_loaded: s.artist_loaded
+        artist_failed: s.artist_failed
+    })
+}
+
+fn restore_history(mut s: AppState) {
+    let popped = s.history.pop() catch { NotFound {} => return }
+    s.page = popped.page
+    s.query = popped.query
+    s.results = popped.results
+    s.search_loaded = popped.search_loaded
+    s.search_waiting = false
+    s.pending_query = ""
+    s.collection = popped.collection
+    s.collection_artists = popped.collection_artists
+    s.collection_meta = popped.collection_meta
+    s.collection_tracks = popped.collection_tracks
+    s.collection_loaded = popped.collection_loaded
+    s.collection_failed = popped.collection_failed
+    s.collection_owned = popped.collection_owned
+    s.collection_feed = popped.collection_feed
+    s.collection_controls = popped.collection_controls
+    reset_list(mut s, .Collection)
+    show_browse(mut s)
+    s.artist_id = popped.artist_id
+    s.artist_page = popped.artist_page
+    s.artist_loaded = popped.artist_loaded
+    s.artist_failed = popped.artist_failed
+    s.artist_subscribed = match s.artist_page { .Some(p) => p.subscribed, .None => false }
+    s.edit.reloading = false
+    s.collection_seq += 1u64
+    if s.page is .Collection && s.live && !s.collection_loaded && !s.collection_failed && s.collection is .Some(c) {
+        request_collection(mut s, c.id.clone())
+    }
+}

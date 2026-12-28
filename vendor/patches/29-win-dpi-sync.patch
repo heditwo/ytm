@@ -1,0 +1,30 @@
+diff --git a/vendor/ui/win/shell_win.c b/vendor/ui/win/shell_win.c
+index d9e06affcb..f94b9c9cad 100644
+--- a/vendor/ui/win/shell_win.c
++++ b/vendor/ui/win/shell_win.c
+@@ -987,6 +987,17 @@ static uint64_t toggle_fullscreen_shell(WinShell *s) {
+     return 1uLL;
+ }
+ 
++// Follows the window's DPI even when no WM_DPICHANGED reached this shell, as when the window moved
++// to another display while it was opening.
++static void sync_window_dpi(WinShell *s, HWND hwnd) {
++    UINT dpi = GetDpiForWindow(hwnd);
++    if (dpi < 48u || fabsf((float)dpi / 96.0f - s->scale) < 0.001f) return;
++    s->scale = (float)dpi / 96.0f;
++    AcquireSRWLockShared(&s->a11y_mu);
++    if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, ui_scale_of(s));
++    ReleaseSRWLockShared(&s->a11y_mu);
++}
++
+ static void resize_gpu_for_shell(WinShell *s) {
+     if (!s || !s->gpu) return;
+     (void)ui_gpu_resize(s->gpu, s->w_pt, s->h_pt, effective_scale(s));
+@@ -1176,6 +1187,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             uint32_t px_w = (uint32_t)LOWORD(lp);
+             uint32_t px_h = (uint32_t)HIWORD(lp);
+             if (px_w == 0u || px_h == 0u) return 0;
++            sync_window_dpi(s, hwnd);
+             float es = effective_scale(s);
+             uint32_t nw = (uint32_t)lroundf((float)px_w / es);
+             uint32_t nh = (uint32_t)lroundf((float)px_h / es);

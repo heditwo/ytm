@@ -1,0 +1,211 @@
+/// The app's screens with example content, for `ytm --snap --scene NAME`, tests and bench/frames.
+namespace ytm.fixtures
+
+const RELEASE_URL: str = "https://github.com/heditwo/ytm/releases/tag/v0.3.0"
+
+/// 0:89 into a track, with the slider at 40 percent.
+fn playing(move queue: Vec<ytm.model.Track>, current: u64) -> ytm.Playback {
+    let duration = (queue[current].duration ?? 180u32).to_f32()
+    ytm.Playback { queue: queue, current: .Some(current), elapsed: 89.0, duration: duration, progress_frac: 0.4 }
+}
+
+fn signed_in_on(page: ytm.Page, move playback: ytm.Playback) -> ytm.AppState {
+    ytm.AppState { page: page, saved: sample_saved(), signed_in: true, playback: playback, status: "Starting…" }
+}
+
+fn after_home(move st: ytm.AppState) -> ytm.AppState {
+    st.history = [ytm.HistoryEntry { page: .Home, query: "" }]
+    st
+}
+
+pub fn demo_scene() -> ytm.AppState {
+    let st = signed_in_on(.Home, playing(daft_linked_tracks(), 1u64))
+    st.query = "daft punk"
+    st.results = .Some(daft_search())
+    st
+}
+
+pub fn search_scene() -> ytm.AppState { demo_scene() }
+
+pub fn home_scene() -> ytm.AppState {
+    let st = signed_in_on(.Home, playing(daft_tracks(), 1u64))
+    st.shelves = home_shelves()
+    st
+}
+
+pub fn album_scene() -> ytm.AppState {
+    let st = after_home(signed_in_on(.Collection, playing(daft_linked_tracks(), 0u64)))
+    st.collection = .Some(collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"))
+    st.collection_artists = "Daft Punk"
+    st.collection_meta = "2001 • 8 songs"
+    st.collection_tracks = daft_linked_tracks()
+    st.collection_loaded = true
+    st
+}
+
+pub fn playlist_scene() -> ytm.AppState {
+    let st = after_home(signed_in_on(.Collection, playing(playlist_tracks(), 1u64)))
+    st.collection = .Some(collection("PL_late_night", .Playlist, "Late Night Drive", "12 songs"))
+    st.collection_tracks = playlist_tracks()
+    st.collection_loaded = true
+    st.collection_owned = true
+    st
+}
+
+pub fn lyrics_scene() -> ytm.AppState {
+    let st = signed_in_on(.Home, playing(quick_picks(), 7u64))
+    st.playback.elapsed = 46.0
+    st.playback.progress_frac = 0.125
+    st.right_tab = .Lyrics
+    st.shelves = home_shelves()
+    st.lyrics = .Some(get_lucky_lyrics())
+    st.lyrics_track_id = "h"
+    st.lyrics_loaded = true
+    st.lyrics_position_ms = 46000u32
+    st
+}
+
+pub fn seek_hover_scene() -> ytm.AppState {
+    let st = demo_scene()
+    st.seek_hover_active = true
+    st.seek_hover_x = 220.0
+    st.seek_hover_width = 316.0
+    st
+}
+
+pub fn settings_scene() -> ytm.AppState {
+    let st = signed_in_on(.Settings, playing(daft_linked_tracks(), 1u64))
+    st.playback.crossfade_seconds = 4.0
+    st.audio_quality = .High
+    st.cache_limit_bytes = 2147483648u64
+    st.cache_bytes = 851443712u64
+    st.cache_loaded = true
+    st.sleep_mode = .M30
+    st.sleep_remaining = 1122u64
+    st
+}
+
+fn update_with(status: ytm.UpdateStatus, auto_update: bool) -> ytm.AppState {
+    let st = settings_scene()
+    st.update = status.clone()
+    st.auto_update = auto_update
+    st
+}
+
+pub fn update_available_scene() -> ytm.AppState { update_with(.Available { version: "0.3.0", notes_url: RELEASE_URL.clone() }, false) }
+
+pub fn update_ready_scene() -> ytm.AppState { update_with(.Ready { version: "0.3.0", notes_url: RELEASE_URL.clone() }, true) }
+
+pub fn update_downloading_scene() -> ytm.AppState { update_with(.Downloading { pct: 42u8 }, true) }
+
+pub fn library_scene() -> ytm.AppState {
+    let st = signed_in_on(.Liked, playing(daft_linked_tracks(), 1u64))
+    st.browse_tracks = daft_linked_tracks()
+    st
+}
+
+fn library_section_scene(section: ytm.LibrarySection) -> ytm.AppState {
+    let st = signed_in_on(.Library, playing(daft_linked_tracks(), 1u64))
+    st.library_data = .Some(sample_library())
+    st.library_data_loaded = true
+    st.library_section = section
+    st
+}
+
+pub fn library_page_scene() -> ytm.AppState { library_section_scene(.Playlists) }
+
+pub fn library_page_songs_scene() -> ytm.AppState { library_section_scene(.Songs) }
+
+pub fn library_page_artists_scene() -> ytm.AppState { library_section_scene(.Artists) }
+
+pub fn library_empty_scene() -> ytm.AppState {
+    let st = library_page_scene()
+    st.library_data = .Some(ytm.model.LibraryData {})
+    st
+}
+
+pub fn explore_scene() -> ytm.AppState {
+    let st = signed_in_on(.Explore, playing(daft_tracks(), 1u64))
+    st.explore_shelves = explore_shelves()
+    st.explore_genres = explore_genres()
+    st.explore_loaded = true
+    st
+}
+
+pub fn artist_scene() -> ytm.AppState {
+    let st = after_home(signed_in_on(.Artist, playing(daft_linked_tracks(), 0u64)))
+    st.artist_id = "UC_daft"
+    st.artist_page = .Some(daft_artist())
+    st.artist_loaded = true
+    st
+}
+
+pub fn downloads_scene() -> ytm.AppState {
+    let st = signed_in_on(.Downloads, playing(daft_linked_tracks(), 0u64))
+    st.downloads = sample_downloads()
+    st
+}
+
+pub fn offline_scene() -> ytm.AppState {
+    let st = home_scene()
+    st.offline = true
+    st
+}
+
+pub fn signed_out_scene() -> ytm.AppState {
+    let st = library_scene()
+    st.signed_in = false
+    st.saved = []
+    st.browse_tracks = []
+    st
+}
+
+pub fn suggestions_scene() -> ytm.AppState {
+    let st = demo_scene()
+    st.suggestions_open = true
+    st.query_focused = true
+    st.suggestion_index = .Some(1u64)
+    st
+}
+
+pub fn track_menu_scene() -> ytm.AppState {
+    let st = demo_scene()
+    let track = st.playback.queue[1].clone()
+    let _ = st.liked_tracks.insert(track.id.clone())
+    st.menu = .Some(ytm.MenuTarget { track: track, origin: .Queue, index: 1u64, collection_id: "", x: 600.0, y: 250.0 })
+    st
+}
+
+pub fn loading_scene() -> ytm.AppState { ytm.AppState { status: "Loading…" } }
+
+pub fn error_scene() -> ytm.AppState { ytm.AppState { status: "Couldn't load home: network error" } }
+
+pub fn state_for(name: str) -> ytm.AppState {
+    match name {
+        "home" => home_scene(),
+        "album" => album_scene(),
+        "playlist" => playlist_scene(),
+        "lyrics" => lyrics_scene(),
+        "seek-hover" => seek_hover_scene(),
+        "settings" => settings_scene(),
+        "library" => library_scene(),
+        "library-page" => library_page_scene(),
+        "library-page-songs" => library_page_songs_scene(),
+        "library-page-artists" => library_page_artists_scene(),
+        "library-empty" => library_empty_scene(),
+        "explore" => explore_scene(),
+        "artist" => artist_scene(),
+        "downloads" => downloads_scene(),
+        "offline" => offline_scene(),
+        "update-available" => update_available_scene(),
+        "update-ready" => update_ready_scene(),
+        "update-downloading" => update_downloading_scene(),
+        "signed-out" => signed_out_scene(),
+        "loading" => loading_scene(),
+        "error" => error_scene(),
+        "search" => search_scene(),
+        "suggestions" => suggestions_scene(),
+        "track-menu" => track_menu_scene(),
+        _ => demo_scene(),
+    }
+}

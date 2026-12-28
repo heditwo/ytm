@@ -1,0 +1,58 @@
+/// Changes to the account's library that are on their way to YouTube.
+namespace ytm
+
+@derive(Copy)
+pub struct RatingUndo {
+    pub liked: bool = false
+    pub disliked: bool = false
+    /// Where the song was in the liked list.
+    pub at: Option<u64> = .None
+}
+
+pub enum LibraryEdit {
+    Rate { track: ytm.model.Track, rating: ytm.innertube.Rating, undo: RatingUndo }
+    Create { title: str, track: Option<ytm.model.Track> }
+    Rename { id: str, title: str, old: str }
+    Delete { collection: ytm.model.Collection, at: Option<u64> }
+    Add { id: str, title: str, track: ytm.model.Track }
+    Remove { id: str, title: str, track: ytm.model.Track, set_id: str, at: u64 }
+    Move { id: str, set_id: str, before: Option<str>, from: u64, to: u64 }
+    Save { collection: ytm.model.Collection, save_id: str, save: bool, at: Option<u64> }
+    Subscribe { page_id: str, channel_id: str, name: str, on: bool }
+}
+
+pub struct EditState {
+    /// Sent one at a time, so two changes to one song reach YouTube in order.
+    pub queue: Vec<LibraryEdit> = []
+    pub running: bool = false
+    /// Replies to an earlier session are dropped.
+    pub epoch: u64 = 0u64
+    pub liked_expected: Vec<(str, bool)> = []
+    pub liked_due_ms: u64 = 0u64
+    pub saved_due_ms: u64 = 0u64
+    pub reload_id: str = ""
+    pub reload_due_ms: u64 = 0u64
+    pub reloading: bool = false
+    pub toast_shown: str = ""
+    pub toast_due_ms: u64 = 0u64
+}
+
+/// What the account can change on the open collection.
+pub struct CollectionControls {
+    /// Playlist item ids, one for each track.
+    pub set_ids: Vec<str> = []
+    pub save_id: Option<str> = .None
+    pub saved: bool = false
+}
+
+pub struct PlaylistDialog {
+    pub id: str = ""
+    pub title: str = ""
+    pub track: Option<ytm.model.Track> = .None
+}
+
+fn is_liked(s: AppState, id: str) -> bool { s.signed_in && s.liked_tracks.contains(id) }
+
+fn current_liked(s: AppState) -> bool {
+    match current_track_id(s) { .Some(id) => is_liked(s, id), .None => false }
+}

@@ -1,0 +1,49 @@
+namespace ytm
+
+test "expiry verdict requires retry and account menu signed out" {
+    assert meta_expired(.Some(true), .Some(true), .Some(true)) == false
+    assert meta_expired(.None, .Some(false), .Some(false)) == false
+    assert meta_expired(.Some(false), .Some(true), .Some(false)) == false
+    assert meta_expired(.Some(false), .Some(false), .Some(true)) == false
+    assert meta_expired(.Some(false), .Some(false), .None) == false
+    assert meta_expired(.Some(false), .Some(false), .Some(false))
+}
+
+priv const SIGNED_OUT: str = r#"{"responseContext":{"serviceTrackingParams":[{"service":"GFEEDBACK","params":[{"key":"logged_in","value":"0"}]}]}}"#
+
+/// Asks with answers that say `seen`, in order. Returns the answer it kept, how often it asked and what it told the UI.
+priv fn ask_through(seen: Vec<bool>, data_dir: str) -> (Option<u64>, u64, Vec<Msg>) needs { std.sys.Clock, std.sys.Fs } {
+    let results: std.sync.Channel<Msg> = std.sync.Channel.unbounded<Msg>()
+    let session = ytm.auth.Session { cookie_header: "SID=x" }
+    let config = http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200u16, SIGNED_OUT))
+    let env = std.sys.EnvMap.empty()
+    for name in ["HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        env = env.clone().set(name, data_dir) catch { std.Malformed { .. } => env }
+    }
+    let asked = 0u64
+    let found: Option<u64> = provide { http.Client.Stub(move config), std.sys.Env.Fixed(move env) } {
+        ask_signed_in(.Some(session), results, { =>
+            let signed_in = seen[asked]
+            asked += 1u64
+            (asked, ytm.innertube.SignedInMeta { set_cookies: [], logged_in: .Some(signed_in) })
+        })
+    }
+    let told: Vec<Msg> = []
+    while results.try_recv() is .Ok(msg) { told.push(msg.clone()) }
+    std.sync.Channel.release(move results)
+    (found, asked, told)
+}
+
+test "one signed-out answer is asked again, and the session ends only after the second" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("ytm-session")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let good = ask_through([true], dir.path())
+        assert good.0 is .Some(1u64) && good.2.is_empty()
+        let retried = ask_through([false, true], dir.path())
+        assert retried.0 is .Some(2u64) && retried.2.is_empty()
+        let ended = ask_through([false, false], dir.path())
+        assert ended.0 is .None && ended.1 == 2u64
+        assert ended.2.len() == 1u64 && ended.2[0] is .SessionExpired
+    }
+}

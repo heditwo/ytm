@@ -1,0 +1,50 @@
+namespace ytm
+
+priv fn icon_strip(mut v: ui.View<Msg>) {
+    let icons: [ytm.icons.Icon; 22] = [
+        ytm.icons.Icon.Home, .Explore, .Recent, .Heart, .Library, .Download,
+        .Settings, .Search, .Back, .Close, .Play, .Pause, .Prev, .Next, .Shuffle,
+        .Repeat, .RepeatOne, .VolumeHigh, .VolumeLow, .VolumeMuted, .Note, .More,
+    ]
+    let black = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0u32, 1.0)) })
+    v.row("icons", ui.Box { w: .Fill, h: .Fill, style: black }, |mut v| {
+        for i in 0..icons.len() {
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                ytm.icons.draw(mut v, "glyph", icons[i], 20.0, ui.Color.from_rgb(0x00FF00u32, 1.0))
+            })
+        }
+    })
+}
+
+test "all Lucide masks render with the requested tint at desktop display scales" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
+            let backing = if scale == 2000u64 { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
+            let sh = ui.Window.open(440.0, 20.0, "icons", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: backing })
+            assert sh.is_open()
+            defer sh.close()
+            if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
+            let sc = ui.Scene.new<Msg>(440.0, 20.0)
+            sc.invalidate()
+            let kind = ui.Scene.step_host_with(mut sc, true, mut sh, |_, mut v| icon_strip(mut v))
+            let _ = ui.Window.present(mut sh, mut sc, kind, false)
+            let side = 20u64 * scale / 1000u64
+            let width = side * 22u64
+            let size = width * side * 4u64
+            let px = std.buf.filled<u8>(size, 0u8)
+            let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
+            assert sh.read_pixels(mut dst) == size
+            for i in 0..22u64 {
+                let lit = 0u64
+                for y in 0..side {
+                    for x in 0..side {
+                        let p = (y * width + i * side + x) * 4u64
+                        if px[p + 1u64] > 120u8 { lit += 1u64 }
+                        assert px[p] == 0u8 && px[p + 2u64] == 0u8
+                    }
+                }
+                assert lit > side * side / 32u64 && lit < side * side * 2u64 / 3u64
+            }
+        }
+    }
+}

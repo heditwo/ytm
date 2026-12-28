@@ -67,7 +67,7 @@ pub fn parse_account(html: str) -> AccountPage {
 }
 
 pub fn account_path() -> str needs { std.sys.Env } {
-    std.path.join(data_dir(), "account.json")
+    std.path.join(ytm.platform.data_dir(), "account.json")
 }
 
 priv fn login_info(session: Session) -> str {
@@ -114,14 +114,14 @@ priv fn rust_account(session: Session) -> Option<Account> needs { std.sys.Env, s
 pub fn with_known_account(session: Session) -> Session needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if session.auth_user is .Some(_) { return session.clone() }
     if saved_account(jar_id(session)) is .Some(account) {
-        log("account: known from an earlier run (${describe_account(account)})")
+        ytm.platform.log("account: known from an earlier run (${describe_account(account)})")
         return with_account_of(session, account)
     }
     if rust_account(session) is .Some(account) {
-        log("account: known from an earlier version (${describe_account(account)})")
+        ytm.platform.log("account: known from an earlier version (${describe_account(account)})")
         return with_account_of(session, account)
     }
-    log("account: not known yet")
+    ytm.platform.log("account: not known yet")
     session.clone()
 }
 
@@ -137,30 +137,35 @@ priv fn client_error_text(err: http.ClientError) -> str {
     }
 }
 
+priv fn account_request(session: Session, url: str, new_connection: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 20000, idle_ms: 8000 })
+        .with_header("user-agent", ACCOUNT_UA)?
+        .with_header("accept-language", "en-US,en;q=0.9")?
+        .with_header("cookie", session.cookie_header)?
+    if new_connection { req.with_header("connection", "close")? } else { req }
+}
+
+priv fn read_page(res: http.ClientResponse) -> AccountPage {
+    if !res.is_ok() { return .Unknown { detail: "HTTP ${res.status}" } }
+    let body = try res.text()
+    if body is .Ok(text) { parse_account(text) } else { .Unknown { detail: "unreadable reply" } }
+}
+
 priv fn fetch_page(session: Session, url: str) -> AccountPage needs { http.Client } {
     let last = ""
     // A kept connection can be dead, so the second try dials again.
     for fresh in [false, true] {
-        let page = try {
-            let req = http.ClientRequest.get(url)
-            req = req.with_header("user-agent", ACCOUNT_UA)?
-            req = req.with_header("accept-language", "en-US,en;q=0.9")?
-            req = req.with_header("cookie", session.cookie_header)?
-            if fresh { req = req.with_header("connection", "close")? }
-            let res = http.Client.execute(req.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 8000, total_ms: 20000, idle_ms: 8000 }))?
-            if res.is_ok() {
-                parse_account(res.text()?)
-            } else {
-                AccountPage.Unknown { detail: "HTTP ${res.status}" }
-            }
-        } catch {
-            http.ClientError.Request { method, url: at, kind } => {
-                last = client_error_text(http.ClientError.Request { method, url: at, kind })
-                continue
-            }
-            _ => AccountPage.Unknown { detail: "unreadable reply" },
+        let made = try account_request(session, url, fresh)
+        let .Ok(req) = made else { return .Unknown { detail: "unreadable reply" } }
+        let reply = try http.Client.execute(req)
+        match reply {
+            .Ok(res) => return read_page(res),
+            .Err(err) => {
+                if err is .Response { .. } { return .Unknown { detail: "unreadable reply" } }
+                last = client_error_text(err)
+            },
         }
-        return move page
     }
     .Unknown { detail: last }
 }
@@ -181,19 +186,19 @@ pub fn find_account(session: Session) -> Option<Account> needs { http.Client, st
         let ms = (std.sys.Clock.now() - began) / 1_000_000u64
         match page {
             .Found { account } => {
-                log("account: $url says ${describe_account(account)} ($ms ms)")
+                ytm.platform.log("account: $url says ${describe_account(account)} ($ms ms)")
                 let kept = account.clone()
                 kept.jar = jar_id(session)
                 let _ = try {
-                    write_private(account_path(), std.json.encode(kept))?
+                    ytm.platform.write_private(account_path(), std.json.encode(kept))?
                     true
                 } catch {
-                    std.sys.IoError { kind, .. } => { log("account: not saved: ${kind.message()}"); false },
+                    std.sys.IoError { kind, .. } => { ytm.platform.log("account: not saved: ${kind.message()}"); false },
                 }
                 return .Some(kept)
             }
-            .SignedOut => log("account: $url says these cookies are signed out ($ms ms)"),
-            .Unknown { detail } => log("account: $url failed: $detail ($ms ms)"),
+            .SignedOut => ytm.platform.log("account: $url says these cookies are signed out ($ms ms)"),
+            .Unknown { detail } => ytm.platform.log("account: $url failed: $detail ($ms ms)"),
         }
     }
     .None

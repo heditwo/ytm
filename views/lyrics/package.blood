@@ -1,8 +1,7 @@
 Package {
     name: "ytm.views.lyrics"
     version: "0.1.0"
-    entry: "ytm.views.lyrics.main"
-    caps: [.Env, .Stdio]
+    caps: []
     deps: [
         Dep { name: "ytm.model" }
         Dep { name: "ytm.theme" }
