@@ -26,6 +26,7 @@
 #endif
 #include "ui_win.h"
 #include "../ui_clips.h"
+#include "../ui_masks.h"
 #include "shaders_dxil.inc"
 
 #include <windows.h>
@@ -454,6 +455,7 @@ typedef struct TexSlot {
 } TexSlot;
 
 struct UiGpu {
+    UiMaskCache masks;
     UiWinShared                *shared;
     uint64_t                    dev_gen;
     UiWinSurface                surf;
@@ -1417,6 +1419,7 @@ uint64_t ui_gpu_render(
     ui_band_mask_or(base_mask, part_base_m);
     ui_band_mask_or(ov_mask, part_ov_m);
     uint32_t in_n = base_i + ov_i;
+    ui_resolve_masks(g, &g->masks, g->imgs, in_n, g->scale);
 
     // 3. Partition triangles (base then overlay, band-sorted, dropping out-of-range clip slots).
     uint32_t base_t = 0u, base_t_max = 0u, ov_t = 0u, ov_t_max = 0u;

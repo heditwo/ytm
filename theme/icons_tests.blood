@@ -1,16 +1,13 @@
 namespace ytm.icons
 
-test "every theme icon body is an SVG fragment with geometry" {
+test "each theme icon has its own mask" {
     let icons = [
         Icon.Home, Icon.Explore, Icon.Recent, Icon.Heart, Icon.Library, Icon.Download,
-        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play,
+        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play, Icon.Pause,
         Icon.Prev, Icon.Next, Icon.Shuffle, Icon.Repeat, Icon.RepeatOne,
-        Icon.VolumeHigh, Icon.VolumeLow, Icon.VolumeMuted,
+        Icon.VolumeHigh, Icon.VolumeLow, Icon.VolumeMuted, Icon.Note, Icon.More,
     ]
-    for ic in icons {
-        let icon = svg(ic)
-        assert !icon.body.is_empty() && icon.body.byte(0u64) == 60u8
-        let (fills, strokes) = ui.svg.build_icon(icon.body)
-        assert fills.len() + strokes.len() > 0u64
+    for i in 0..icons.len() {
+        assert slot(icons[i]) == i.to_u32()
     }
 }

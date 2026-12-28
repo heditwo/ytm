@@ -869,6 +869,11 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
                     (clip, base_r)
                 }
                 let inst = ui.engine.image_inst(at, img_clip, im.image, flags, alpha)
+                if (inst.image & ui.IMAGE_MASK) != 0u32 {
+                    let state = paint_state(shown.state[node], shown.focus_visible)
+                    let ink = resolve_ink_color(shown.style[node], state) ?? ui.Color.clear()
+                    inst.tint = premul(ink, alpha)
+                }
                 fb.images.push(apply_image_clip(inst, img_clip, img_r, mut fb))
             }
         }

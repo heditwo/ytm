@@ -10,6 +10,8 @@ fn player_bar(s: AppState, mut v: ui.View<Msg>) {
     let (center_x, center_w) = player_center(v.vp().w)
     let bar_w = if center_w > SEEK_SIDES { center_w - SEEK_SIDES } else { 0.0 }
     v.stack("player", ui.Box { w: .Fill, h: .Fixed { pt: 84.0 }, style: st }, |mut v| {
+        let separator = v.style(ui.Style { bg: .Some(ytm.theme.palette().separator) })
+        v.rect("player-separator", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: separator })
         v.row(
             "player-sides",
             ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(16.0, 0.0), align: .Center },
@@ -120,21 +122,7 @@ priv fn play_button(mut v: ui.View<Msg>, playing: bool) {
         "play",
         ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, style: st, align: .Center, justify: .Center },
         Msg.TogglePause,
-        |mut v| {
-            if playing {
-                let bar = v.style(ui.Style { bg: .Some(pal.bg), corners: .Rounded, radius: 1.0 })
-                let bounds = ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 12.0 }, style: bar }
-                v.row("glyph", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, |mut v| {
-                    v.rect("left", bounds)
-                    v.rect("right", bounds)
-                })
-            } else {
-                v.canvas_static("glyph", ui.Size { w: 44.0, h: 44.0 }, |mut c| {
-                    // The triangle's centroid is the centre of the button.
-                    c.tri_solid(ui.canvas.Pt.new(18.0, 15.0), ui.canvas.Pt.new(30.0, 22.0), ui.canvas.Pt.new(18.0, 29.0), pal.bg, 0u32)
-                })
-            }
-        },
+        |mut v| ytm.icons.draw(mut v, "glyph", if playing { .Pause } else { .Play }, 20.0, pal.bg),
     )
 }
 

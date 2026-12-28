@@ -1,25 +1,19 @@
 namespace ytm
 
 fn right_panel(s: AppState, mut v: ui.View<Msg>) {
-    v.col(
-        "right-panel",
-        ui.Box { w: .Fixed { pt: 352.0 }, h: .Fill, min_h: 0.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 } },
-        |mut v| {
-            let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), radius: 12.0 })
-            let card = ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: st }
-            if s.right_tab is .UpNext {
-                v.col("queue-card", card, |mut v| {
-                    queue_header(s, mut v)
-                    queue_body(s, mut v)
-                })
-            } else {
-                v.stack("queue-card", card, |mut v| {
-                    lyrics_view(s, mut v)
-                    queue_header(s, mut v)
-                })
-            }
-        },
-    )
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), clip_children: true })
+    let panel = ui.Box { w: .Fixed { pt: RIGHT_PANEL_W }, h: .Fill, min_h: 0.0, style: st }
+    if s.right_tab is .UpNext {
+        v.col("right-panel", panel, |mut v| {
+            queue_header(s, mut v)
+            queue_body(s, mut v)
+        })
+    } else {
+        v.stack("right-panel", panel, |mut v| {
+            lyrics_view(s, mut v)
+            queue_header(s, mut v)
+        })
+    }
 }
 
 priv fn queue_header(s: AppState, mut v: ui.View<Msg>) {

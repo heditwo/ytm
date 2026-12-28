@@ -61,6 +61,21 @@ CI does not run it. It needs YouTube, which can answer CI servers with a bot che
 
 `bench/perf.py` measures frames, start and memory ([results](../bench/results.md)). [bench/latency.md](../bench/latency.md) tells how to measure the time to the first audio.
 
+## Interface icons
+
+`assets/lucide/` contains the SVG files and license from `lucide-static` 1.96.0.
+To add an icon, copy its SVG into that folder and add its name to `ICONS` in
+`tools/render-lucide.py`. Run `tools/render-lucide.py` with Python 3, `rsvg-convert`
+and ImageMagick 7. Keep both generated files: `theme/icon_set.blood` and
+`assets/lucide/masks.bin`.
+
+The generator fills the playback icons and renders each strip at four times
+its target size. It then reduces the strip to an 8-bit alpha mask. The first
+two bytes of `masks.bin` give the number of columns and the maximum size.
+The strips follow in order from 1 to 64 pixels. The renderer uploads each
+size once per window and applies the current color when it draws the icon.
+Larger sizes use the 64-pixel strip.
+
 ## Test on Windows
 
 Use a Windows 11 virtual machine with SSH and a user that is signed in to the desktop. Programs that you start through SSH have no desktop, so start windows with a scheduled task. `tools/update-test/vm.sh` does this, and also takes screenshots and clicks.

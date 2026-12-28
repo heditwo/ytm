@@ -43,12 +43,11 @@ pub fn row_menu_button<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
         move msg,
         |mut v| {
             let st = v.style(ui.Style {
-                font: font(13.0, 500u16)
                 color: .Some(ui.Color.clear())
                 hover_color: .Some(palette().text_secondary)
                 inherit_hover: true
             })
-            v.label_styled("…", st)
+            ytm.icons.draw_styled(mut v, "more", .More, 16.0, st)
         },
     )
 }

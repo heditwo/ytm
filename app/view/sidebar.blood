@@ -1,31 +1,25 @@
 namespace ytm
 
 fn sidebar(s: AppState, mut v: ui.View<Msg>) {
-    let card_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), radius: 12.0 })
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), clip_children: true })
     v.col(
-        "sidebar-wrap",
-        ui.Box { w: .Fixed { pt: 236.0 }, h: .Fill, min_h: 0.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 12.0 } },
+        "sidebar",
+        ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, min_h: 0.0, pad: ui.Insets.xy(0.0, 12.0), style: st },
         |mut v| {
-            v.col(
-                "sidebar",
-                ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad: ui.Insets.xy(0.0, 12.0), style: card_st },
-                |mut v| {
-                    v.col("sidebar-nav", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0), gap: 2.0 }, |mut v| {
-                        nav_item(mut v, s, "Home", .Home, .Home)
-                        nav_item(mut v, s, "Explore", .Explore, .Explore)
-                        nav_item(mut v, s, "Recently played", .Recent, .Recent)
-                        nav_item(mut v, s, "Liked songs", .Heart, .Liked)
-                        nav_item(mut v, s, "Library", .Library, .Library)
-                        nav_item(mut v, s, "Downloads", .Download, .Downloads)
-                    })
-                    divider_row(mut v, "sidebar-divider")
-                    playlists(s, mut v)
-                    divider_row(mut v, "sidebar-footer-divider")
-                    v.col("sidebar-footer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
-                        nav_item(mut v, s, "Settings", .Settings, .Settings)
-                    })
-                },
-            )
+            v.col("sidebar-nav", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0), gap: 2.0 }, |mut v| {
+                nav_item(mut v, s, "Home", .Home, .Home)
+                nav_item(mut v, s, "Explore", .Explore, .Explore)
+                nav_item(mut v, s, "Recently played", .Recent, .Recent)
+                nav_item(mut v, s, "Liked songs", .Heart, .Liked)
+                nav_item(mut v, s, "Library", .Library, .Library)
+                nav_item(mut v, s, "Downloads", .Download, .Downloads)
+            })
+            divider_row(mut v, "sidebar-divider")
+            playlists(s, mut v)
+            divider_row(mut v, "sidebar-footer-divider")
+            v.col("sidebar-footer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
+                nav_item(mut v, s, "Settings", .Settings, .Settings)
+            })
         },
     )
 }

@@ -174,8 +174,8 @@ priv fn hero_card(mut v: ui.View<Msg>, s: AppState, top: ytm.model.TopResult, ma
 }
 
 priv fn track_results(s: AppState, mut v: ui.View<Msg>, tracks: Vec<ytm.model.Track>, title: str) {
-    let content_w = v.vp().w - 636.0
-    let text_w = if content_w > 100.0 { content_w - 162.0 } else { 160.0 }
+    let content_w = page_inner_w(v)
+    let text_w = if content_w > 242.0 { content_w - 162.0 } else { 80.0 }
     let pad = ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 24.0 }
     if tracks.is_empty() {
         v.col("results-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad }, |mut v| {

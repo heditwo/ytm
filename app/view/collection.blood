@@ -18,6 +18,10 @@ fn collection_page(s: AppState, mut v: ui.View<Msg>) {
 
 priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collection) {
     let pal = ytm.theme.palette()
+    let inner = page_inner_w(v)
+    let compact = inner < 460.0
+    let art = if compact { 96.0 } else { std.f32.clamp(inner - 350.0, 110.0, 172.0) }
+    let info_w = inner - art - 20.0
     v.row(
         "collection-header",
         ui.Box {
@@ -28,27 +32,33 @@ priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collect
             align: .Center
         },
         |mut v| {
-            cover(mut v, s.images, "cover", c.cover, c.id, 172.0, false)
+            cover(mut v, s.images, "cover", c.cover, c.id, art, false)
             v.col("collection-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 8.0 }, |mut v| {
                 let is_album = c.kind is .Album
                 ytm.theme.label(mut v, collection_kind_label(c.kind), ytm.theme.font(11.5, 600u16), pal.text_secondary)
-                let title_st = v.style(ui.Style { font: ytm.theme.font(if is_album { 34.0 } else { 30.0 }, 700u16), color: .Some(pal.text) })
+                let title_st = v.style(ui.Style { font: ytm.theme.font(if compact { 22.0 } else if is_album { 34.0 } else { 30.0 }, 700u16), color: .Some(pal.text) })
                 v.text_box("collection-title", c.title, .Fill, .Hug, title_st)
                 let subtitle = if is_album || c.subtitle.is_empty() { s.collection_artists.clone() } else { c.subtitle.clone() }
                 if !subtitle.is_empty() {
-                    ytm.theme.fitted_label(mut v, subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary, 292.0)
+                    ytm.theme.fitted_label(mut v, subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary, info_w)
                 }
                 if is_album && !s.collection_meta.is_empty() {
                     ytm.theme.label(mut v, s.collection_meta, ytm.theme.font(12.0, 500u16), pal.text_secondary)
                 }
-                if !s.collection_tracks.is_empty() { collection_actions(mut v, s, c) }
+                if !compact && !s.collection_tracks.is_empty() { collection_actions(mut v, s, c) }
             })
         },
     )
+    if compact && !s.collection_tracks.is_empty() {
+        v.col("compact-actions", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 12.0 } }, |mut v| {
+            collection_actions(mut v, s, c)
+        })
+    }
 }
 
 priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collection) {
     let is_album = c.kind is .Album
+    let split = page_inner_w(v) < 390.0 || (is_album && page_inner_w(v) < 580.0)
     let can_save = s.signed_in && !s.collection_owned && s.collection_controls.save_id is .Some(_)
     v.col(
         "collection-actions",
@@ -57,13 +67,13 @@ priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collec
             v.row("collection-play-actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
                 action_button(mut v, "collection-play", "Play", .Some(.Play), true, Msg.PlayCollectionAt { index: 0u64 })
                 action_button(mut v, "collection-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.ShuffleCollection)
-                if is_album {
-                    if can_save { save_button(mut v, s) }
-                } else {
-                    download_button(mut v, s, c.id)
+                if !split {
+                    if is_album && can_save { save_button(mut v, s) }
+                    if !is_album { download_button(mut v, s, c.id) }
                 }
             })
-            if can_save && !is_album { save_button(mut v, s) }
+            if split && !is_album { download_button(mut v, s, c.id) }
+            if can_save && (split || !is_album) { save_button(mut v, s) }
             if c.kind is .Playlist && s.collection_owned {
                 v.row("collection-edit-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                     action_button(mut v, "collection-rename", "Rename", .None, false, Msg.OpenRenamePlaylistDialog { id: c.id.clone(), title: c.title.clone() })

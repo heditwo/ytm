@@ -80,6 +80,8 @@ run_tests() {
         find "$dir/pkg" -name '*_tests.blood' -delete
         find "$source/pkg/ui" \( -name '*_tests.blood' -o -name package.blood \) -printf '%P\n' |
             while read -r file; do cp "$source/pkg/ui/$file" "$dir/pkg/ui/$file"; done
+        mkdir -p "$dir/assets/lucide"
+        cp "$root/assets/lucide/masks.bin" "$dir/assets/lucide/"
         cp -r "$root/vendor/ui/fonts" "$dir/pkg/ui/"
     fi
     cp -rn "$source/pkg" "$source/tools" "$dir/"

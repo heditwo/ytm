@@ -93,23 +93,7 @@ priv fn line_content(mut v: ui.View<Msg>, text: str, active: bool, style: ui.Sty
 priv fn note_icon(mut v: ui.View<Msg>, active: bool) {
     let pal = ytm.theme.palette()
     let ink = if active { pal.text } else { pal.text_secondary }
-    v.canvas_static("lyric-note", ui.Size { w: 14.0, h: 20.0 }, |mut c| {
-        let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
-        c.line(ui.canvas.Pt.new(7.4, 14.6), ui.canvas.Pt.new(7.4, 3.6), st)
-        let flag = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
-        c.quad_bezier(ui.canvas.Pt.new(7.4, 3.6), ui.canvas.Pt.new(11.8, 5.0), ui.canvas.Pt.new(10.4, 9.2), flag)
-        let cx: f32 = 4.6
-        let cy: f32 = 15.4
-        let r: f32 = 3.0
-        let n: u64 = 10u64
-        for k in 0..n {
-            let a0 = k.to_f32() * 0.62831853
-            let a1 = (k + 1u64).to_f32() * 0.62831853
-            let p0 = ui.canvas.Pt.new(cx + r * std.f32.cos(a0), cy + r * std.f32.sin(a0))
-            let p1 = ui.canvas.Pt.new(cx + r * std.f32.cos(a1), cy + r * std.f32.sin(a1))
-            c.tri_solid(ui.canvas.Pt.new(cx, cy), p0, p1, ink, 0u32)
-        }
-    })
+    ytm.icons.draw(mut v, "lyric-note", .Note, 20.0, ink)
 }
 
 priv fn heading(mut v: ui.View<Msg>, title: str, artists: str, w: f32) {

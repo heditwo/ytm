@@ -1,5 +1,8 @@
 namespace ytm
 
+const SIDEBAR_W: f32 = 224.0
+const RIGHT_PANEL_W: f32 = 340.0
+
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) })
     let rev = s.ui_rev
@@ -45,12 +48,12 @@ priv fn content(s: AppState, mut v: ui.View<Msg>) {
 
 /// Width of the page between the sidebar and the right panel.
 fn page_w<M>(v: ui.View<M>) -> f32 {
-    let w = v.vp().w - 588.0
+    let w = v.vp().w - SIDEBAR_W - RIGHT_PANEL_W
     if w > 100.0 { w } else { 300.0 }
 }
 
 /// Width of the page inside its 24 point margins.
 fn page_inner_w<M>(v: ui.View<M>) -> f32 {
-    let w = v.vp().w - 636.0
+    let w = page_w(v) - 48.0
     if w > 100.0 { w } else { 300.0 }
 }

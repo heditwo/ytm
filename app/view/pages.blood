@@ -43,7 +43,7 @@ fn settings_view(s: AppState, mut v: ui.View<Msg>) {
 fn lyrics_view(s: AppState, mut v: ui.View<Msg>) {
     let st = lyrics_state(s)
     v.scope("lyrics-view", |move m| Msg.LyricsView { m: m }, |mut cv| {
-        ytm.views.lyrics.view(st, mut cv, 340.0)
+        ytm.views.lyrics.view(st, mut cv, RIGHT_PANEL_W)
     })
 }
 

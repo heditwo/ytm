@@ -54,6 +54,7 @@ They apply in the order of their numbers. Nothing is filed with Blood yet: "Draf
 | 30 win-titlebar | The app draws the titlebar | | |
 | 31 core-wheel-distance | One wheel notch scrolls as far as in Chromium | | `linux_shell` |
 | 32 core-image-slots | 1024 images at a time, not 256 | | `app/artwork_tests.blood` |
+| 33 core-icon-masks | Cache and tint the app's icon masks at the display scale on Linux and Windows | | `app/view/player_bar_tests.blood` |
 
 Drafts without a patch: [c](issues/c-blood-cc-wrapper-name.md) (`tools/cc/clang` has the name Blood wants), [d](issues/d-broken-workspace-member.md), [l](issues/l-alpha-blending-linear-space.md) (the theme uses opaque colors), [o](issues/o-generic-helper-closure-refused.md).
 

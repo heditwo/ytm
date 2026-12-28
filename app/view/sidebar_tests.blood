@@ -34,3 +34,15 @@ test "pointing at one sidebar item highlights only that item" {
         assert recent == library
     }
 }
+
+test "both side panels meet the window edges and the player" {
+    provide { ui.WindowHost } {
+        let px = hovered_pixels("demo", 90.0, 126.0)
+        for x in [0u64, 223u64, 780u64, 1119u64] {
+            for y in [52u64, 53u64, 643u64, 655u64] {
+                assert green(px, x, y) == 29u8
+            }
+            assert green(px, x, 656u64) == 41u8
+        }
+    }
+}
