@@ -3,7 +3,7 @@ namespace ytm.icons
 test "every theme icon body is an SVG fragment with geometry" {
     let icons = [
         Icon.Home, Icon.Explore, Icon.Recent, Icon.Heart, Icon.Library, Icon.Download,
-        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play, Icon.Pause,
+        Icon.Settings, Icon.Search, Icon.Back, Icon.Close, Icon.Play,
         Icon.Prev, Icon.Next, Icon.Shuffle, Icon.Repeat, Icon.RepeatOne,
         Icon.VolumeHigh, Icon.VolumeLow, Icon.VolumeMuted,
     ]

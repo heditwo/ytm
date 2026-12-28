@@ -8,3 +8,48 @@ test "player buttons stay centred between the sides at every width" {
     let (x3, w3) = player_center(640.0)
     assert x3 + CONTROLS_W * 0.5 == 340.0 && w3 == 0.0
 }
+
+test "pause button has two solid bars at desktop display scales" {
+    provide { ui.WindowHost } {
+        for scale in [1000u64, 1250u64, 1500u64, 2000u64] {
+            let backing = if scale == 2000u64 { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x }
+            let sh = ui.Window.open(44.0, 44.0, "pause", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: backing })
+            assert sh.is_open()
+            defer sh.close()
+            if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
+            let sc = ui.Scene.new<Msg>(44.0, 44.0)
+            sc.invalidate()
+            let kind = ui.Scene.step_host_with(mut sc, true, mut sh, |playing, mut v| play_button(mut v, playing))
+            let _ = ui.Window.present(mut sh, mut sc, kind, false)
+            let w = 44u64 * scale / 1000u64
+            let size = w * w * 4u64
+            let px = std.buf.filled<u8>(size, 0u8)
+            let n = {
+                let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
+                sh.read_pixels(mut dst)
+            }
+            assert n == size
+            let edge = 16u64 * scale / 1000u64
+            let stride = 8u64 * scale / 1000u64
+            for y in edge..(w - edge) {
+                for x in edge..(edge + stride / 2u64) {
+                    let left = px[(y * w + x) * 4u64 + 1u64]
+                    let right = px[(y * w + x + stride) * 4u64 + 1u64]
+                    let mirrored = px[((w - 1u64 - y) * w + w - 1u64 - x) * 4u64 + 1u64]
+                    assert (left.to_i64() - right.to_i64()).abs() <= 1
+                    assert (left.to_i64() - mirrored.to_i64()).abs() <= 1
+                }
+            }
+            for y in ((17u64 * scale + 999u64) / 1000u64)..(27u64 * scale / 1000u64) {
+                for x in (16u64 * scale / 1000u64)..(28u64 * scale / 1000u64) {
+                    let green = px[(y * w + x) * 4u64 + 1u64]
+                    if x < 20u64 * scale / 1000u64 || x >= 24u64 * scale / 1000u64 {
+                        assert green < 25u8
+                    } else {
+                        assert green > 235u8
+                    }
+                }
+            }
+        }
+    }
+}
