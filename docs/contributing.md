@@ -96,8 +96,6 @@ Do not put addresses, keys or passwords of a machine in the repository.
 
 `tools/blood-version` selects the compiler. `tools/audit-blood.sh` tests an unpatched copy of the matching UI, checks each patch separately, then refreshes dependencies and runs `blood check` in a temporary copy of ytm. Read `out/blood-audit/report.md` and its logs. A patch can depend on earlier patches. A failed patch check alone does not mean that the patch is obsolete.
 
-The Blood compatibility workflow runs daily and on request with the latest stable compiler. It uploads the report and logs. A failed application check fails the job. The UI checks are for review. They do not change the release version or the repository.
-
 ## Release
 
 Commit the changes on `main`. Write the release notes in Markdown outside the repository. Run:
