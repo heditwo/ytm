@@ -7,7 +7,7 @@ priv fn mix_channel(a: u32, b: u32, shift: u32, k: f32) -> u32 {
 }
 
 priv fn brand_ink(t: f32) -> ui.Color {
-    let (a, b, k) = if t < 0.55 { (0xFF3D5Eu32, 0xD0186Eu32, t / 0.55) } else { (0xD0186Eu32, 0x6A1BD6u32, (t - 0.55) / 0.45) }
+    let (a, b, k) = if t < 0.55 { (0xFF783Du32, 0xF41659u32, t / 0.55) } else { (0xF41659u32, 0x9218E8u32, (t - 0.55) / 0.45) }
     ui.Color.from_rgb(mix_channel(a, b, 16u32, k) | mix_channel(a, b, 8u32, k) | mix_channel(a, b, 0u32, k), 1.0)
 }
 
