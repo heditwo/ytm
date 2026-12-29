@@ -151,6 +151,13 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.OpenNewPlaylistDialog { track } => on_open_new_playlist_dialog(mut s, mut cmds, move track),
         Msg.OpenRenamePlaylistDialog { id, title } => on_open_rename_playlist_dialog(mut s, mut cmds, move id, move title),
         Msg.OpenDeletePlaylistDialog { id, title } => on_open_delete_playlist_dialog(mut s, mut cmds, move id, move title),
+        Msg.OpenSongDetails => {
+            if s.playback.index() is .Some(i) {
+                s.menu = .None
+                s.dialog_open = "song"
+                s.dialog = DialogData { track: .Some(s.playback.queue[i].clone()) }
+            }
+        },
         Msg.CloseDialog => s.dialog_open = "",
         Msg.ConfirmDialog => on_confirm_dialog(mut s),
         Msg.ShowToast { message } => s.toast = move message,

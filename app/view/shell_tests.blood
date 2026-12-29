@@ -89,3 +89,35 @@ test "seek hover and right-click track menu route from pointer" {
         sh.close()
     }
 }
+
+test "player title, featured artist and album open details without changing playback" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        theme.set_fonts(mut sh)
+        let st = fixtures.demo_scene()
+        st.playback.current = .Some(2u64)
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        click(mut st, mut sc, 95.0, 680.0)
+        assert st.dialog_open == "song"
+        assert st.dialog.track is .Some(t) && t.id == "c"
+        sc.invalidate()
+        let shown = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, shown, false)
+        send_input(mut st, mut sc, .Key { key: .Escape })
+        assert st.dialog_open.is_empty()
+        sc.invalidate()
+        let closed = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, closed, false)
+        click(mut st, mut sc, 160.0, 698.0)
+        assert st.page is .Artist && st.artist_id == "UC_julian"
+        click(mut st, mut sc, 95.0, 715.0)
+        assert st.page is .Collection
+        assert st.collection is .Some(c) && c.id == "MPREb_ram"
+        assert st.playback.current is .Some(2u64) && !st.playback.paused
+    }
+}

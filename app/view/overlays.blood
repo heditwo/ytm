@@ -3,7 +3,7 @@ namespace ytm
 fn overlays(s: AppState, mut v: ui.View<Msg>) {
     suggestions_view(s, mut v)
     track_menu_view(s, mut v)
-    if !s.dialog_open.is_empty() { playlist_dialog(s, mut v) }
+    if !s.dialog_open.is_empty() { dialog_view(s, mut v) }
     if !s.toast.is_empty() { toast(s.toast, mut v) }
 }
 
@@ -11,8 +11,7 @@ priv fn layer_style(mut v: ui.View<Msg>, blocks_input: bool) -> ui.StyleId {
     v.style(ui.Style { overlay: true, blocks_input, bg: .Some(ui.Color.clear()) })
 }
 
-/// The dialog to make, rename or delete a playlist.
-priv fn playlist_dialog(s: AppState, mut v: ui.View<Msg>) {
+priv fn dialog_view(s: AppState, mut v: ui.View<Msg>) {
     let pal = ytm.theme.palette()
     let backdrop = layer_style(mut v, true)
     v.stack("dialog-layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop }, |mut v| {
@@ -33,6 +32,10 @@ priv fn playlist_dialog(s: AppState, mut v: ui.View<Msg>) {
         })
         v.col("dialog-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 12.0, style: card_st }, |mut v| {
             v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+            if s.dialog_open == "song" && s.dialog.track is .Some(track) {
+                song_details(mut v, track)
+                return
+            }
             let (title, confirm) = match s.dialog_open {
                 "delete" => ("Delete playlist?", "Delete")
                 "rename" => ("Rename playlist", "Save")
@@ -48,6 +51,21 @@ priv fn playlist_dialog(s: AppState, mut v: ui.View<Msg>) {
             dialog_actions(mut v, confirm)
         })
     })
+}
+
+priv fn song_details(mut v: ui.View<Msg>, t: ytm.model.Track) {
+    let pal = ytm.theme.palette()
+    let small = ytm.theme.font(13.0, 400u16)
+    v.text_box("song-title", t.title, .Fill, .Hug, v.style(ui.Style { font: ytm.theme.font(18.0, 650u16), color: .Some(pal.text) }))
+    let st = v.style(ui.Style { font: small, color: .Some(pal.text_secondary) })
+    if !t.artists.is_empty() { v.text_box("artists", t.artists, .Fill, .Hug, st) }
+    if t.album is .Some(album) { v.text_box("album", album, .Fill, .Hug, st) }
+    let duration = if t.duration is .Some(d) { ytm.theme.duration_text(d) } else { "" }
+    let info = ytm.theme.credits_text(duration, t.plays)
+    if !info.is_empty() { ytm.theme.label(mut v, info, small, pal.text_secondary) }
+    let button = ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(14.0, 0.0), align: .Center,
+        style: v.style(ui.Style { bg: .Some(pal.text), hover_bg: .Some(pal.knob), radius: 15.0 }) }
+    ytm.theme.click_row(mut v, "close", button, Msg.CloseDialog, |mut v| ytm.theme.label(mut v, "Close", small, pal.bg))
 }
 
 priv fn playlist_name_field(mut v: ui.View<Msg>, name: str) {

@@ -5,11 +5,9 @@ priv fn is_type_label(s: str) -> bool {
     s == "Song" || s == "Video" || s == "Episode" || s == "Explicit" || s == "Clean"
 }
 
-priv fn is_metadata(s: str) -> bool {
-    let l = std.text.lower(s)
+priv fn is_metadata(l: str) -> bool {
     l.ends_with(" views")
         || l.ends_with(" view")
-        || l.ends_with(" plays")
         || l.ends_with(" likes")
         || l.ends_with(" subscribers")
         || l.ends_with(" subscriber")
@@ -36,6 +34,7 @@ priv fn parse_duration(s: str) -> Option<u32> {
 }
 
 priv struct TrackLabels {
+    plays: Option<str> = .None
     artists: str = ""
     album: Option<str> = .None
     duration: Option<u32> = .None
@@ -52,7 +51,12 @@ priv fn add_track_labels(mut labels: TrackLabels, text: str) {
             if labels.duration is .None { labels.duration = .Some(secs) }
             continue
         }
-        if is_metadata(s) { continue }
+        let lower = std.text.lower(s)
+        if s.byte(0) >= '0' && s.byte(0) <= '9' && (lower.ends_with(" plays") || lower.ends_with(" play")) {
+            labels.plays = .Some(s.clone())
+            continue
+        }
+        if is_metadata(lower) { continue }
         if !has_artists {
             labels.artists = s.clone()
         } else if labels.album is .None {

@@ -34,7 +34,11 @@ fn track_row(
             })
             ytm.theme.label_fit(mut v, track.title, title_st, fit_w)
             let credits_st = v.style(ui.Style { font: small, color: .Some(pal.text_secondary) })
-            ytm.theme.label_fit(mut v, ytm.theme.credits_text(track.artists, track.album), credits_st, fit_w)
+            if list is .Collection && s.collection is .Some(c) && c.kind is .Album && track.plays is .Some(plays) {
+                ytm.theme.label_fit(mut v, plays, credits_st, fit_w)
+            } else {
+                ytm.theme.label_fit(mut v, ytm.theme.credits_text(track.artists, track.album), credits_st, fit_w)
+            }
         })
         ytm.theme.label(mut v, duration, small, pal.text_secondary)
         ytm.theme.row_menu_button(

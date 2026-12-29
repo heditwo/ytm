@@ -58,6 +58,7 @@ priv fn make_track(id: str, title: str, texts: [RichText], fixed: [RichText], co
         artist_links: links,
         album: labels.album,
         album_id: album_id,
+        plays: labels.plays,
         duration: labels.duration,
         cover: cover.clone(),
     })

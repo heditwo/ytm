@@ -186,7 +186,7 @@ pub struct AppState {
     pub collection_controls: CollectionControls = CollectionControls {}
     pub edit: EditState = EditState {}
     pub report: PlayReport = PlayReport {}
-    pub dialog: PlaylistDialog = PlaylistDialog {}
+    pub dialog: DialogData = DialogData {}
     /// Points scrolled in the library and liked lists.
     pub library_scroll: f32 = 0.0
     /// The furthest it scrolls, as of the last wheel turn.

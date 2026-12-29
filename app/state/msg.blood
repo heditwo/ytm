@@ -142,6 +142,7 @@ pub enum Msg {
     OpenNewPlaylistDialog { track: Option<ytm.model.Track> }
     OpenRenamePlaylistDialog { id: str, title: str }
     OpenDeletePlaylistDialog { id: str, title: str }
+    OpenSongDetails
     CloseDialog
     ConfirmDialog
     ShowToast { message: str }

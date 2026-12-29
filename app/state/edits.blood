@@ -45,7 +45,7 @@ pub struct CollectionControls {
     pub saved: bool = false
 }
 
-pub struct PlaylistDialog {
+pub struct DialogData {
     pub id: str = ""
     pub title: str = ""
     pub track: Option<ytm.model.Track> = .None

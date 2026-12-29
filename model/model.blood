@@ -12,6 +12,7 @@ pub struct Track {
     pub id: str
     pub title: str
     pub artists: str
+    pub plays: Option<str> = .None
     pub artist_links: Vec<ArtistLink> = []
     pub album: Option<str> = .None
     pub album_id: Option<str> = .None

@@ -12,6 +12,8 @@ test "parses album collection fixture" {
         assert t.id == "IluRBvnYMoY"
         assert t.title == "Give Life Back to Music"
         assert t.artists == "Daft Punk"
+        assert t.plays is .Some("55M plays")
+        assert page.tracks[4].plays is .Some("1.2B plays")
         assert t.duration is .Some(276)
         assert t.artist_links.len() == 1
         assert t.artist_links[0].id is .Some("UCRr1xG_2WIDs18a6cIiCxeA")

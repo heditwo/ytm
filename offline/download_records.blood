@@ -16,6 +16,7 @@ struct TrackDto {
     artist_links: Vec<ArtistLinkDto> = []
     album: Option<str> = .None
     album_id: Option<str> = .None
+    plays: Option<str> = .None
     duration: Option<u32> = .None
     cover: Option<str> = .None
 }
@@ -89,6 +90,7 @@ fn track_to_dto(t: ytm.model.Track) -> TrackDto {
         artist_links: [ArtistLinkDto { id: l.id.clone(), name: l.name.clone() } for l in t.artist_links],
         album: t.album.clone(),
         album_id: t.album_id.clone(),
+        plays: t.plays.clone(),
         duration: t.duration,
         cover: t.cover.clone(),
     }
@@ -102,6 +104,7 @@ fn track_from_dto(d: TrackDto) -> ytm.model.Track {
         artist_links: [ytm.model.ArtistLink { id: l.id.clone(), name: l.name.clone() } for l in d.artist_links],
         album: d.album.clone(),
         album_id: d.album_id.clone(),
+        plays: d.plays.clone(),
         duration: d.duration,
         cover: d.cover.clone(),
     }
