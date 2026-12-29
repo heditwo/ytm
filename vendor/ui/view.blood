@@ -1008,7 +1008,7 @@ pub fn View.stack_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C
 /// Declares a memoized vertical column keyed by `key`, rebuilding when `rev` changes.
 /// `rev` must cover every input that affects `b`, the column's style, and its descendants.
 @inline
-pub fn View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.col_rev<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo(key, rev) is .Some(m) {
         let completed = false
         defer {
@@ -1024,7 +1024,7 @@ pub fn View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: 
 /// Declares a memoized row keyed by `key`, rebuilding when `rev` changes.
 /// `rev` must cover every input that affects `b`, the row's style, and its descendants.
 @inline
-pub fn View.row_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.row_rev<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo(key, rev) is .Some(m) {
         let completed = false
         defer {

@@ -205,8 +205,4 @@ Paths use `/` in code on both systems. `ytm.platform.native_path` converts text 
 
 `vendor/ui` is Blood 0.0.19's UI package with our patches. [vendor/UPSTREAM.md](../vendor/UPSTREAM.md) lists them, with the reports for the Blood team.
 
-Blood 0.0.19 limits to know about:
-
-- A package that does not compile stops `blood check` and `blood test` for the whole workspace.
-- HTTP requests cannot be cancelled. The client has HTTP/1.1 and IPv4 only, and its TLS code has had no audit.
-- `tools/cc/clang` wraps the compiler, because Blood passes a flag that breaks pkg/ui on Linux.
+The compiler and external packages use Blood 0.0.26. The UI has a separate source pin. The Linux host uses the newer `.blood.deplibs` section. `tools/cc/clang` selects the static wgpu library so the updater can replace only the executable.

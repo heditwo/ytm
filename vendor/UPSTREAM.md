@@ -1,6 +1,6 @@
 # Vendored pkg/ui
 
-`ui` and `ui.*` are Blood v0.0.19's `pkg/ui` (commit `2d107f13`) with the patches in `patches/`. They are copies because Blood 0.0.19 cannot build pkg/ui as a dependency on Linux ([issue a](issues/a-fno-gnu-inline-asm.md)) and because we change it.
+`ui` and `ui.*` are Blood v0.0.19's `pkg/ui` (commit `2d107f13`) with the patches in `patches/`. The compiler and locked packages use 0.0.26. The UI stays on a separate pin to retain horizontal scrolling, rounded artwork, custom icons and text rendering.
 
 | Upstream | Here |
 | --- | --- |
@@ -18,7 +18,7 @@ tools/vendor.sh repro e      # the program of an issue draft, on upstream's file
 
 ## Patches
 
-They apply in the order of their numbers. Nothing is filed with Blood yet: "Draft" is a report in `issues/` that is ready to send. A comparison with v0.0.22 on 24 Dec 2026 showed that it has none of these changes, except that system icons now draw on Linux.
+They apply in the order of their numbers. Nothing is filed with Blood yet: "Draft" is a report in `issues/` that is ready to send. Blood 0.0.26 handles grouped clicks, secondary buttons, headless input, Windows icons and mouse leave. The older UI still needs those patches. Its Linux glyph cache was faster in a scroll test than the 0.0.26 text renderer. Patch 05 was removed: ytm now calls `Window.replace_image` through `Runner.with_window` and redraws after the batch.
 
 | Patch | Why | Draft | Tests in `ui/` |
 | --- | --- | --- | --- |
@@ -26,7 +26,6 @@ They apply in the order of their numbers. Nothing is filed with Blood yet: "Draf
 | 02 core-on-click-group | `on_click` after a row or column is for all of it, not for its last child | [e](issues/e-on-click-last-descendant.md) | `on_click_group` |
 | 03 core-text-ellipsis | `label_fit`, `text_fit`, `text_box_fit`: cut long text with "…" | [i](issues/i-no-text-ellipsis.md) | `text_fit` |
 | 04 core-font-rebind | The default faces can use our fonts | [j](issues/j-default-font-rebind.md) | `font_rebind` |
-| 05 core-replace-image | `Runner.upload_image` and `replace_image`, for covers | [k](issues/k-runner-image-upload.md) | `ui.app/image_api` |
 | 06 core-scroll-axis | `scroll_x` and `scroll_both`; Shift and the wheel scroll sideways | [n](issues/n-no-horizontal-scroll.md) | `scroll_axis` |
 | 07 core-hover-event | `on_hover`: enter, move and leave with the position | | `hover_handler` |
 | 08 core-popover-anchor | A popover next to the control that opened it | | `popover_anchor` |
@@ -55,6 +54,7 @@ They apply in the order of their numbers. Nothing is filed with Blood yet: "Draf
 | 31 core-wheel-distance | One wheel notch scrolls as far as in Chromium | | `linux_shell` |
 | 32 core-image-slots | 1024 images at a time, not 256 | | `app/artwork_tests.blood` |
 | 33 core-icon-masks | Cache and tint the app's icon masks at the display scale on Linux and Windows | | `app/view/player_bar_tests.blood` |
+| 34 blood-026 | Document accessors, storable messages and Linux library declarations for the 0.0.26 compiler | | `linux_shell` |
 
 Drafts without a patch: [c](issues/c-blood-cc-wrapper-name.md) (`tools/cc/clang` has the name Blood wants), [d](issues/d-broken-workspace-member.md), [l](issues/l-alpha-blending-linear-space.md) (the theme uses opaque colors), [o](issues/o-generic-helper-closure-refused.md).
 

@@ -94,7 +94,10 @@ fn upload_artwork(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs
     if s.pending_uploads.is_empty() { return }
     for upload in std.mem.replace(mut s.pending_uploads, []) {
         let known = s.images.lookup(upload.url)
-        let id = r.replace_image(ui.app.MAIN, known ?? ui.ImageId.none(), upload.rgba, upload.w.to_u64(), upload.h.to_u64())
+        let id = ui.ImageId.none()
+        let _ = r.with_window(ui.app.MAIN, { mut sh =>
+            id = sh.replace_image(known ?? ui.ImageId.none(), upload.rgba, upload.w.to_u64(), upload.h.to_u64())
+        })
         if !id.is_none() && known is .None {
             s.images.insert(upload.url.clone(), id)
             s.image_lru = lru_touch(s.image_lru, upload.url)

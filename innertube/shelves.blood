@@ -132,8 +132,9 @@ priv fn read_command_token(mut p: std.json.Pull) -> Option<str> fails { std.json
         } else if std.json.key_eq(key, "commandExecutorCommand") {
             if field(p, "commands")? is .Some(commands) {
                 let in_commands = false
-                while next_item(mut commands, mut in_commands)? {
-                    if read_command_token(mut commands)? is .Some(found) { token = .Some(found) }
+                let cursor = commands
+                while next_item(mut cursor, mut in_commands)? {
+                    if read_command_token(mut cursor)? is .Some(found) { token = .Some(found) }
                 }
             }
         }
@@ -162,7 +163,8 @@ priv fn read_list_token(mut p: std.json.Pull) -> Option<str> fails { std.json.Ba
         } else if field(p, "continuationCommand")? is .Some(command) {
             string_in(command, "token")?
         } else if field(p, "continuationItemRenderer")? is .Some(item) {
-            read_item_token(mut item)?
+            let cursor = item
+            read_item_token(mut cursor)?
         } else {
             .None
         }
@@ -174,14 +176,18 @@ priv fn read_list_token(mut p: std.json.Pull) -> Option<str> fails { std.json.Ba
 /// The next-page token of a shelf, a grid, a queue or an append action.
 priv fn next_page_token(list: std.json.Pull) -> Option<str> fails { std.json.Bad } {
     if field(list, "continuations")? is .Some(continuations) {
-        if read_list_token(mut continuations)? is .Some(token) { return .Some(token) }
+        let cursor = continuations
+        if read_list_token(mut cursor)? is .Some(token) { return .Some(token) }
     }
     let items = list
     if !seek_items(mut items)? { return .None }
     let token: Option<str> = .None
     let inside = false
     while next_item(mut items, mut inside)? {
-        if field(items, "continuationItemRenderer")? is .Some(item) { token = read_item_token(mut item)? }
+        if field(items, "continuationItemRenderer")? is .Some(item) {
+            let cursor = item
+            token = read_item_token(mut cursor)?
+        }
     }
     token
 }

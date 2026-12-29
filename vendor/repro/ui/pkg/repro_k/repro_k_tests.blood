@@ -5,7 +5,17 @@ enum Msg { Nop }
 
 test "Runner uploads an image for an open window" {
     provide { ui.WindowHost } {
-        let r = ui.app.Runner.open_headless<u64, Msg>()
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        let state = 0u64
+        r.wake_now()
+        let _ = r.next(
+            mut state,
+            { _s, mut sh => sh.window(ui.app.MAIN, "Upload", 64.0, 48.0) },
+            { _w, _s, mut v => v.label("Cover") },
+            { mut _s, move _msg, mut _cmds => {} },
+        )
+        assert r.is_open(ui.app.MAIN)
         let rgba: Vec<u8> = []
         rgba.push(255u8)
         rgba.push(0u8)

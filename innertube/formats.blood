@@ -96,7 +96,8 @@ priv fn playable_format(response: str, video_id: str, quality: ytm.model.AudioQu
 priv fn read_stream_facts(response: std.json.Pull, lifetime: u64) -> (f64, u64) fails { std.json.Bad } {
     let loudness: f64 = 0.0
     if path_in(response, ["playerConfig", "audioConfig", "loudnessDb"])? is .Some(p) && p.peek_kind()? == .Number {
-        let found = p.read_f64() catch { std.json.Bad { .. } => 0.0 }
+        let cursor = p
+        let found = cursor.read_f64() catch { std.json.Bad { .. } => 0.0 }
         if std.f64.is_finite(found) && found > 0.0 { loudness = found }
     }
     (loudness, parse_u64_opt(string_on_path(response, ["streamingData", "expiresInSeconds"])?.trim()) ?? lifetime)

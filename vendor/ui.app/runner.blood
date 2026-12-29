@@ -551,44 +551,6 @@ pub fn Runner.set_fonts<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, move fonts
     }
 }
 
-/// Replaces image `image` (or uploads a new image when `image.is_none()`) on window `id` and
-/// returns its id (`ui.ImageId.none()` when `id` is not open or the host rejects the upload).
-/// Invalidates the window after a successful upload so the new texture is drawn on the next frame.
-pub fn Runner.replace_image<WinId: std.Eq, Msg>(
-    mut r: ui.app.Runner<WinId, Msg>,
-    id: WinId,
-    image: ui.ImageId,
-    rgba: [u8],
-    w: u64,
-    h: u64,
-) -> ui.ImageId needs { ui.WindowHost } {
-    let ix = match r.find_slot(id) {
-        .Some(v) => v
-        .None => return ui.ImageId.none()
-    }
-    let leased = r.take_slot(ix)
-    if move leased is .Some(lw) {
-        let out = lw.sh.replace_image(image, rgba, w, h)
-        r.restore_slot(ix, move lw)
-        if !out.is_none() { r.live[ix].session.invalidate() }
-        out
-    } else {
-        ui.ImageId.none()
-    }
-}
-
-/// Uploads a new `w` by `h` RGBA8 image on window `id` (equivalent to
-/// `Runner.replace_image(id, ui.ImageId.none(), rgba, w, h)`). Invalidates on success.
-pub fn Runner.upload_image<WinId: std.Eq, Msg>(
-    mut r: ui.app.Runner<WinId, Msg>,
-    id: WinId,
-    rgba: [u8],
-    w: u64,
-    h: u64,
-) -> ui.ImageId needs { ui.WindowHost } {
-    r.replace_image(id, ui.ImageId.none(), rgba, w, h)
-}
-
 /// Requests that the next `Runner.next` return without sleeping after presenting.
 @budget(max_heap_allocs: 0)
 pub fn Runner.wake_now<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) { r.wake_now_flag = true }

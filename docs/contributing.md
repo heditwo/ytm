@@ -4,7 +4,7 @@ Read [architecture.md](architecture.md) first.
 
 ## Set up
 
-You need Blood 0.0.19, clang 19 or newer, lld, wgpu-native v29, and the development files of libmpv, D-Bus, Wayland, xkbcommon, XCB, FreeType, HarfBuzz and Fontconfig. On Ubuntu 24.04, this installs all of them:
+You need Blood 0.0.26, clang 19 or newer, lld, wgpu-native v29, and the development files of libmpv, D-Bus, Wayland, xkbcommon, XCB, FreeType, HarfBuzz and Fontconfig. On Ubuntu 24.04, this installs all of them:
 
 ```sh
 tools/setup.sh test       # to build and test on Linux
@@ -91,6 +91,12 @@ Do not put addresses, keys or passwords of a machine in the repository.
 - C code is in `linux/` or `windows/` of the package that needs it. Its symbols start with `ytm_`.
 - Only `work/` and `run/` in `app` have effects. `update/` changes the state and queues jobs, so tests need no network.
 - To change `vendor/`, add or change a patch. See [vendor/UPSTREAM.md](../vendor/UPSTREAM.md).
+
+## Check a Blood release
+
+`tools/blood-version` selects the compiler. `tools/audit-blood.sh` tests an unpatched copy of the matching UI, checks each patch separately, then refreshes dependencies and runs `blood check` in a temporary copy of ytm. Read `out/blood-audit/report.md` and its logs. A patch can depend on earlier patches. A failed patch check alone does not mean that the patch is obsolete.
+
+The Blood compatibility workflow runs daily and on request with the latest stable compiler. It uploads the report and logs. A failed application check fails the job. The UI checks are for review. They do not change the release version or the repository.
 
 ## Release
 

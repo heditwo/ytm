@@ -50,7 +50,10 @@ priv fn read_timed_lyrics(root: std.json.Pull) -> Option<ytm.model.Lyrics> fails
     let inside = false
     while next_item(mut entries, mut inside)? {
         let .Some(text) = string_in(entries, "lyricLine")? else { continue }
-        let start_ms = if path_in(entries, ["cueRange", "startTimeMilliseconds"])? is .Some(time) { read_milliseconds(mut time)? } else { 0u32 }
+        let start_ms = if path_in(entries, ["cueRange", "startTimeMilliseconds"])? is .Some(time) {
+            let cursor = time
+            read_milliseconds(mut cursor)?
+        } else { 0u32 }
         lines.push(ytm.model.LyricLine { start_ms: start_ms, text: text.trim_end() })
     }
     if !has_text(lines) { return .None }

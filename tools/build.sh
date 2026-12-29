@@ -6,10 +6,9 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$root/tools/env.sh"
-export BLOOD_DB=${BLOOD_DB:-$root/.blood/db}
 out=$root/out
 mkdir -p "$out"
-[[ -d $root/.blood/pkgs ]] || (cd "$root" && blood pkg fetch)
+(cd "$root" && blood pkg fetch)
 
 build_linux() {
     (cd "$root/app" && blood build -o ../out/ytm)
@@ -36,10 +35,7 @@ build_windows() {
     mkdir -p "$YTM_WIN_GUI_DIR"
     cp "$root/assets/icon/ytm.ico" "$root/tools/windows/ytm.rc" "$YTM_WIN_GUI_DIR/"
     (cd "$YTM_WIN_GUI_DIR" && llvm-rc /nologo /fo ytm.res ytm.rc)
-    local f
-    for f in entry half; do
-        compile_windows_c -O2 -o "$YTM_WIN_GUI_DIR/$f.obj" "$root/tools/windows/$f.c"
-    done
+    compile_windows_c -O2 -o "$YTM_WIN_GUI_DIR/entry.obj" "$root/tools/windows/entry.c"
 
     # Blood can't see changes to these objects or the icon, so make it link again.
     rm -f "$out/ytm.exe"

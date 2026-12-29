@@ -1,0 +1,36 @@
+name: Blood compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select latest stable Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo anomalyco/blood --json tagName --jq .tagName)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "BLOOD_VERSION=${tag#v}" >> "$GITHUB_ENV"
+      - run: tools/setup.sh test
+      - run: tools/audit-blood.sh
+      - if: always()
+        run: |
+          if [[ -f out/blood-audit/report.md ]]; then
+            cat out/blood-audit/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: blood-compatibility
+          path: out/blood-audit

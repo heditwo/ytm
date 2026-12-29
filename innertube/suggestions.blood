@@ -21,7 +21,8 @@ priv fn read_suggestions(root: std.json.Pull) -> Vec<str> fails { std.json.Bad }
             if field(items, "searchSuggestionRenderer")? is .Some(suggestion) {
                 add_suggestion(mut out, text_in(suggestion, "suggestion")?.trim())
             } else if field(items, "musicResponsiveListItemRenderer")? is .Some(row) {
-                add_suggestion(mut out, row_title(read_row(mut row)?))
+                let cursor = row
+                add_suggestion(mut out, row_title(read_row(mut cursor)?))
             }
         }
     }

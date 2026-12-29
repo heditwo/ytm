@@ -47,7 +47,8 @@ priv fn read_shelves(root: std.json.Pull, grids: bool) -> Vec<ytm.model.Shelf> f
     let inside = false
     while next_item(mut sections, mut inside)? {
         let shelf = if grids && field(sections, "gridRenderer")? is .Some(grid) {
-            read_shelf(mut grid, false)?
+            let cursor = grid
+            read_shelf(mut cursor, false)?
         } else {
             read_shelf_section(mut sections, false)?
         }

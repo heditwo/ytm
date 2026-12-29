@@ -7,6 +7,8 @@ Package {
         windows: Link { c_sources: ["windows/titlebar.c"] }
     } }
     deps: [
+        Dep { name: "ui.tokens" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "ytm.model" }
         Dep { name: "ytm.platform", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "ytm.discord", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

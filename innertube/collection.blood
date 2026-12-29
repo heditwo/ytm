@@ -79,7 +79,10 @@ priv fn read_collection(root: std.json.Pull) -> Option<CollectionResult> fails {
     page.subtitle = text_in(header, "subtitle")?.trim().clone()
     if page.subtitle.len() == 0 { page.subtitle = text_in(header, "straplineTextOne")?.trim().clone() }
     page.cover = cover_in(header, COVER_PX)?
-    let token: Option<str> = if track_shelf(root)? is .Some(shelf) { read_track_shelf(mut shelf, mut page)? } else { .None }
+    let token: Option<str> = if track_shelf(root)? is .Some(shelf) {
+        let cursor = shelf
+        read_track_shelf(mut cursor, mut page)?
+    } else { .None }
     for i in 0..page.tracks.len() {
         if page.tracks[i].cover is .None { page.tracks[i].cover = page.cover.clone() }
     }
@@ -95,7 +98,10 @@ priv fn read_more_tracks(root: std.json.Pull) -> CollectionResult fails { std.js
     let page = empty_page()
     let shelf = continued_shelf(root)?
     if shelf is .None { shelf = appended_list(root)? }
-    let token: Option<str> = if shelf is .Some(list) { read_track_shelf(mut list, mut page)? } else { .None }
+    let token: Option<str> = if shelf is .Some(list) {
+        let cursor = list
+        read_track_shelf(mut cursor, mut page)?
+    } else { .None }
     CollectionResult { page: page, continuation: token }
 }
 

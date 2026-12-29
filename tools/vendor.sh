@@ -36,6 +36,12 @@ make_tree() {
     cp -r "$source/pkg/ui" "$dir/vendor/ui"
     for part in "${parts[@]}"; do mv "$dir/vendor/ui/$part" "$dir/vendor/ui.$part"; done
     git init -q "$dir"
+    if [[ ${2:-} != history ]]; then
+        for patch in "$root"/vendor/patches/*.patch; do
+            git -C "$dir" apply "$patch"
+        done
+        return
+    fi
     in_git "$dir" add -A
     in_git "$dir" commit -qm "pkg/ui $tag"
     for patch in "$root"/vendor/patches/*.patch; do
@@ -90,7 +96,7 @@ run_tests() {
         "$(printf '"pkg/ui/%s", ' "${parts[@]}" | sed 's/, $//')" > "$dir/workspace.blood"
     . "$root/tools/env.sh"
     [[ $# -gt 0 ]] || set -- --all-reaching ui "${parts[@]/#/ui.}"
-    (cd "$dir" && BLOOD_DB=$work/db blood test "$@")
+    (cd "$dir" && blood test "$@")
 }
 
 # Each letter has the command of its issue and the text that shows the problem.
@@ -111,7 +117,7 @@ repro() {
             b2) command="env -u BLOOD_CC blood build pkg -o out" expect="'webgpu/webgpu.h' file not found" ;;
             c) command="env -u CI -u BLOOD_CPU BLOOD_CC=\$PWD/pkg/ccwrap blood test pkg" expect="__blood_heap_allocs: TLS definition" ;;
             d) command="blood test good" expect="bad/bad.blood" ;;
-            o) command="blood test app" expect="a closure is second-class" ;;
+            o) command="blood test app" expect="unsupported closure" ;;
             h) command="blood build repro_h.main -o out && ./out --headless-render out.png && magick out.png -format '%[pixel:p{200,20}]' info:" expect="(0,200,0" ;;
             k) command="blood test pkg/repro_k" expect="no method" ;;
             m) command="blood test pkg/repro_m" expect="extra_struct_field: line_height" ;;
@@ -125,7 +131,7 @@ repro() {
             *) usage ;;
         esac
         [[ $letter != [e-n] ]] || folder=ui
-        (cd "$dir/$folder" && BLOOD_DB=$work/db-$folder sh -c "$command") > "$dir/$letter.log" 2>&1 || true
+        (cd "$dir/$folder" && sh -c "$command") > "$dir/$letter.log" 2>&1 || true
         if grep -qF "$expect" "$dir/$letter.log"; then
             echo "$letter: reproduced"
         else
@@ -135,7 +141,7 @@ repro() {
 }
 case ${1:-} in
     check) check ;;
-    tree) make_tree "${2:?usage: vendor.sh tree DIR}" ;;
+    tree) make_tree "${2:?usage: vendor.sh tree DIR}" history ;;
     test) run_tests "${@:2}" ;;
     repro) repro "${@:2}" ;;
     *) usage ;;

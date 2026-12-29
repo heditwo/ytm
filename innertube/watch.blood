@@ -11,7 +11,10 @@ pub struct WatchNext {
 priv fn read_queue_track(renderer: std.json.Pull) -> Option<ytm.model.Track> fails { std.json.Bad } {
     let id = string_in(renderer, "videoId")? ?? ""
     if id.len() == 0 { id = string_on_path(renderer, ["navigationEndpoint", "watchEndpoint", "videoId"])? }
-    let byline = if any_field(renderer, ["longBylineText", "shortBylineText"])? is .Some(text) { read_text(mut text)? } else { RichText {} }
+    let byline = if any_field(renderer, ["longBylineText", "shortBylineText"])? is .Some(text) {
+        let cursor = text
+        read_text(mut cursor)?
+    } else { RichText {} }
     let .Some(track) = make_track(id, text_in(renderer, "title")?, [byline], [], cover_in(renderer, COVER_PX)?) else { return .None }
     if track.artists.len() == 0 { track.artists = join_artists(track.artist_links) }
     track.duration = parse_duration(text_in(renderer, "lengthText")?.trim())
@@ -22,9 +25,10 @@ priv fn read_queue_track(renderer: std.json.Pull) -> Option<ytm.model.Track> fai
 priv fn read_queue(panel: std.json.Pull, mut tracks: Vec<ytm.model.Track>) -> Option<str> fails { std.json.Bad } {
     if field(panel, "contents")? is .Some(items) {
         let inside = false
-        while next_item(mut items, mut inside)? {
+        let cursor = items
+        while next_item(mut cursor, mut inside)? {
             // Signed-in queues wrap songs that also have a video version.
-            let source = path_in(items, ["playlistPanelVideoWrapperRenderer", "primaryRenderer"])? ?? items
+            let source = path_in(cursor, ["playlistPanelVideoWrapperRenderer", "primaryRenderer"])? ?? cursor
             let .Some(song) = field(source, "playlistPanelVideoRenderer")? else { continue }
             if read_queue_track(song)? is .Some(track) { tracks.push(track) }
         }

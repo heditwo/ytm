@@ -183,11 +183,14 @@ priv fn read_first_search_page(root: std.json.Pull, mut page: SearchPage, filter
 
 priv fn read_more_search(root: std.json.Pull, mut page: SearchPage, filter: SearchFilter) fails { std.json.Bad } {
     if path_in(root, ["continuationContents", "musicShelfContinuation"])? is .Some(shelf) {
-        read_search_shelf(mut shelf, mut page, filter)?
+        let cursor = shelf
+        read_search_shelf(mut cursor, mut page, filter)?
     } else if path_in(root, MORE_SECTIONS)? is .Some(sections) {
-        read_search_sections(mut sections, mut page, filter)?
+        let cursor = sections
+        read_search_sections(mut cursor, mut page, filter)?
     } else if appended_list(root)? is .Some(list) && field(list, "continuationItems")? is .Some(items) {
-        read_search_list(mut items, mut page, filter)?
+        let cursor = items
+        read_search_list(mut cursor, mut page, filter)?
     }
 }
 

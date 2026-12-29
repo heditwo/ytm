@@ -58,11 +58,13 @@ priv fn read_carousel(mut p: std.json.Pull) -> Carousel fails { std.json.Bad } {
             let in_contents = false
             while next_item(mut p, mut in_contents)? {
                 if field(p, "musicTwoRowItemRenderer")? is .Some(at) {
-                    let card = read_card(mut at)?
+                    let cursor = at
+                    let card = read_card(mut cursor)?
                     if card_item(card) is .Some(item) { out.items.push(item) }
                     out.cards.push(card)
                 } else if field(p, "musicResponsiveListItemRenderer")? is .Some(at) {
-                    if row_item(read_row(mut at)?) is .Some(item) { out.items.push(item) }
+                    let cursor = at
+                    if row_item(read_row(mut cursor)?) is .Some(item) { out.items.push(item) }
                 }
             }
         }
@@ -144,8 +146,9 @@ priv fn read_artist(root: std.json.Pull) -> Option<ArtistReply> fails { std.json
                 add_carousel(mut reply, read_carousel(mut sections)?)
             } else if std.json.key_eq(key, "musicShelfRenderer") && field(sections, "contents")? is .Some(items) {
                 let in_items = false
-                while next_item(mut items, mut in_items)? {
-                    let .Some(at) = field(items, "musicResponsiveListItemRenderer")? else { continue }
+                let cursor = items
+                while next_item(mut cursor, mut in_items)? {
+                    let .Some(at) = field(cursor, "musicResponsiveListItemRenderer")? else { continue }
                     if row_track(read_row(mut at)?) is .Some(track) { reply.page.tracks.push(track) }
                 }
             }

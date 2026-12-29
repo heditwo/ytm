@@ -131,7 +131,8 @@ priv fn read_library_page(root: std.json.Pull, section: LibrarySection) -> Libra
     let inside = false
     while next_item(mut items, mut inside)? {
         if field(items, "musicTwoRowItemRenderer")? is .Some(at) {
-            if library_collection(read_card(mut at)?, section) is .Some(collection) { push_unique_collection(mut page.collections, move collection) }
+            let cursor = at
+            if library_collection(read_card(mut cursor)?, section) is .Some(collection) { push_unique_collection(mut page.collections, move collection) }
             continue
         }
         let .Some(at) = field(items, "musicResponsiveListItemRenderer")? else { continue }

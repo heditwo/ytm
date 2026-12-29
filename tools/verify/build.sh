@@ -8,7 +8,11 @@ root=$(cd "$here/../.." && pwd)
 cache=${YTM_VERIFY_CACHE:-$HOME/.cache/ytm-verify}
 sha=$(git -C "$root" rev-parse --verify "$1^{commit}")
 src=$cache/src/$2
-# The caller's blood can be a wrapper that limits the number of builds; env.sh of older commits puts the real one first.
+version=$(git -C "$root" show "$sha:tools/blood-version" 2>/dev/null ||
+    git -C "$root" show "$sha:tools/setup.sh" | sed -n 's/^blood=//p')
+if [[ -x $HOME/.blood/toolchains/v$version/blood ]]; then
+    export PATH="$HOME/.blood/toolchains/v$version:$PATH"
+fi
 blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
 
 toolchain=$("$blood" --version | sha256sum | cut -c1-8)
@@ -29,7 +33,6 @@ checkout "$@"
 
 cd "$src"
 . tools/env.sh
-export BLOOD_DB=$src/.blood/db
 log() { echo "$(date +%T) ${sha:0:7}: $*" >&2; }
 build() {
     log "build $1"
@@ -37,11 +40,7 @@ build() {
     mv "$2.new" "$2"
 }
 
-lock=$(sha256sum package.lock)
-if [[ ! -d .blood/pkgs || $(cat .blood/verify-lock 2> /dev/null) != "$lock" ]]; then
-    "$blood" pkg fetch >&2
-    echo "$lock" > .blood/verify-lock
-fi
+"$blood" pkg fetch >&2
 
 if [[ ! -x $bin/ytm ]]; then
     mkdir -p out
@@ -58,13 +57,13 @@ if [[ ! -x $bin/ytm ]]; then
 fi
 if [[ ! -x $bin/bench-frames || ! -x $bin/bench-parse ]]; then
     # A store keeps inlining decisions from earlier commits, which can change frame times by 30%.
-    store=$BLOOD_DB
-    export BLOOD_DB=$src/.blood/db-bench
-    rm -rf "$BLOOD_DB"
-    build bench/frames "$bin/bench-frames"
-    build bench/parse "$bin/bench-parse"
-    rm -rf "$BLOOD_DB"
-    export BLOOD_DB=$store
+    (
+        export BLOOD_DB
+        BLOOD_DB=$(mktemp -d)
+        trap 'rm -rf "$BLOOD_DB"' EXIT
+        build bench/frames "$bin/bench-frames"
+        build bench/parse "$bin/bench-parse"
+    )
 fi
 if [[ ! -x $bin/parsers-$dump ]]; then
     "$here/parsers.py" "$src"

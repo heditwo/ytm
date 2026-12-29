@@ -987,7 +987,7 @@ pub fn View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, i
 /// and commits via `end_memo` on normal return, or aborts via `abort_memo` if `body`
 /// exits early with `fail`/`?`.
 @inline
-pub fn View.memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: str, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo(key, stamp) is .Some(g) {
         let completed = false
         defer {
@@ -1001,7 +1001,7 @@ pub fn View.memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64, body: |
 /// Byte-slice twin of [[View.memo]], sharing the exact same cache entry as identical UTF-8 strings.
 /// Commits via `end_memo` on normal return and aborts via `abort_memo` on early `fail`/`?` exit.
 @inline
-pub fn View.memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo_bytes<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: [u8], stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo_bytes(key, stamp) is .Some(g) {
         let completed = false
         defer {
@@ -1015,7 +1015,7 @@ pub fn View.memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64, 
 /// Indexed twin of [[View.memo]] keyed by `prefix` and `ix` in a domain disjoint from string and byte keys.
 /// Commits via `end_memo` on normal return and aborts via `abort_memo` on early `fail`/`?` exit.
 @inline
-pub fn View.memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo_prefixed<Msg: std.Clone + std.Storable>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo_prefixed(prefix, ix, stamp) is .Some(g) {
         let completed = false
         defer {

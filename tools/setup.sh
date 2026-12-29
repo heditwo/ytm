@@ -6,7 +6,8 @@
 set -euo pipefail
 
 mode=${1:?usage: tools/setup.sh linux|test|windows}
-blood=0.0.19
+blood=${BLOOD_VERSION:-$(cat "$(dirname "$0")/blood-version")}
+[[ $blood =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 wgpu=v29.0.1.1
 wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 xwin=0.10.0
@@ -58,7 +59,7 @@ fi
 
 # Ubuntu's own clang is older, and these programs are not on PATH without a version suffix.
 if [[ -n ${GITHUB_PATH:-} ]]; then
-    printf '%s\n' "/usr/lib/llvm-$llvm/bin" "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    printf '%s\n' "/usr/lib/llvm-$llvm/bin" "$HOME/.blood/toolchains/v$blood" >> "$GITHUB_PATH"
 else
-    echo "export PATH=/usr/lib/llvm-$llvm/bin:\$HOME/.blood/bin:\$PATH"
+    echo "export PATH=/usr/lib/llvm-$llvm/bin:\$HOME/.blood/toolchains/v$blood:\$PATH"
 fi

@@ -9,7 +9,7 @@ pub service StreamRefresher {
 pub layer StreamRefresher.Live: StreamRefresher needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ytm.js.Solver } {
     fn refresh(track_id: str) -> Option<ytm.model.Stream> {
         let parts = stream_parts(track_id)
-        let (id, quality, signed) = parts ?? (track_id.clone(), ytm.model.AudioQuality.Auto, true)
+        let (id, quality, signed) = parts.clone() ?? (track_id.clone(), ytm.model.AudioQuality.Auto, true)
         let saved = try ytm.auth.load(ytm.auth.cookies_path())
         let session: Option<ytm.auth.Session> = if signed && saved is .Ok(found) { .Some(ytm.auth.identify(found)) } else { .None }
         let key = ytm.innertube.stream_key(id, quality, session is .Some(_))

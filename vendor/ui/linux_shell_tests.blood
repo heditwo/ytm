@@ -428,7 +428,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
         assert wl.contains("fstat(fd, &st)")
         assert c.contains("snap_pt_for_buffer_scale(")
         assert ax.contains("dbus_connection_set_exit_on_disconnect(conn, FALSE);")
-        assert h.contains("%0x6fff4c04")
+        assert h.contains("section(\".blood.deplibs\")") && !h.contains("__asm__")
         for opt in [
             "optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr",
             "optional=wgpu_native", "optional=harfbuzz", "optional=fontconfig", "optional=freetype", "optional=dbus-1",

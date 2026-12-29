@@ -6,12 +6,11 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$root/tools/env.sh"
-export BLOOD_DB=${BLOOD_DB:-$root/.blood/db}
 
 case ${1:-} in
     "")
         cd "$root"
-        [[ -d .blood/pkgs ]] || blood pkg fetch
+        blood pkg fetch
         blood check
         tools/vendor.sh check ;;
     windows)

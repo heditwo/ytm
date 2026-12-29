@@ -48,6 +48,7 @@ pub fn Document.new(move text: str, limit: HistoryLimit) -> Document {
 
 /// Current document revision (0 for the initial text, incremented on every applied edit).
 @inline
+pub fn Document.text(doc: Document) -> view str from { doc } { doc.text }
 pub fn Document.rev(doc: Document) -> u64 { doc.rev }
 
 /// Number of undo entries currently retained after edit-count and byte-cap trimming.

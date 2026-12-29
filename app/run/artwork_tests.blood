@@ -1,0 +1,27 @@
+namespace ytm
+
+test "artwork upload handles a closed window and replaces a live cover" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer runner.close()
+        let s = AppState {}
+        let cover = ArtUpload { url: "cover", w: 1u32, h: 1u32, rgba: [255u8, 0u8, 0u8, 255u8] }
+        s.pending_uploads.push(cover.clone())
+        upload_artwork(mut runner, mut s)
+        assert s.images.is_empty()
+        runner.wake_now()
+        let _ = runner.next(
+            mut s,
+            { _s, mut sh => sh.window(ui.app.MAIN, "Artwork", 64.0, 48.0) },
+            { _w, _s, mut v => v.label("Cover") },
+            { mut _s, move _msg, mut _cmds => {} },
+        )
+        assert runner.is_open(ui.app.MAIN)
+        for _ in 0u64..2u64 {
+            s.pending_uploads.push(cover.clone())
+            upload_artwork(mut runner, mut s)
+            assert s.images.lookup("cover") is .Some(id) && !id.is_none()
+            assert s.image_lru.len() == 1u64
+        }
+    }
+}

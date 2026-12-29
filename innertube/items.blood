@@ -166,7 +166,8 @@ priv fn read_cover(mut p: std.json.Pull, px: u64) -> Option<str> fails { std.jso
 priv fn cover_in(at: std.json.Pull, px: u64) -> Option<str> fails { std.json.Bad } {
     for key in ["thumbnailRenderer", "thumbnail"] {
         if field(at, key)? is .Some(p) {
-            if read_cover(mut p, px)? is .Some(cover) { return .Some(cover) }
+            let cursor = p
+            if read_cover(mut cursor, px)? is .Some(cover) { return .Some(cover) }
         }
     }
     .None
