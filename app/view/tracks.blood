@@ -13,7 +13,6 @@ fn track_row(
     collection_id: str,
     list: ScrollList,
 ) {
-    let list_h = list_view_h(list, v.vp().h)
     let pal = ytm.theme.palette()
     let playing = s.playback.index() is .Some(at) && s.playback.queue[at].id == track.id
     let row = ytm.theme.track_row_box(mut v)
@@ -55,7 +54,12 @@ fn track_row(
             .Move => .None,
         }
     })
-    let menu_id = track.id.clone()
+    track_menu_input(mut v, track.id, origin, ix, collection_id, list)
+}
+
+fn track_menu_input(mut v: ui.View<Msg>, id: str, origin: TrackOrigin, ix: u64, collection_id: str, list: ScrollList) {
+    let list_h = list_view_h(list, v.vp().h)
+    let menu_id = id.clone()
     let menu_collection = collection_id.clone()
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
         match ev.kind {

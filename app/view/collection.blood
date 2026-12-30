@@ -101,7 +101,7 @@ priv fn download_button(mut v: ui.View<Msg>, s: AppState, id: str) {
     }
 }
 
-priv fn action_button(mut v: ui.View<Msg>, key: str, label: str, icon: Option<ytm.icons.Icon>, primary: bool, move msg: Msg) {
+fn action_button(mut v: ui.View<Msg>, key: str, label: str, icon: Option<ytm.icons.Icon>, primary: bool, move msg: Msg) {
     let pal = ytm.theme.palette()
     let ink = if primary { pal.bg } else { pal.text }
     let st = v.style(ui.Style {

@@ -35,6 +35,7 @@ pub enum LibrarySort { Recent, Name }
 pub enum TrackOrigin { List, Queue, Collection }
 
 pub struct MenuTarget {
+    pub picker_only: bool = false
     pub track: ytm.model.Track
     pub origin: TrackOrigin = .List
     pub index: u64 = 0u64

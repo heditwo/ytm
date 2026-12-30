@@ -70,7 +70,7 @@ priv fn reload_for_account(mut s: AppState) {
 /// Requests whose answer depends on the account and that a person can wait for.
 priv fn asks_as_account(job: Job) -> bool {
     match job {
-        .Library { .. } | .LibraryData { .. } | .Liked { .. } | .LikedFirst { .. } => true
+        .PlaylistChoices { .. } | .Library { .. } | .LibraryData { .. } | .Liked { .. } | .LikedFirst { .. } => true
         .Home { session, .. } | .Search { session, .. } | .SearchFilter { session, .. } | .Collection { session, .. }
             | .TrackPage { session, .. } | .Artist { session, .. } | .Lyrics { session, .. } | .Autoplay { session, .. } => session is .Some(_)
         _ => false
@@ -111,6 +111,7 @@ priv fn with_account(move job: Job, known: Option<ytm.auth.Session>) -> Job {
         Job.Search { seq, query, session } => Job.Search { seq: seq, query: query, session: filled_some(session, known) },
         Job.SearchFilter { seq, query, filter, session } => Job.SearchFilter { seq: seq, query: query, filter: filter, session: filled_some(session, known) },
         Job.ResolveStream { gen, video_id, session, quality, force } => Job.ResolveStream { gen: gen, video_id: video_id, session: filled_some(session, known), quality: quality, force: force },
+        Job.PlaylistChoices { seq, video_id, session } => Job.PlaylistChoices { seq, video_id, session: filled(session, known) },
         Job.Library { seq, session } => Job.Library { seq: seq, session: filled(session, known) },
         Job.LibraryData { seq, session } => Job.LibraryData { seq: seq, session: filled(session, known) },
         Job.Liked { seq, session } => Job.Liked { seq: seq, session: filled(session, known) },

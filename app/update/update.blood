@@ -130,6 +130,13 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.OpenTrackMenu { track, origin, index, collection_id, x, y } => on_open_track_menu(mut s, move track, origin, index, move collection_id, x, y),
         Msg.OpenTrackMenuId { track_id, origin, index, collection_id, x, y } => on_open_track_menu_id(mut s, track_id, origin, index, move collection_id, x, y),
         Msg.CloseTrackMenu => on_close_track_menu(mut s),
+        Msg.PlaylistChoicesLoaded { seq, choices } => on_playlist_choices(mut s, seq, move choices),
+        Msg.OpenPlaylistPicker { track_id } => {
+            if find_track(s, track_id) is .Some(track) {
+                open_menu_target(mut s, MenuTarget { track, picker_only: true })
+                on_track_menu_view(mut s, mut cmds, .Activate { action: .AddToPlaylist })
+            }
+        },
         Msg.ToggleMenuSubmenu => on_toggle_menu_submenu(mut s),
         Msg.PlayNext { track } => on_play_next(mut s, track),
         Msg.AddToQueue { track } => on_add_to_queue(mut s, track),

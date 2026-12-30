@@ -58,17 +58,15 @@ priv fn unsubscribe_body(channel_id: str) -> str {
 }
 
 priv fn add_to_playlist_body(playlist_id: str, video_id: str) -> str {
-    let body = "{\"playlistId\":"
-    body.push(std.json.encode(playlist_id))
+    let body = open_body(.None, [("playlistId", playlist_id.clone())])
     body.push(",\"actions\":[{\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\":")
     body.push(std.json.encode(video_id))
-    body.push("}]}")
+    body.push(",\"dedupeOption\":\"DEDUPE_OPTION_CHECK\"}]}")
     body
 }
 
 priv fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id: str) -> str {
-    let body = "{\"playlistId\":"
-    body.push(std.json.encode(playlist_id))
+    let body = open_body(.None, [("playlistId", playlist_id.clone())])
     body.push(",\"actions\":[{\"action\":\"ACTION_REMOVE_VIDEO\",\"removedVideoId\":")
     body.push(std.json.encode(video_id))
     body.push(",\"setVideoId\":")
@@ -78,8 +76,7 @@ priv fn remove_from_playlist_body(playlist_id: str, video_id: str, set_video_id:
 }
 
 priv fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_video_id: Option<str>) -> str {
-    let body = "{\"playlistId\":"
-    body.push(std.json.encode(playlist_id))
+    let body = open_body(.None, [("playlistId", playlist_id.clone())])
     body.push(",\"actions\":[{\"action\":\"ACTION_MOVE_VIDEO_BEFORE\",\"setVideoId\":")
     body.push(std.json.encode(set_video_id))
     if before_set_video_id is .Some(before) {
@@ -91,10 +88,7 @@ priv fn move_playlist_item_body(playlist_id: str, set_video_id: str, before_set_
 }
 
 priv fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str>) -> str {
-    let body = "{\"title\":"
-    body.push(std.json.encode(title))
-    body.push(",\"description\":\"\",\"privacyStatus\":")
-    body.push(std.json.encode(privacy_status))
+    let body = open_body(.None, [("title", title.clone()), ("description", ""), ("privacyStatus", privacy_status.clone())])
     if video_ids.len() > 0 {
         body.push(",\"videoIds\":[")
         let first = true
@@ -110,8 +104,7 @@ priv fn create_playlist_body(title: str, privacy_status: str, video_ids: Vec<str
 }
 
 priv fn rename_playlist_body(playlist_id: str, title: str) -> str {
-    let body = "{\"playlistId\":"
-    body.push(std.json.encode(playlist_id))
+    let body = open_body(.None, [("playlistId", playlist_id.clone())])
     body.push(",\"actions\":[{\"action\":\"ACTION_SET_PLAYLIST_NAME\",\"playlistName\":")
     body.push(std.json.encode(title))
     body.push("}]}")
@@ -119,8 +112,7 @@ priv fn rename_playlist_body(playlist_id: str, title: str) -> str {
 }
 
 priv fn delete_playlist_body(playlist_id: str) -> str {
-    let body = "{\"playlistId\":"
-    body.push(std.json.encode(playlist_id))
+    let body = open_body(.None, [("playlistId", playlist_id.clone())])
     body.push("}")
     body
 }

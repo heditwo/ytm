@@ -57,6 +57,82 @@ test "pointer and text input drive state" {
     }
 }
 
+priv fn right_click(mut st: AppState, mut sc: ui.Scene<Msg>, sh: ui.Window, x: i32, y: i32) needs { ui.WindowHost } {
+    let ax = x * 16i32
+    let ay = y * 16i32
+    let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_000_000u64 }
+    let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_100_000u64 }
+    let _ = ui.engine.route_event_dispatch_with(sh, down, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let c = move sink
+        on(mut s, move msg, mut c)
+        c
+    })
+    let _ = ui.engine.route_event_dispatch_with(sh, up, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+        let c = move sink
+        on(mut s, move msg, mut c)
+        c
+    })
+}
+
+priv fn present_menu(st: AppState, mut sc: ui.Scene<Msg>, mut sh: ui.Window) needs { ui.WindowHost } {
+    sc.invalidate()
+    let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+    let _ = ui.Window.present(mut sh, mut sc, kind, false)
+}
+
+test "track menu routes from featured song and player to a playlist" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        theme.set_fonts(mut sh)
+        let st = fixtures.search_scene()
+        let track = ytm.model.Track { id: "featured", title: "Featured", artists: "Artist" }
+        st.results = .Some(ytm.model.SearchResults { query: "featured", top_result: .Some(.Song { track }) })
+        st.live = true
+        st.session = .Some(ytm.auth.Session { cookie_header: "SID=fake", auth_user: .Some("0") })
+        let choices: Vec<ytm.innertube.PlaylistChoice> = []
+        for i in 0..40u64 {
+            choices.push(ytm.innertube.PlaylistChoice { id: "PL$i", title: "Playlist $i" })
+        }
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        present_menu(st, mut sc, mut sh)
+        click(mut st, mut sc, 550.0, 260.0)
+        assert st.menu is .Some(m) && m.picker_only && m.track.id == "featured"
+        assert st.playback.current == .Some(1u64)
+        present_menu(st, mut sc, mut sh)
+        send_input(mut st, mut sc, .Key { key: .Escape })
+        assert st.menu is .None && !st.query.is_empty()
+        present_menu(st, mut sc, mut sh)
+        right_click(mut st, mut sc, sh, 400i32, 200i32)
+        assert st.menu is .Some(m) && m.track.id == "featured"
+        present_menu(st, mut sc, mut sh)
+        send_input(mut st, mut sc, .Move { x: 440.0, y: 370.0 })
+        assert st.menu_submenu_open && st.picker_loading
+        assert st.jobs[0] is .PlaylistChoices { video_id, .. } && video_id == "featured"
+        on_playlist_choices(mut st, st.picker_seq - 1u64, .Some([]))
+        assert st.picker_loading
+        on_playlist_choices(mut st, st.picker_seq, .Some(move choices))
+        present_menu(st, mut sc, mut sh)
+        send_input(mut st, mut sc, .Wheel { x: 610.0, y: 375.0, dy: 1600.0 })
+        present_menu(st, mut sc, mut sh)
+        click(mut st, mut sc, 610.0, 678.0)
+        assert st.menu is .None
+        assert st.edit.queue.len() == 1u64
+        assert st.edit.queue[0] is .Add { id, track, .. } && id == "PL39" && track.id == "featured"
+        assert st.edit.running
+        present_menu(st, mut sc, mut sh)
+        right_click(mut st, mut sc, sh, 95i32, 680i32)
+        assert st.menu is .Some(m) && m.track.id == "b" && m.origin is .Queue && m.index == 1u64
+        assert st.dialog_open.is_empty()
+        present_menu(st, mut sc, mut sh)
+        send_input(mut st, mut sc, .Key { key: .Escape })
+        present_menu(st, mut sc, mut sh)
+        click(mut st, mut sc, 302.0, 698.0)
+        assert st.menu is .Some(m) && m.track.id == "b" && m.origin is .Queue
+    }
+}
+
 test "seek hover and right-click track menu route from pointer" {
     provide { ui.WindowHost } {
         let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
@@ -70,21 +146,7 @@ test "seek hover and right-click track menu route from pointer" {
         send_input(mut st, mut sc, .Move { x: 480.0, y: 723.0 })
         assert st.seek_hover_active
         assert st.seek_hover_width > 200.0
-        // right-click on the first search result row
-        let ax = 400i32 * 16i32
-        let ay = 390i32 * 16i32
-        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_000_000u64 }
-        let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: ax, b: ay, t_ns: 1_100_000u64 }
-        let _ = ui.engine.route_event_dispatch_with(sh, down, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
-            let c = move sink
-            on(mut s, move msg, mut c)
-            c
-        })
-        let _ = ui.engine.route_event_dispatch_with(sh, up, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
-            let c = move sink
-            on(mut s, move msg, mut c)
-            c
-        })
+        right_click(mut st, mut sc, sh, 400i32, 390i32)
         assert st.menu is .Some(_)
         sh.close()
     }

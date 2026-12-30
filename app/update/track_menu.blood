@@ -1,7 +1,16 @@
 namespace ytm
 
 fn on_open_track_menu(mut s: AppState, move track: ytm.model.Track, origin: TrackOrigin, index: u64, move collection_id: str, x: f32, y: f32) {
-    s.menu = .Some(MenuTarget { track: track, origin: origin, index: index, collection_id: collection_id, x: x, y: y })
+    open_menu_target(mut s, MenuTarget { track, origin, index, collection_id, x, y })
+}
+
+fn open_menu_target(mut s: AppState, move target: MenuTarget) {
+    s.menu = .Some(move target)
+    s.picker_seq += 1u64
+    s.picker_choices = .None
+    s.picker_loading = false
+    s.menu_highlighted = .None
+    s.menu_submenu_highlighted = .None
     s.menu_submenu_open = false
 }
 
@@ -25,9 +34,31 @@ fn on_copy_link(mut s: AppState, id: str) {
     if s.live { s.copy_text = "https://music.youtube.com/watch?v=$id" }
 }
 
+fn on_playlist_choices(mut s: AppState, seq: u64, move choices: Option<Vec<ytm.innertube.PlaylistChoice>>) {
+    if seq != s.picker_seq || s.menu is .None || !s.picker_loading { return }
+    s.picker_loading = false
+    if choices is .None {
+        s.toast = "Couldn’t load playlists"
+        on_close_track_menu(mut s)
+        return
+    }
+    s.picker_choices = move choices
+    if s.menu_submenu_open { s.menu_submenu_highlighted = .Some(0u64) }
+}
+
 fn on_track_menu_view(mut s: AppState, mut cmds: ui.Cmds<Msg>, move m: ytm.views.menus.TrackMenuMsg) {
     let st = track_menu_state(s)
     let intent = ytm.views.menus.track_menu_update(mut st, move m)
+    if st.submenu_open && !s.signed_in {
+        on_close_track_menu(mut s)
+        s.toast = "Sign in to save to a playlist"
+        return
+    }
+    if st.submenu_open && !s.menu_submenu_open && s.live && !s.picker_loading && s.picker_choices is .None
+        && s.session is .Some(session) && st.track is .Some(track) {
+        s.picker_loading = true
+        s.jobs.push(Job.PlaylistChoices { seq: s.picker_seq, video_id: track.id.clone(), session: session.clone() })
+    }
     s.menu_highlighted = st.highlighted
     s.menu_submenu_open = st.submenu_open
     s.menu_submenu_highlighted = st.submenu_highlighted

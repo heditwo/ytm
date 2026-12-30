@@ -1,0 +1,38 @@
+namespace ytm.innertube
+
+@derive(Eq)
+pub struct PlaylistChoice {
+    pub id: str
+    pub title: str
+}
+
+priv fn picker_choices(root: std.json.Pull) -> Option<Vec<PlaylistChoice>> fails { std.json.Bad } {
+    let .Some(contents) = field(root, "contents")? else { return .None }
+    let inside = false
+    while next_item(mut contents, mut inside)? {
+        let .Some(rows) = path_in(contents, ["addToPlaylistRenderer", "playlists"])? else { continue }
+        let choices: Vec<PlaylistChoice> = []
+        let in_rows = false
+        while next_item(mut rows, mut in_rows)? {
+            let .Some(row) = field(rows, "playlistAddToOptionRenderer")? else { continue }
+            // Liked Music uses a rating endpoint instead of a playlist edit.
+            let .Some(edit) = path_in(row, ["addToPlaylistServiceEndpoint", "playlistEditEndpoint"])? else { continue }
+            let .Some(id) = string_in(edit, "playlistId")? else { continue }
+            let title = text_in(row, "title")?
+            if id.is_empty() || title.is_empty() { continue }
+            choices.push(PlaylistChoice { id, title })
+        }
+        return .Some(choices)
+    }
+    .None
+}
+
+pub fn playlist_choices(session: ytm.auth.Session, video_id: str) -> Vec<PlaylistChoice> needs { http.Client, std.sys.Clock } fails { Error } {
+    let body = open_body(.None, [])
+    body.push(",\"videoIds\":[")
+    body.push(std.json.encode(video_id))
+    body.push("]}")
+    let reply = send("playlist/get_add_to_playlist", body, .Some(session.clone()))?
+    let found = picker_choices(open_json(reply.text)?) catch { _ => fail bad_json() }
+    found ?? fail Error.Parse { detail: "no playlist picker" }
+}

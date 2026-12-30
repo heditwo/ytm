@@ -85,10 +85,11 @@ priv fn transport_detail(err: http.ClientError) -> str {
 }
 
 priv fn is_read_endpoint(endpoint: str) -> bool {
-    endpoint == "browse" || endpoint == "search" || endpoint == "next" || endpoint == "account/account_menu"
+    endpoint == "browse" || endpoint == "search" || endpoint == "next" || endpoint == "account/account_menu" || endpoint == "playlist/get_add_to_playlist"
 }
 
 priv fn changes_account(endpoint: str) -> bool {
+    if endpoint == "playlist/get_add_to_playlist" { return false }
     for start in ["like/", "playlist/", "subscription/", "feedback", "browse/edit_playlist"] {
         if endpoint.starts_with(start) { return true }
     }

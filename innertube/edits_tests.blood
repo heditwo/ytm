@@ -19,17 +19,23 @@ test "rating endpoints and bodies match expected json" {
     assert rate_body(.Playlist { id: "PL123" }) == r#"{"target":{"playlistId":"PL123"}}"#
 }
 
+priv fn expected_playlist_body(fields: str) -> str {
+    let body = open_body(.None, [])
+    body.push(fields)
+    body
+}
+
 test "playlist edit bodies match expected json" {
-    assert add_to_playlist_body("PL123", "vid") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid"}]}"#
-    assert remove_from_playlist_body("PL123", "vid", "set-1") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#
-    assert move_playlist_item_body("PL123", "set-2", .Some("set-1")) == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#
-    assert move_playlist_item_body("PL123", "set-2", .None) == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2"}]}"#
+    assert add_to_playlist_body("PL123", "vid") == expected_playlist_body(r#","playlistId":"PL123","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid","dedupeOption":"DEDUPE_OPTION_CHECK"}]}"#)
+    assert remove_from_playlist_body("PL123", "vid", "set-1") == expected_playlist_body(r#","playlistId":"PL123","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#)
+    assert move_playlist_item_body("PL123", "set-2", .Some("set-1")) == expected_playlist_body(r#","playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#)
+    assert move_playlist_item_body("PL123", "set-2", .None) == expected_playlist_body(r#","playlistId":"PL123","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2"}]}"#)
     let none: Vec<str> = []
-    assert create_playlist_body("Mix", "PRIVATE", none) == r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE"}"#
+    assert create_playlist_body("Mix", "PRIVATE", none) == expected_playlist_body(r#","title":"Mix","description":"","privacyStatus":"PRIVATE"}"#)
     let videos: Vec<str> = ["a", "b"]
-    assert create_playlist_body("Mix", "PRIVATE", videos) == r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#
-    assert rename_playlist_body("PL123", "New name") == r#"{"playlistId":"PL123","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#
-    assert delete_playlist_body("PL123") == r#"{"playlistId":"PL123"}"#
+    assert create_playlist_body("Mix", "PRIVATE", videos) == expected_playlist_body(r#","title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#)
+    assert rename_playlist_body("PL123", "New name") == expected_playlist_body(r#","playlistId":"PL123","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#)
+    assert delete_playlist_body("PL123") == expected_playlist_body(r#","playlistId":"PL123"}"#)
 }
 
 test "playlist titles are trimmed and validated" {
@@ -127,12 +133,12 @@ test "playlist and library edits post to the expected endpoints" {
             "/youtubei/v1/like/removelike",
         ]
         let bodies = [
-            r#"{"title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#,
-            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#,
-            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid"}]}"#,
-            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#,
-            r#"{"playlistId":"PLnew","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#,
-            r#"{"playlistId":"PLnew"}"#,
+            expected_playlist_body(r#","title":"Mix","description":"","privacyStatus":"PRIVATE","videoIds":["a","b"]}"#),
+            expected_playlist_body(r#","playlistId":"PLnew","actions":[{"action":"ACTION_SET_PLAYLIST_NAME","playlistName":"New name"}]}"#),
+            expected_playlist_body(r#","playlistId":"PLnew","actions":[{"action":"ACTION_ADD_VIDEO","addedVideoId":"vid","dedupeOption":"DEDUPE_OPTION_CHECK"}]}"#),
+            expected_playlist_body(r#","playlistId":"PLnew","actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":"vid","setVideoId":"set-1"}]}"#),
+            expected_playlist_body(r#","playlistId":"PLnew","actions":[{"action":"ACTION_MOVE_VIDEO_BEFORE","setVideoId":"set-2","movedSetVideoIdSuccessor":"set-1"}]}"#),
+            expected_playlist_body(r#","playlistId":"PLnew"}"#),
             r#"{"channelIds":["UC1"]}"#,
             r#"{"channelIds":["UC1"]}"#,
             r#"{"target":{"playlistId":"OLAK1"}}"#,

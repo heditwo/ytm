@@ -169,8 +169,20 @@ priv fn hero_card(mut v: ui.View<Msg>, s: AppState, top: ytm.model.TopResult, ma
             ytm.theme.label(mut v, hero.kind, ytm.theme.font(11.5, 600u16), pal.text_secondary)
             ytm.theme.label(mut v, hero.title, ytm.theme.font(22.0, 700u16), pal.text)
             ytm.theme.label(mut v, hero.subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary)
+            if top is .Song(t) && max_w >= 340.0 {
+                v.row("song-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    if max_w >= 440.0 {
+                        action_button(mut v, "play", "Play", .Some(.Play), true, Msg.PlayTrackId { id: t.id.clone() })
+                    }
+                    action_button(mut v, "save", "Save to playlist", .None, false, Msg.OpenPlaylistPicker { track_id: t.id.clone() })
+                    ytm.theme.row_menu_button(mut v, Msg.OpenTrackMenuId {
+                        track_id: t.id.clone(), origin: .List, index: 0u64, collection_id: "", x: 540.0, y: 260.0
+                    })
+                })
+            }
         })
     })
+    if top is .Song(t) { track_menu_input(mut v, t.id, .List, 0u64, "", .None) }
 }
 
 priv fn track_results(s: AppState, mut v: ui.View<Msg>, tracks: Vec<ytm.model.Track>, title: str) {

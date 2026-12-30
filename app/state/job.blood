@@ -6,6 +6,7 @@ pub enum Job {
     Search { seq: u64, query: str, session: Option<ytm.auth.Session> }
     ResolveStream { gen: u64, video_id: str, session: Option<ytm.auth.Session>, quality: ytm.model.AudioQuality, force: bool }
     Artwork { key: str }
+    PlaylistChoices { seq: u64, video_id: str, session: ytm.auth.Session }
     Library { seq: u64, session: ytm.auth.Session }
     Collection { seq: u64, id: str, session: Option<ytm.auth.Session> }
     TrackPage { token: str, session: Option<ytm.auth.Session> }

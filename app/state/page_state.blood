@@ -231,9 +231,14 @@ pub fn track_menu_state(s: AppState) -> ytm.views.menus.TrackMenuState {
         download = download_status_for(s, t.id)
     }
     let playlists: Vec<ytm.views.menus.PlaylistRef> = []
-    for i in 0..s.saved.len() {
-        if !(s.saved[i].kind is .Playlist) { continue }
-        playlists.push(ytm.views.menus.PlaylistRef { id: s.saved[i].id.clone(), title: s.saved[i].title.clone() })
+    if s.picker_choices is .Some(choices) {
+        for p in choices {
+            playlists.push(ytm.views.menus.PlaylistRef { id: p.id.clone(), title: p.title.clone() })
+        }
+    } else if !s.live {
+        for p in s.saved {
+            if p.kind is .Playlist { playlists.push(ytm.views.menus.PlaylistRef { id: p.id.clone(), title: p.title.clone() }) }
+        }
     }
     ytm.views.menus.TrackMenuState {
         open: open
@@ -247,6 +252,8 @@ pub fn track_menu_state(s: AppState) -> ytm.views.menus.TrackMenuState {
         x: x
         y: y
         highlighted: s.menu_highlighted
+        loading: s.picker_loading
+        picker_only: s.menu is .Some(target) && target.picker_only
         submenu_open: s.menu_submenu_open
         submenu_highlighted: s.menu_submenu_highlighted
     }

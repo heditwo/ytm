@@ -161,6 +161,9 @@ pub struct AppState {
     pub disliked_tracks: Set<str> = Set.new()
     pub menu: Option<MenuTarget> = .None
     pub menu_highlighted: Option<u64> = .None
+    pub picker_seq: u64 = 0u64
+    pub picker_loading: bool = false
+    pub picker_choices: Option<Vec<ytm.innertube.PlaylistChoice>> = .None
     pub menu_submenu_open: bool = false
     pub menu_submenu_highlighted: Option<u64> = .None
     pub autoplay_seq: u64 = 0

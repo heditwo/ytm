@@ -51,6 +51,8 @@ pub struct TrackMenuState {
     pub x: f32 = 0.0
     pub y: f32 = 0.0
     pub highlighted: Option<u64> = .None
+    pub loading: bool = false
+    pub picker_only: bool = false
     pub submenu_open: bool = false
     pub submenu_highlighted: Option<u64> = .None
 }
@@ -109,9 +111,9 @@ priv fn open_submenu(mut s: TrackMenuState) {
 }
 
 priv fn choose_playlist(mut s: TrackMenuState, index: u64) -> Option<TrackMenuIntent> {
+    if s.loading || index >= s.playlists.len() { return .None }
     close_menu(mut s)
     let Some(track) = s.track else { return .None }
-    if index >= s.playlists.len() { return .None }
     let playlist = s.playlists[index]
     .Some(.AddToPlaylist { playlist_id: playlist.id.clone(), title: playlist.title.clone(), track: track.clone() })
 }
@@ -187,17 +189,18 @@ priv fn highlighted_action(s: TrackMenuState) -> Option<MenuAction> {
 
 pub fn track_menu_update(mut s: TrackMenuState, move m: TrackMenuMsg) -> Option<TrackMenuIntent> {
     if !s.open { return .None }
+    if s.loading && (m is .Confirm || m is .NewPlaylist) { return .None }
     match m {
         .Confirm => return confirm(mut s)
         .Activate { action } => return activate(mut s, action)
         .ChoosePlaylist { index } => return choose_playlist(mut s, index)
         .NewPlaylist => return choose_new_playlist(mut s)
         .Dismiss => close_menu(mut s)
-        .Close => if s.submenu_open { close_submenu(mut s) } else { close_menu(mut s) }
+        .Close => if s.submenu_open && !s.picker_only { close_submenu(mut s) } else { close_menu(mut s) }
         .Up => step(mut s, false)
         .Down => step(mut s, true)
         .Right => if !s.submenu_open && highlighted_action(s) is .Some(action) && action is .AddToPlaylist { open_submenu(mut s) }
-        .Left => close_submenu(mut s)
+        .Left => if !s.picker_only { close_submenu(mut s) }
         .Hover { row } => {
             close_submenu(mut s)
             let rows = menu_rows(s)

@@ -118,7 +118,7 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
             let t = s.playback.queue[i]
             cover(mut v, s.images, "now-cover", t.cover, t.id, 52.0, false)
             v.col("now-info", info, |mut v| {
-                let width = w - 108.0
+                let width = if w >= 260.0 { w - 148.0 } else { w - 108.0 }
                 let _ = now_link(mut v, "now-title", t.title, title_font, pal.text, width, .Some(Msg.OpenSongDetails))
                 now_artists(mut v, t, width)
                 if t.album is .Some(album) {
@@ -127,6 +127,12 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
                 }
             })
             icon_button(mut v, "like", .Heart, 32.0, if current_liked(s) { pal.accent } else { pal.text_secondary }, Msg.ToggleLike)
+            if w >= 260.0 {
+                let y = v.vp().h - 64.0
+                icon_button(mut v, "now-menu", .More, 28.0, pal.text_secondary, Msg.OpenTrackMenuId {
+                    track_id: t.id.clone(), origin: .Queue, index: i, collection_id: "", x: w, y
+                })
+            }
         } else {
             cover(mut v, s.images, "now-cover", .None, "", 52.0, false)
             v.col("now-info", info, |mut v| {
@@ -135,6 +141,7 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
             })
         }
     })
+    if s.playback.index() is .Some(i) { track_menu_input(mut v, s.playback.queue[i].id, .Queue, i, "", .None) }
 }
 
 priv fn player_controls(s: AppState, mut v: ui.View<Msg>) {

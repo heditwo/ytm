@@ -55,6 +55,7 @@ pub enum Msg {
     HomeMore { seq: u64, shelves: Vec<ytm.model.Shelf> }
     SearchFilled { seq: u64, filter: SearchFilter, results: ytm.model.SearchResults }
     CollectionFailed { seq: u64, id: str, message: str }
+    PlaylistChoicesLoaded { seq: u64, choices: Option<Vec<ytm.innertube.PlaylistChoice>> }
     LibraryLoaded { seq: u64, playlists: Vec<ytm.model.Collection> }
     LibraryFailed { seq: u64, message: str }
     PlayCollectionAt { index: u64 }
@@ -121,6 +122,7 @@ pub enum Msg {
     OpenTrackMenu { track: ytm.model.Track, origin: TrackOrigin, index: u64, collection_id: str, x: f32, y: f32 }
     OpenTrackMenuId { track_id: str, origin: TrackOrigin, index: u64, collection_id: str, x: f32, y: f32 }
     CloseTrackMenu
+    OpenPlaylistPicker { track_id: str }
     ToggleMenuSubmenu
     PlayNext { track: ytm.model.Track }
     AddToQueue { track: ytm.model.Track }

@@ -57,6 +57,10 @@ priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
         Job.Autoplay { seq, video_id, session } => run_autoplay(seq, video_id, session, results),
         Job.Artwork { key } => run_artwork(key, results),
 
+        Job.PlaylistChoices { seq, video_id, session } => {
+            let choices: Option<Vec<ytm.innertube.PlaylistChoice>> = try { .Some(ytm.innertube.playlist_choices(session, video_id)?) } catch { _ => .None }
+            tell(results, Msg.PlaylistChoicesLoaded { seq, choices })
+        },
         Job.Library { seq, session } => run_library(seq, session, results),
         Job.LibraryData { seq, session } => run_library_data(seq, session, results),
         Job.LibraryLocal { seq } => run_library_local(seq, results),

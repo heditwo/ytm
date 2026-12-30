@@ -124,7 +124,7 @@ priv fn submenu_size(mut v: ui.View<TrackMenuMsg>, rows: Vec<SubRow>) -> (f32, f
             .Separator => h += MENU_SEP_H
         }
     }
-    (std.f32.max(widest + MENU_TEXT_PAD, MENU_MIN_W), h)
+    (std.f32.clamp(widest + MENU_TEXT_PAD, MENU_MIN_W, MENU_MAX_W), h)
 }
 
 /// Top of the "Add to playlist" row, measured from the first row.
@@ -162,13 +162,18 @@ priv fn item_row(mut v: ui.View<TrackMenuMsg>, key: str, label: str, active: boo
         ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW_H }, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center, style: st },
         msg,
         |mut v| {
-            ytm.theme.label(mut v, label, menu_font(), pal.text)
+            ytm.theme.fitted_label(mut v, label, menu_font(), pal.text, MENU_MAX_W - MENU_TEXT_PAD)
             if submenu {
                 v.spacer("grow", .Fill, .Fixed { pt: 0.0 })
                 ytm.theme.label(mut v, "›", ytm.theme.font(14.0, 500u16), pal.text_secondary)
             }
         },
     )
+    if submenu {
+        v.on_hover(|move ev: ui.HoverEvent| -> Option<TrackMenuMsg> {
+            if ev.kind is .Enter { .Some(.Activate { action: .AddToPlaylist }) } else { .None }
+        })
+    }
 }
 
 priv fn panel(mut v: ui.View<TrackMenuMsg>, key: str, place: Placement, size: (f32, f32), rows: |mut ui.View<TrackMenuMsg>| -> ()) {
@@ -212,6 +217,7 @@ pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport
         v.key(.Enter, ui.Mods {}, .Confirm)
         v.key(.Left, ui.Mods {}, .Left)
         v.key(.Right, ui.Mods {}, .Right)
+        if s.picker_only { return }
         panel(mut v, "track-menu", place, (w, h), |mut v| {
             for i in 0..rows.len() {
                 match rows[i] {
@@ -225,18 +231,31 @@ pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport
     })
     if !s.submenu_open { return }
     let sub_rows = submenu_rows(s)
-    let (sub_w, sub_h) = submenu_size(mut v, sub_rows)
-    let sub_place = place_submenu(place.x, place.y + MENU_PAD + submenu_row_top(rows), w, sub_w, sub_h, vw, vh, MENU_MARGIN)
+    let (sub_w, content_h) = submenu_size(mut v, sub_rows)
+    let sub_h = std.f32.min(content_h, vh - 2.0 * MENU_MARGIN)
+    let sub_place = if s.picker_only {
+        place_menu((vw - sub_w) * 0.5, (vh - sub_h) * 0.5, sub_w, sub_h, vw, vh, MENU_MARGIN)
+    } else {
+        place_submenu(place.x, place.y + MENU_PAD + submenu_row_top(rows), w, sub_w, sub_h, vw, vh, MENU_MARGIN)
+    }
     v.stack("submenu-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
         panel(mut v, "track-submenu", sub_place, (sub_w, sub_h), |mut v| {
-            for i in 0..sub_rows.len() {
-                let active = s.submenu_highlighted == .Some(i)
-                match sub_rows[i] {
-                    .Separator => separator_row(mut v, "track-submenu-sep-$i")
-                    .Playlist { index, title } => item_row(mut v, "track-submenu-row-$i", title, active, false, .ChoosePlaylist { index })
-                    .NewPlaylist => item_row(mut v, "track-submenu-row-$i", NEW_PLAYLIST, active, false, .NewPlaylist)
-                }
+            if s.loading {
+                ytm.theme.label(mut v, "Loading playlists…", menu_font(), ytm.theme.palette().text_secondary)
+                return
             }
+            v.scroll("playlist-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+                v.col("playlist-rows", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                    for i in 0..sub_rows.len() {
+                        let active = s.submenu_highlighted == .Some(i)
+                        match sub_rows[i] {
+                            .Separator => separator_row(mut v, "track-submenu-sep-$i")
+                            .Playlist { index, title } => item_row(mut v, "track-submenu-row-$i", title, active, false, .ChoosePlaylist { index })
+                            .NewPlaylist => item_row(mut v, "track-submenu-row-$i", NEW_PLAYLIST, active, false, .NewPlaylist)
+                        }
+                    }
+                })
+            })
         })
     })
 }
