@@ -50,22 +50,11 @@ priv fn header_brand(mut v: ui.View<Msg>, focused: bool) {
     let ink = if focused { pal.text } else { ui.Color.from_rgb(0x8C8D8Fu32, 1.0) }
     v.row("brand", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
         let logo_st = v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(0xF41659u32, 1.0))
-            radius: 7.0
-            corners: .Rounded
             opacity: if focused { 1.0 } else { 0.72 }
         })
         v.stack("brand-logo", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: logo_st }, |mut v| {
-            ytm.theme.brand_tile(mut v, "brand-tile", 24.0, 7.0)
-            let white = ui.Color.from_rgb(0xFFFFFFu32, 1.0)
-            let bar = v.style(ui.Style { bg: .Some(white), radius: 1.25, corners: .Rounded })
-            v.row("brand-wave", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(3.5, 0.0), gap: 1.5, align: .Center }, |mut v| {
-                v.rect("short", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 8.0 }, style: bar })
-                v.rect("tall", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 15.0 }, style: bar })
-            })
-            v.row("brand-play", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }, |mut v| {
-                ytm.icons.draw(mut v, "brand-glyph", .Play, 14.0, white)
-            })
+            ytm.icons.draw(mut v, "brand-disc", .BrandDisc, 24.0, ui.Color.from_rgb(0xFF0033u32, 1.0))
+            ytm.icons.draw(mut v, "brand-glyph", .Brand, 24.0, ui.Color.from_rgb(0xFFFFFFu32, 1.0))
         })
         ytm.theme.label(mut v, "YouTube Music", ytm.theme.font(15.5, 650u16), ink)
     })

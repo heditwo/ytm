@@ -2,6 +2,7 @@
 """Build the icon map and one horizontal strip of alpha masks per pixel size."""
 from pathlib import Path
 import subprocess
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets/lucide"
@@ -12,6 +13,7 @@ ICONS = {
     "Pause": "pause", "Prev": "skip-back", "Next": "skip-forward", "Shuffle": "shuffle",
     "Repeat": "repeat", "RepeatOne": "repeat-1", "VolumeHigh": "volume-2",
     "VolumeLow": "volume-1", "VolumeMuted": "volume-x", "Note": "music-2", "More": "ellipsis",
+    "Brand": "ytm", "BrandDisc": "ytm-disc",
 }
 MAX_SIZE = 64
 
@@ -19,7 +21,13 @@ MAX_SIZE = 64
 def strip():
     parts = []
     for i, name in enumerate(ICONS.values()):
-        svg = (ASSETS / f"{name}.svg").read_text()
+        if name in ("ytm", "ytm-disc"):
+            icon = ET.parse(ROOT / "assets/icon/ytm.svg")
+            layer = "g" if name == "ytm" else "circle"
+            mark = icon.find(f"{{http://www.w3.org/2000/svg}}{layer}")
+            svg = f'<svg width="24" height="24">{ET.tostring(mark, encoding="unicode")}</svg>'
+        else:
+            svg = (ASSETS / f"{name}.svg").read_text()
         svg = svg[svg.index("<svg"):]
         if name in ("play", "pause", "skip-back", "skip-forward"):
             svg = svg.replace('fill="none"', 'fill="currentColor"').replace('stroke-width="2"', 'stroke-width="1"')

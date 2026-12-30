@@ -14,3 +14,37 @@ test "on Windows the header is the titlebar: controls keep clear of the caption 
     assert back.x + back.w < search.x && search.x + search.w < trailing.x
     assert trailing.x + trailing.w <= 1120.0 - 138.0
 }
+
+test "header logo shows a white ring and a separate play symbol" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(640.0, 52.0, "header", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        let state = fixtures.demo_scene()
+        state.window_focused = true
+        let sc = ui.Scene.new<Msg>(640.0, 52.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, state, mut sh, |s, mut v| header(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        let size = 640u64 * 52u64 * 4u64
+        let px = std.buf.filled<u8>(size, 0u8)
+        let dst: [u8] = std.buf.slice_mut<u8>(mut px, 0u64, size)
+        assert sh.read_pixels(mut dst) == size
+        let top = (14u64 * 640u64 + 42u64) * 4u64
+        let bottom = (37u64 * 640u64 + 42u64) * 4u64
+        for y in 0..12u64 {
+            for channel in 0..3u64 {
+                let a = px[top + y * 2560u64 + channel].to_f32()
+                let b = px[bottom - y * 2560u64 + channel].to_f32()
+                assert a - b < 8.0 && b - a < 8.0
+            }
+        }
+        let center = (25u64 * 640u64 + 30u64) * 4u64
+        for x in [3u64, 12u64, 20u64] {
+            assert px[center + x * 4u64 + 1u64] > 145u8
+        }
+        for x in [1u64, 7u64, 18u64, 22u64] {
+            assert px[center + x * 4u64 + 1u64] < 100u8
+        }
+    }
+}

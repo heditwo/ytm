@@ -69,6 +69,8 @@ To add an icon, copy its SVG into that folder and add its name to `ICONS` in
 and ImageMagick 7. Keep both generated files: `theme/icon_set.blood` and
 `assets/lucide/masks.bin`.
 
+The header uses the disc and white group from `assets/icon/ytm.svg`. Run `tools/render-lucide.py` and `tools/render-icons.sh` after you change the logo.
+
 The generator fills the playback icons and renders each strip at four times
 its target size. It then reduces the strip to an 8-bit alpha mask. The first
 two bytes of `masks.bin` give the number of columns and the maximum size.

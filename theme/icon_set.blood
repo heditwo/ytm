@@ -25,6 +25,8 @@ pub enum Icon {
     VolumeMuted
     Note
     More
+    Brand
+    BrandDisc
 }
 
 fn slot(icon: Icon) -> u32 {
@@ -51,5 +53,7 @@ fn slot(icon: Icon) -> u32 {
         Icon.VolumeMuted => 19u32,
         Icon.Note => 20u32,
         Icon.More => 21u32,
+        Icon.Brand => 22u32,
+        Icon.BrandDisc => 23u32,
     }
 }

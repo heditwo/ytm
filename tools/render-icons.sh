@@ -1,16 +1,12 @@
 #!/usr/bin/env bash
-# Renders assets/icon/*.svg into ytm.ico (16-24 px from ytm-small.svg, 32-128 px from ytm.svg,
-# 256 px PNG) and ytm-256.png. Run after changing an SVG. Needs rsvg-convert and ImageMagick.
+# Render the desktop icon at each Windows size and save the 256 px PNG.
 set -euo pipefail
 
 icons=$(cd "$(dirname "$0")/../assets/icon" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-for size in 16 24; do
-    rsvg-convert -w "$size" -h "$size" "$icons/ytm-small.svg" -o "$work/$size.png"
-done
-for size in 32 48 64 128 256; do
+for size in 16 24 32 48 64 128 256; do
     rsvg-convert -w "$size" -h "$size" "$icons/ytm.svg" -o "$work/$size.png"
 done
 # 256 px goes in as PNG, as Windows expects; smaller sizes as bitmaps.
