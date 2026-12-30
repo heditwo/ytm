@@ -169,6 +169,7 @@ pub struct AppState {
     pub autoplay_seq: u64 = 0
     pub autoplay_loading: bool = false
     pub recorded_play_id: str = ""
+    pub profile: Option<ytm.innertube.AccountProfile> = .None
     pub account: AccountLookup = AccountLookup {}
     /// Messages of the parts that could not load, by `Part.key`.
     pub load_errors: Map<str, str> = Map.new()

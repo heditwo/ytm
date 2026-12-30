@@ -188,6 +188,12 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.SessionUpdated { sent, session } => on_session_updated(mut s, sent, session),
         Msg.SessionRejected { sent, job } => on_session_rejected(mut s, sent, move job),
         Msg.Renewed { generation, outcome } => on_renewed(mut s, generation, move outcome),
+        Msg.ProfileLoaded { seq, profile } => {
+            if s.signed_in && seq == s.account.seq {
+                s.account.profile_loading = false
+                s.profile = move profile
+            }
+        },
         Msg.AccountFound { seq, account } => on_account_found(mut s, seq, account),
         Msg.Retry { part } => on_retry(mut s, part),
         Msg.SignInFailed { message } => on_sign_in_failed(mut s, move message),

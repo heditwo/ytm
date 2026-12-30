@@ -21,7 +21,8 @@ fn on_nav(mut s: AppState, page: Page) {
         }
         .Recent => request_recent(mut s),
         .Liked => request_liked(mut s),
-        .Downloads | .Settings | .Collection | .Artist | .Genre => (),
+        .Settings => request_profile(mut s),
+        .Downloads | .Collection | .Artist | .Genre => (),
     }
 }
 
@@ -60,6 +61,7 @@ fn push_history(mut s: AppState) {
 fn restore_history(mut s: AppState) {
     let popped = s.history.pop() catch { NotFound {} => return }
     s.page = popped.page
+    request_profile(mut s)
     s.query = popped.query
     s.results = popped.results
     s.search_loaded = popped.search_loaded

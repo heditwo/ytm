@@ -3,6 +3,7 @@ namespace ytm
 @derive(Copy)
 pub struct AccountLookup {
     pub seq: u64 = 0u64
+    pub profile_loading: bool = false
     pub running: bool = false
     pub attempts: u32 = 0u32
     /// When to ask again; 0 for never.

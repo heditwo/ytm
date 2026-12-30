@@ -75,6 +75,7 @@ pub fn seek_hover_scene() -> ytm.AppState {
 
 pub fn settings_scene() -> ytm.AppState {
     let st = signed_in_on(.Settings, playing(daft_linked_tracks(), 1u64))
+    st.profile = .Some(ytm.innertube.AccountProfile { name: "Alex Morgan", handle: "@alexmorgan" })
     st.playback.crossfade_seconds = 4.0
     st.audio_quality = .High
     st.cache_limit_bytes = 2147483648u64

@@ -37,6 +37,7 @@ priv fn run_job(move job: Job, lanes: Lanes) needs { LaneNeeds } {
     let results = lanes.results
     match move job {
         Job.ReloadAuth => run_reload_auth(results),
+        Job.LoadProfile { seq, session } => tell(results, Msg.ProfileLoaded { seq, profile: ytm.innertube.account_profile(session) }),
         Job.FindAccount { seq, session } => run_find_account(seq, session, results),
         Job.RenewSession { session } => run_renew(session, results),
         Job.SaveSession { session } => run_save_session(session),

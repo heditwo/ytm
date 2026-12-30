@@ -79,6 +79,10 @@ pub struct State {
     pub clearing: bool = false
     pub notice: str = ""
     pub signed_in: bool = true
+    pub profile_loading: bool = false
+    pub account_name: str = ""
+    pub account_handle: str = ""
+    pub account_photo: Option<ui.ImageId> = .None
     pub signing_in: bool = false
 }
 

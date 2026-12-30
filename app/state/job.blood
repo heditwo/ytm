@@ -46,6 +46,7 @@ pub enum Job {
     Edit { edit: LibraryEdit, epoch: u64, session: ytm.auth.Session }
     LikedFirst { seq: u64, session: ytm.auth.Session }
     LikedCache
+    LoadProfile { seq: u64, session: ytm.auth.Session }
     FindAccount { seq: u64, session: ytm.auth.Session }
     ReportStarted { seq: u64, id: str, tracking: Option<ytm.innertube.Tracking>, session: ytm.auth.Session }
     ReportStopped { play: StoppedPlay, session: ytm.auth.Session }

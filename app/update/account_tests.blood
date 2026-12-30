@@ -128,3 +128,38 @@ test "after a dead session the app shows the signed-out home page" {
     assert job_names(jobs_after(mut s, 10u64)) == ["home:out"]
     assert job_names(jobs_after(mut s, 1_000_000u64)).is_empty()
 }
+
+test "settings waits for the active channel and clears its profile on sign-out" {
+    let s = first_launch()
+    s.jobs.clear()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Nav { page: .Settings }, mut cmds)
+    assert s.jobs.is_empty()
+    account_reply(mut s, .Some(second_account()))
+    assert s.jobs.len() == 1u64
+    assert s.jobs[0] is .LoadProfile { session, .. } && session.page_id == .Some("77")
+    let seq = s.account.seq
+    let before = art_view(s)
+    let profile = ytm.innertube.AccountProfile { name: "Alex Morgan", handle: "@alex", photo: .Some("photo") }
+    on(mut s, Msg.ProfileLoaded { seq, profile: .Some(profile.clone()) }, mut cmds)
+    let shown = settings_state(s)
+    assert shown.account_name == "Alex Morgan" && shown.account_handle == "@alex"
+    assert !shown.profile_loading && art_view(s) != before
+    assert wanted_covers(s).contains("r:photo")
+    on(mut s, Msg.SignOut, mut cmds)
+    on(mut s, Msg.ProfileLoaded { seq, profile: .Some(profile) }, mut cmds)
+    assert s.profile is .None && settings_state(s).account_name.is_empty()
+    assert !wanted_covers(s).contains("r:photo")
+}
+
+test "settings can retry an unavailable profile without signing out" {
+    let s = AppState { live: true, signed_in: true, session: .Some(ytm.auth.with_account_of(cookies_only(), second_account())) }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Nav { page: .Settings }, mut cmds)
+    on(mut s, Msg.Nav { page: .Settings }, mut cmds)
+    assert s.jobs.len() == 1u64 && settings_state(s).profile_loading
+    on(mut s, Msg.ProfileLoaded { seq: s.account.seq, profile: .None }, mut cmds)
+    assert s.signed_in && !settings_state(s).profile_loading
+    on(mut s, Msg.Nav { page: .Settings }, mut cmds)
+    assert s.jobs.len() == 2u64
+}

@@ -1,0 +1,32 @@
+namespace ytm.innertube
+
+@derive(Eq)
+pub struct AccountProfile {
+    pub name: str
+    pub handle: str = ""
+    pub photo: Option<str> = .None
+}
+
+priv fn read_account_profile(root: std.json.Pull) -> Option<AccountProfile> fails { std.json.Bad } {
+    let .Some(actions) = field(root, "actions")? else { return .None }
+    let inside = false
+    while next_item(mut actions, mut inside)? {
+        // Other entries can name channels that the user can switch to.
+        let .Some(header) = path_in(actions, ["openPopupAction", "popup", "multiPageMenuRenderer", "header", "activeAccountHeaderRenderer"])? else { continue }
+        let name = text_in(header, "accountName")?
+        let handle = text_in(header, "channelHandle")?
+        if name.is_empty() && handle.is_empty() { continue }
+        let photo: Option<str> = if field(header, "accountPhoto")? is .Some(p) {
+            let cursor = p
+            read_cover(mut cursor, 96u64)?
+        } else { .None }
+        return .Some(AccountProfile { name, handle, photo })
+    }
+    .None
+}
+
+pub fn account_profile(session: ytm.auth.Session) -> Option<AccountProfile> needs { http.Client, std.sys.Clock } {
+    let reply = send("account/account_menu", request_body(.None, []), .Some(session.clone())) catch { _ => return .None }
+    if reply.meta.logged_in is .Some(false) { return .None }
+    try { read_account_profile(json_root(reply.text)?)? } catch { _ => .None }
+}

@@ -168,6 +168,7 @@ pub enum Msg {
     SessionUpdated { sent: ytm.auth.Session, session: ytm.auth.Session }
     SessionRejected { sent: ytm.auth.Session, job: Job }
     Renewed { generation: u64, outcome: RenewalResult }
+    ProfileLoaded { seq: u64, profile: Option<ytm.innertube.AccountProfile> }
     AccountFound { seq: u64, account: Option<ytm.auth.Account> }
     Retry { part: Part }
     SignInFailed { message: str }

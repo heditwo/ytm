@@ -16,6 +16,7 @@ pub struct ArtView {
     section: LibrarySection = .Playlists
     sort: LibrarySort = .Recent
     library_step: u64 = 0u64
+    profile_seq: u64 = 0u64
     found: u64 = 0u64
     seqs: [u64; 8] = [0u64; 8]
     lens: [u64; 10] = [0u64; 10]

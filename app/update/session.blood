@@ -128,6 +128,7 @@ priv fn invalidate_session_state(mut s: AppState, stop_player: bool) {
     s.feeds_loading.clear()
     reset_edits(mut s)
     reset_play_reports(mut s)
+    s.profile = .None
     s.account = AccountLookup { seq: s.account.seq + 1u64 }
     s.load_errors.clear()
     s.saved_loaded = false

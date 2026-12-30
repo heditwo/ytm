@@ -15,13 +15,15 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
                 },
                 |mut v| {
                     ytm.theme.label(mut v, "Settings", ytm.theme.font(22.0, 700u16), pal.text)
-                    playback_section(s, mut v, w - 80.0)
-                    sleep_section(s, mut v)
-                    integrations_section(s, mut v)
-                    storage_section(s, mut v)
                     account_section(s, mut v)
-                    about_section(mut v)
-                    updates_section(s, mut v)
+                    playback_section(s, mut v, w - 80.0)
+                    section(mut v, "section-app", "App", |mut v| {
+                        storage_row(s, mut v)
+                        separator(mut v, "sep-storage")
+                        update_rows(s, mut v)
+                        separator(mut v, "sep-about")
+                        about_row(mut v)
+                    })
                 },
             )
         })
@@ -52,6 +54,13 @@ priv fn playback_section(s: State, mut v: ui.View<Msg>, width: f32) {
         })
         separator(mut v, "sep-playback-2")
         toggle_row(mut v, "setting-normalize", "Normalize volume", "Apply YouTube's loudness gain so tracks play at a similar level.", s.normalize_volume, Msg.ToggleNormalize)
+        separator(mut v, "sep-sleep")
+        v.col("setting-sleep", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 13.0), gap: 8.0 }, |mut v| {
+            ytm.theme.label(mut v, "Sleep timer", body_font(), pal.text)
+            paragraph(mut v, "sleep-desc", "Fades the volume out over 10 seconds, then pauses playback.", label_font(), pal.text_secondary)
+            sleep_segments(mut v, s.sleep_mode_index)
+            if !s.sleep_status.is_empty() { ytm.theme.label(mut v, s.sleep_status, label_font(), pal.accent) }
+        })
     })
 }
 
@@ -74,38 +83,17 @@ priv fn audio_details(s: State, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn sleep_section(s: State, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
-    section(mut v, "section-sleep", "Sleep timer", |mut v| {
-        v.col("setting-sleep", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 13.0), gap: 8.0 }, |mut v| {
-            paragraph(mut v, "sleep-desc", "Fades the volume out over 10 seconds, then pauses playback.", label_font(), pal.text_secondary)
-            sleep_segments(mut v, s.sleep_mode_index)
-            if !s.sleep_status.is_empty() { ytm.theme.label(mut v, s.sleep_status, label_font(), pal.accent) }
-        })
-    })
-}
-
-priv fn integrations_section(s: State, mut v: ui.View<Msg>) {
-    section(mut v, "section-integrations", "Integrations", |mut v| {
-        toggle_row(mut v, "setting-discord", "Show on Discord", "Show the playing track on your Discord profile.", s.discord_presence, Msg.ToggleDiscord)
-        separator(mut v, "sep-integrations-1")
-        toggle_row(mut v, "setting-history", "YouTube history", "Save plays to YouTube history", s.report_history, Msg.ToggleReportHistory)
-    })
-}
-
-priv fn storage_section(s: State, mut v: ui.View<Msg>) {
+priv fn storage_row(s: State, mut v: ui.View<Msg>) {
     let pal = ytm.theme.palette()
     let usage = if s.cache_loaded { "${human_bytes(s.cache_bytes)} of ${human_bytes(s.cache_limit_bytes)}" } else { "Loading…" }
-    section(mut v, "section-storage", "Storage", |mut v| {
-        v.col("setting-cache", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
-            name_and_value(mut v, "cache-head", "Audio cache", usage)
-            paragraph(mut v, "cache-desc", "Played tracks, oldest removed first", label_font(), pal.text_secondary)
-            segments(mut v, "cache-segments", CAP_LABELS, cache_cap_index(s.cache_limit_bytes), |i| Msg.PickCacheLimit { index: i })
-            v.row("cache-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                button(mut v, "clear-cache-button", if s.clearing { "Clearing…" } else { "Clear cache" }, .Outline, s.clearing, Msg.ClearCache)
-                button(mut v, "open-data-folder-button", "Open data folder", .Ghost, false, Msg.OpenDataFolder)
-                if !s.notice.is_empty() { paragraph(mut v, "cache-notice", s.notice, label_font(), pal.accent) }
-            })
+    v.col("setting-cache", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
+        name_and_value(mut v, "cache-head", "Audio cache", usage)
+        paragraph(mut v, "cache-desc", "Played tracks, oldest removed first", label_font(), pal.text_secondary)
+        segments(mut v, "cache-segments", CAP_LABELS, cache_cap_index(s.cache_limit_bytes), |i| Msg.PickCacheLimit { index: i })
+        v.row("cache-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            button(mut v, "clear-cache-button", if s.clearing { "Clearing…" } else { "Clear cache" }, .Outline, s.clearing, Msg.ClearCache)
+            button(mut v, "open-data-folder-button", "Open data folder", .Ghost, false, Msg.OpenDataFolder)
+            if !s.notice.is_empty() { paragraph(mut v, "cache-notice", s.notice, label_font(), pal.accent) }
         })
     })
 }
@@ -113,16 +101,25 @@ priv fn storage_section(s: State, mut v: ui.View<Msg>) {
 priv fn account_section(s: State, mut v: ui.View<Msg>) {
     let pal = ytm.theme.palette()
     let (title, desc) = if s.signed_in {
-        ("Signed in", "")
+        if !s.account_name.is_empty() {
+            (s.account_name.clone(), s.account_handle.clone())
+        } else if !s.account_handle.is_empty() {
+            (s.account_handle.clone(), "Signed in")
+        } else {
+            ("Signed in", if s.profile_loading { "Loading account…" } else { "Account details unavailable" })
+        }
     } else if s.signing_in {
         ("Signing in…", "Finish sign-in in the Google window")
     } else {
         ("Not signed in", "Sign in to see liked songs")
     }
-    section(mut v, "section-account", "Account", |mut v| {
+    section(mut v, "section-account", "Account & activity", |mut v| {
         v.row("setting-account", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 14.0, align: .Center }, |mut v| {
+            if s.signed_in && s.account_photo is .Some(_) {
+                ytm.theme.cover(mut v, "profile-photo", s.account_photo, pal.control_off, 40.0, 20.0, true)
+            }
             v.col("text", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
-                paragraph(mut v, "title", title, body_font(), pal.text)
+                paragraph(mut v, "title", title, ytm.theme.font(14.0, 600u16), pal.text)
                 if !desc.is_empty() { paragraph(mut v, "desc", desc, label_font(), pal.text_secondary) }
             })
             if s.signed_in {
@@ -131,46 +128,41 @@ priv fn account_section(s: State, mut v: ui.View<Msg>) {
                 button(mut v, "settings-sign-in", "Sign in", .Contrast, s.signing_in, Msg.SignIn)
             }
         })
+        separator(mut v, "sep-history")
+        toggle_row(mut v, "setting-history", "Save plays to YouTube history", "", s.report_history, Msg.ToggleReportHistory)
+        separator(mut v, "sep-discord")
+        toggle_row(mut v, "setting-discord", "Show the current song on Discord", "", s.discord_presence, Msg.ToggleDiscord)
     })
 }
 
-priv fn about_section(mut v: ui.View<Msg>) {
+priv fn about_row(mut v: ui.View<Msg>) {
     let pal = ytm.theme.palette()
-    section(mut v, "section-about", "About", |mut v| {
-        v.col("setting-about", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 6.0 }, |mut v| {
-            name_and_value(mut v, "about-head", "YouTube Music", "ytm ${ytm.model.VERSION}")
-            paragraph(mut v, "about-desc", "Native YouTube Music client", label_font(), pal.text_secondary)
-            v.row("about-links", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }, |mut v| {
-                link(mut v, "link-repo", "GitHub", Msg.OpenRepo)
-                link(mut v, "link-issues", "Report an issue", Msg.OpenIssues)
-                button(mut v, "open-log-button", "Open log", .Ghost, false, Msg.OpenLog)
-                ytm.theme.label(mut v, "GPL-3.0-only", label_font(), pal.text_secondary)
-            })
+    v.col("setting-about", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 6.0 }, |mut v| {
+        name_and_value(mut v, "about-head", "YouTube Music", "ytm ${ytm.model.VERSION}")
+        v.row("about-links", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }, |mut v| {
+            link(mut v, "link-repo", "GitHub", Msg.OpenRepo)
+            link(mut v, "link-issues", "Report an issue", Msg.OpenIssues)
+            button(mut v, "open-log-button", "Open log", .Ghost, false, Msg.OpenLog)
+            ytm.theme.label(mut v, "GPL-3.0-only", label_font(), pal.text_secondary)
         })
     })
 }
 
-priv fn updates_section(s: State, mut v: ui.View<Msg>) {
-    section(mut v, "section-updates", "Updates", |mut v| {
-        v.col("setting-update-version", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0) }, |mut v| {
-            name_and_value(mut v, "version", "Version", "v${ytm.model.VERSION}")
+priv fn update_rows(s: State, mut v: ui.View<Msg>) {
+    toggle_row(mut v, "setting-auto-update", "Auto-update", "", s.auto_update, Msg.ToggleAutoUpdate)
+    separator(mut v, "sep-update-status")
+    v.col("setting-updates", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
+        v.row("update-status-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            paragraph(mut v, "update-status", update_status(s), label_font(), update_status_color(s.update))
+            match s.update {
+                .Ready { .. } => button(mut v, "update-restart-button", "Restart", .Contrast, false, Msg.RestartUpdate)
+                .Available { .. } => button(mut v, "update-install-button", "Install", .Contrast, false, Msg.InstallUpdate)
+                _ => {}
+            }
         })
-        separator(mut v, "sep-updates-1")
-        toggle_row(mut v, "setting-auto-update", "Auto-update", "", s.auto_update, Msg.ToggleAutoUpdate)
-        separator(mut v, "sep-updates-2")
-        v.col("setting-updates", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }, |mut v| {
-            v.row("update-status-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                paragraph(mut v, "update-status", update_status(s), label_font(), update_status_color(s.update))
-                match s.update {
-                    .Ready { .. } => button(mut v, "update-restart-button", "Restart", .Contrast, false, Msg.RestartUpdate)
-                    .Available { .. } => button(mut v, "update-install-button", "Install", .Contrast, false, Msg.InstallUpdate)
-                    _ => {}
-                }
-            })
-            v.row("update-actions", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
-                button(mut v, "update-check-now", "Check for updates", .Outline, update_busy(s), Msg.CheckUpdate)
-                link(mut v, "update-release-notes", "Release notes", Msg.OpenReleaseNotes)
-            })
+        v.row("update-actions", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+            button(mut v, "update-check-now", "Check for updates", .Outline, update_busy(s), Msg.CheckUpdate)
+            link(mut v, "update-release-notes", "Release notes", Msg.OpenReleaseNotes)
         })
     })
 }

@@ -118,7 +118,8 @@ pub fn settings_state(s: AppState) -> ytm.views.settings.State {
         .NotifyOnly { version, .. } => .NotifyOnly { version: version.clone() }
         .Error { message } => .Error { message: message.clone() }
     }
-    ytm.views.settings.State {
+    let state = ytm.views.settings.State {
+        profile_loading: s.account.profile_loading || s.account.running
         audio_details_open: s.audio_details_open
         has_audio: !s.player_loaded_id.is_empty() && !s.stopped
         paused: s.playback.paused
@@ -142,6 +143,12 @@ pub fn settings_state(s: AppState) -> ytm.views.settings.State {
         signed_in: s.signed_in
         signing_in: s.signing_in
     }
+    if s.signed_in && s.profile is .Some(profile) {
+        state.account_name = profile.name.clone()
+        state.account_handle = profile.handle.clone()
+        state.account_photo = ytm.theme.loaded_cover(s.images, "r:", profile.photo)
+    }
+    state
 }
 
 pub fn lyrics_state(s: AppState) -> ytm.views.lyrics.State {

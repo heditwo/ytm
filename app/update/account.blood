@@ -10,9 +10,20 @@ priv const ACCOUNT_RETRY_MAX_MS: u64 = 300_000u64
 /// Call after the session changed and before its first requests.
 fn start_account_lookup(mut s: AppState) {
     s.account = AccountLookup { seq: s.account.seq + 1u64 }
-    if !s.live || !s.signed_in || account_known(s) { return }
+    s.profile = .None
+    if !s.live || !s.signed_in { return }
+    if account_known(s) { request_profile(mut s); return }
     s.account.hold_until_ms = s.now_ms + ACCOUNT_HOLD_MS
     ask_account(mut s)
+}
+
+// Wait for the account index so Settings cannot show the browser's default channel by mistake.
+fn request_profile(mut s: AppState) {
+    if !s.live || !s.signed_in || !(s.page is .Settings) || !account_known(s) { return }
+    if s.account.profile_loading || s.profile is .Some(_) { return }
+    let .Some(session) = s.session.clone() else { return }
+    s.account.profile_loading = true
+    s.jobs.push(Job.LoadProfile { seq: s.account.seq, session })
 }
 
 priv fn ask_account(mut s: AppState) {
@@ -47,6 +58,7 @@ fn on_account_found(mut s: AppState, seq: u64, account: Option<ytm.auth.Account>
     let first = found.auth_user == "0" && found.page_id is .None
     if s.account.guessed && !first { reload_for_account(mut s) }
     s.account.guessed = false
+    request_profile(mut s)
     send_next_edit(mut s)
 }
 
