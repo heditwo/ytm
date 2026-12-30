@@ -1,0 +1,36 @@
+namespace ytm.theme
+
+fn default_theme() -> Theme {
+    let colors = Palette {
+        bg: ui.Color.from_rgb(0x121314u32, 1.0)
+        card: ui.Color.from_rgb(0x1C1D20u32, 1.0)
+        card_border: ui.Color.from_rgb(0x27292Bu32, 1.0)
+        text: ui.Color.from_rgb(0xEFF0F2u32, 1.0)
+        text_secondary: ui.Color.from_rgb(0xA2A5AAu32, 1.0)
+        separator: ui.Color.from_rgb(0x28292Cu32, 1.0)
+        control_track: ui.Color.from_rgb(0x27282Bu32, 1.0)
+        control_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
+        hover: ui.Color.from_rgb(0x2A2B2Eu32, 1.0)
+        press: ui.Color.from_rgb(0x323336u32, 1.0)
+        active: ui.Color.from_rgb(0x303033u32, 1.0)
+        switch_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
+        accent: ui.Color.from_rgb(0x4392F7u32, 1.0)
+        knob: ui.Color.from_rgb(0xFBFBFBu32, 1.0)
+        play_fill: ui.Color.from_rgb(0xEFF0F2u32, 1.0)
+        play_icon: ui.Color.from_rgb(0x121314u32, 1.0)
+        active_lyric: ui.Color.from_rgb(0xEFF0F2u32, 1.0)
+        switch_on: ui.Color.from_rgb(0x509AF8u32, 1.0)
+        segments: ui.Color.from_rgb(0x1B1C1Eu32, 1.0)
+        segments_border: ui.Color.from_rgb(0x333437u32, 1.0)
+        choice_border: ui.Color.from_rgb(0x505152u32, 1.0)
+        choice_text: ui.Color.from_rgb(0xA9ABADu32, 1.0)
+        slider_track: ui.Color.from_rgb(0x242426u32, 1.0)
+        outline: ui.Color.from_rgb(0x2E2F32u32, 1.0)
+        contrast_hover: ui.Color.from_rgb(0xF8F9FAu32, 1.0)
+        contrast_press: ui.Color.from_rgb(0xD6D8DBu32, 1.0)
+        error: ui.Color.from_rgb(0xFF6B6Bu32, 1.0)
+        inactive_title: ui.Color.from_rgb(0x8C8D8Fu32, 1.0)
+        caption_hover: ui.Color.from_rgb(0x29292Bu32, 1.0)
+    }
+    Theme { id: .Default, colors, headings: HeadingStyle { ink: colors.text } }
+}

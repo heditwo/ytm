@@ -21,7 +21,7 @@ pub fn cover<Msg>(mut v: ui.View<Msg>, key: str, image: Option<ui.ImageId>, fill
 }
 
 /// What stands in for a cover: grey while its image loads, a colour from `seed` when it has none.
-pub fn cover_fill(url: Option<str>, seed: str) -> ui.Color {
+pub fn Theme.cover_fill(theme: Theme, url: Option<str>, seed: str) -> ui.Color {
     let has_url = url is .Some(u) && !u.is_empty()
-    if has_url || seed.is_empty() { palette().control_off } else { placeholder_color(seed) }
+    if has_url || seed.is_empty() { theme.colors.control_off } else { placeholder_color(seed) }
 }

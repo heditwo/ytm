@@ -1,5 +1,6 @@
 namespace ytm.theme
 
+@derive(Copy)
 pub struct Palette {
     pub bg: ui.Color
     pub card: ui.Color
@@ -16,44 +17,58 @@ pub struct Palette {
     pub switch_off: ui.Color
     pub accent: ui.Color
     pub knob: ui.Color
+    pub play_fill: ui.Color
+    pub play_icon: ui.Color
+    pub active_lyric: ui.Color
+    pub switch_on: ui.Color
+    pub segments: ui.Color
+    pub segments_border: ui.Color
+    pub choice_border: ui.Color
+    pub choice_text: ui.Color
+    pub slider_track: ui.Color
+    pub outline: ui.Color
+    pub contrast_hover: ui.Color
+    pub contrast_press: ui.Color
+    pub error: ui.Color
+    pub inactive_title: ui.Color
+    pub caption_hover: ui.Color
 }
 
-priv fn sanguine_palette() -> Palette {
-    Palette {
-        bg: ui.Color.from_rgb(0x070204u32, 1.0)
-        card: ui.Color.from_rgb(0x140609u32, 1.0)
-        card_border: ui.Color.from_rgb(0x3D131Bu32, 1.0)
-        text: ui.Color.from_rgb(0xFFF0E6u32, 1.0)
-        text_secondary: ui.Color.from_rgb(0xCEB4AEu32, 1.0)
-        separator: ui.Color.from_rgb(0x46151Cu32, 1.0)
-        control_track: ui.Color.from_rgb(0x461820u32, 1.0)
-        control_off: ui.Color.from_rgb(0x38141Cu32, 1.0)
-        hover: ui.Color.from_rgb(0x41131Du32, 1.0)
-        press: ui.Color.from_rgb(0x5B1922u32, 1.0)
-        active: ui.Color.from_rgb(0x48111Au32, 1.0)
-        switch_off: ui.Color.from_rgb(0x52222Cu32, 1.0)
-        accent: ui.Color.from_rgb(0xFF413Du32, 1.0)
-        knob: ui.Color.from_rgb(0xFFF2E0u32, 1.0)
-    }
+@derive(Copy, Eq)
+pub enum ThemeId { Default, Sanguine }
+
+pub fn ThemeId.key(id: ThemeId) -> str {
+    match id { .Default => "default", .Sanguine => "sanguine" }
 }
 
-pub fn palette(sanguine: bool = false) -> Palette {
-    if sanguine { return sanguine_palette() }
-    Palette {
-        bg: ui.Color.from_rgb(0x121314u32, 1.0)
-        card: ui.Color.from_rgb(0x1C1D20u32, 1.0)
-        card_border: ui.Color.from_rgb(0x27292Bu32, 1.0)
-        text: ui.Color.from_rgb(0xEFF0F2u32, 1.0)
-        text_secondary: ui.Color.from_rgb(0xA2A5AAu32, 1.0)
-        separator: ui.Color.from_rgb(0x28292Cu32, 1.0)
-        control_track: ui.Color.from_rgb(0x27282Bu32, 1.0)
-        control_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
-        hover: ui.Color.from_rgb(0x2A2B2Eu32, 1.0)
-        press: ui.Color.from_rgb(0x323336u32, 1.0)
-        active: ui.Color.from_rgb(0x303033u32, 1.0)
-        switch_off: ui.Color.from_rgb(0x2F3033u32, 1.0)
-        accent: ui.Color.from_rgb(0x4392F7u32, 1.0)
-        knob: ui.Color.from_rgb(0xFBFBFBu32, 1.0)
+pub fn ThemeId.from_key(key: str) -> ThemeId {
+    match key { "sanguine" => .Sanguine, _ => .Default }
+}
+
+@derive(Copy)
+pub enum Decoration { None, Blood }
+
+@derive(Copy)
+pub struct HeadingStyle {
+    pub face: Option<u8> = .None
+    pub scale: f32 = 1.0
+    pub uppercase: bool = false
+    pub ink: ui.Color
+}
+
+/// Resolve once when the selection changes. Drawing only borrows the result.
+@derive(Copy)
+pub struct Theme {
+    pub id: ThemeId
+    pub colors: Palette
+    pub headings: HeadingStyle
+    pub decoration: Decoration = .None
+}
+
+pub fn resolve(id: ThemeId) -> Theme {
+    match id {
+        .Default => default_theme()
+        .Sanguine => sanguine_theme()
     }
 }
 
@@ -79,7 +94,7 @@ pub fn set_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     let _ = sh.font(ui.FACE_MONO, FONT_MONO, 0u8)
 }
 
-priv fn face_for(weight: u16) -> u8 {
+fn face_for(weight: u16) -> u8 {
     if weight >= 700u16 {
         FACE_BOLD
     } else if weight > 500u16 {

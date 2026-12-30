@@ -13,9 +13,9 @@ fn track_row(
     collection_id: str,
     list: ScrollList,
 ) {
-    let pal = ytm.theme.palette(s.sanguine)
+    let pal = s.theme.colors
     let playing = s.playback.index() is .Some(at) && s.playback.queue[at].id == track.id
-    let row = ytm.theme.track_row_box(mut v)
+    let row = s.theme.track_row_box(mut v)
     v.row_ix(ix, row, |mut v| {
         let duration = match track.duration {
             .Some(secs) => ytm.theme.duration_text(secs)
@@ -25,7 +25,7 @@ fn track_row(
         // A longer time than "0:00" takes its room from the text.
         let extra = v.measure_text(duration, small) - 26.0
         let fit_w = if extra <= 0.0 { text_w } else if text_w - extra > 1.0 { text_w - extra } else { 1.0 }
-        cover(mut v, s.images, "cover", track.cover, track.id, ytm.theme.TRACK_ROW_COVER, false)
+        cover(s.theme, mut v, s.images, "cover", track.cover, track.id, ytm.theme.TRACK_ROW_COVER, false)
         v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
             let title_st = v.style(ui.Style {
                 font: ytm.theme.font(13.0, 400u16)
@@ -40,7 +40,7 @@ fn track_row(
             }
         })
         ytm.theme.label(mut v, duration, small, pal.text_secondary)
-        ytm.theme.row_menu_button(
+        s.theme.row_menu_button(
             mut v,
             Msg.OpenTrackMenuId { track_id: track.id.clone(), origin: origin, index: ix, collection_id: collection_id.clone(), x: 620.0, y: 280.0 },
         )

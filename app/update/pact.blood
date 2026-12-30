@@ -20,8 +20,6 @@ fn settings_key(mut s: AppState, ch: u8) {
     s.pact_prefix += 1u64
     if s.pact_prefix == PACT.len() {
         s.pact_prefix = 0u64
-        s.sanguine = !s.sanguine
-        s.sanguine_start_ms = s.now_ms
-        s.settings_dirty = true
+        select_theme(mut s, if s.theme.id is .Sanguine { .Default } else { .Sanguine })
     }
 }

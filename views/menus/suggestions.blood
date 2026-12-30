@@ -1,7 +1,6 @@
 namespace ytm.views.menus
 
 pub struct SuggestionsState {
-    pub sanguine: bool = false
     pub query: str = ""
     pub suggestions: Vec<str> = []
     pub open: bool = false
@@ -184,9 +183,9 @@ pub fn suggestions_update(mut s: SuggestionsState, move m: SuggestionsMsg) -> Op
     }
 }
 
-pub fn suggestions_view(s: SuggestionsState, mut v: ui.View<SuggestionsMsg>, viewport_w: f32, viewport_h: f32) {
+pub fn suggestions_view(theme: ytm.theme.Theme, s: SuggestionsState, mut v: ui.View<SuggestionsMsg>, viewport_w: f32, viewport_h: f32) {
     if !s.open || s.suggestions.is_empty() { return }
-    let pal = ytm.theme.palette(s.sanguine)
+    let pal = theme.colors
     let vw = if viewport_w > 0.0 { viewport_w } else { v.vp().w }
     let vh = if viewport_h > 0.0 { viewport_h } else { v.vp().h }
     let place = place_dropdown(s.anchor_x, s.anchor_y, s.anchor_w, s.anchor_h, s.suggestions.len(), vw, vh, SUGGESTION_MARGIN)

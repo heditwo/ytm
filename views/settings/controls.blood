@@ -12,18 +12,18 @@ priv fn button_font() -> ui.Font { ytm.theme.font(13.0, 500u16) }
 
 /// A title above a card.
 @inline
-fn section(sanguine: bool, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
-    let pal = ytm.theme.palette(sanguine)
+fn section(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
+    let pal = theme.colors
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        ytm.theme.heading(mut v, sanguine, title, 15.0, 650u16)
+        theme.heading(mut v, title, 15.0, 650u16)
         let card_st = v.style(ui.Style { bg: .Some(pal.card), radius: 12.0, border_w: 1.0, border: .Some(pal.card_border) })
         v.col("card", ui.Box { w: .Fill, h: .Hug, style: card_st }, |mut v| rows(mut v))
     })
 }
 
-fn separator(sanguine: bool, mut v: ui.View<Msg>, key: str) {
+fn separator(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str) {
     v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 0.0) }, |mut v| {
-        let line = v.style(ui.Style { bg: .Some(ytm.theme.palette(sanguine).separator) })
+        let line = v.style(ui.Style { bg: .Some(theme.colors.separator) })
         v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
     })
 }
@@ -34,22 +34,22 @@ fn paragraph(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, ink: ui.Co
 }
 
 /// A line with a name on the left and its value on the right.
-fn name_and_value(sanguine: bool, mut v: ui.View<Msg>, key: str, name: str, value: str) {
-    let pal = ytm.theme.palette(sanguine)
+fn name_and_value(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    let pal = theme.colors
     v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
         ytm.theme.label(mut v, name, body_font(), pal.text)
         ytm.theme.label(mut v, value, label_font(), pal.text_secondary)
     })
 }
 
-fn segments(sanguine: bool, mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, pick: |u64| -> Msg) {
-    v.row(key, segments_box(sanguine, mut v, .Fill), |mut v| {
-        for i in 0..labels.len() { segment(sanguine, mut v, i, labels[i], i == selected, .Fill, pick(i)) }
+fn segments(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, pick: |u64| -> Msg) {
+    v.row(key, segments_box(theme, mut v, .Fill), |mut v| {
+        for i in 0..labels.len() { segment(theme, mut v, i, labels[i], i == selected, .Fill, pick(i)) }
     })
 }
 
 /// The sleep choices differ in length, so each is as wide as its text needs.
-fn sleep_segments(sanguine: bool, mut v: ui.View<Msg>, selected: u64) {
+fn sleep_segments(theme: ytm.theme.Theme, mut v: ui.View<Msg>, selected: u64) {
     let widths: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     let total: f32 = 0.0
     for i in 0..6u64 {
@@ -59,34 +59,34 @@ fn sleep_segments(sanguine: bool, mut v: ui.View<Msg>, selected: u64) {
     let room = SLEEP_W - 2.0
     let scale = if total > room { room / total } else { 1.0 }
     let extra = if total < room { (room - total) / 6.0 } else { 0.0 }
-    v.row("sleep-segments", segments_box(sanguine, mut v, .Fixed { pt: SLEEP_W }), |mut v| {
+    v.row("sleep-segments", segments_box(theme, mut v, .Fixed { pt: SLEEP_W }), |mut v| {
         for i in 0..6u64 {
-            segment(sanguine, mut v, i, SLEEP_LABELS[i], i == selected, .Fixed { pt: widths[i] * scale + extra }, Msg.PickSleepMode { index: i })
+            segment(theme, mut v, i, SLEEP_LABELS[i], i == selected, .Fixed { pt: widths[i] * scale + extra }, Msg.PickSleepMode { index: i })
         }
     })
 }
 
-priv fn segments_box(sanguine: bool, mut v: ui.View<Msg>, w: ui.Sizing, height: f32 = 30.0) -> ui.Box {
+priv fn segments_box(theme: ytm.theme.Theme, mut v: ui.View<Msg>, w: ui.Sizing, height: f32 = 30.0) -> ui.Box {
     let st = v.style(ui.Style {
-        bg: .Some(if sanguine { ytm.theme.palette(true).control_off } else { ui.Color.from_rgb(0x1B1C1Eu32, 1.0) })
+        bg: .Some(theme.colors.segments)
         radius: 9.0
         border_w: 1.0
-        border: .Some(if sanguine { ytm.theme.palette(true).card_border } else { ui.Color.from_rgb(0x333437u32, 1.0) })
+        border: .Some(theme.colors.segments_border)
     })
     ui.Box { w, h: .Fixed { pt: height }, pad: ui.Insets.all(1.0), align: .Center, style: st }
 }
 
-priv fn segment(sanguine: bool, mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width: ui.Sizing, move msg: Msg, caption: str = "") {
-    let pal = ytm.theme.palette(sanguine)
+priv fn segment(theme: ytm.theme.Theme, mut v: ui.View<Msg>, ix: u64, label: str, selected: bool, width: ui.Sizing, move msg: Msg, caption: str = "") {
+    let pal = theme.colors
     let (st, text_st) = if selected {
         (
-            v.style(ui.Style { bg: .Some(pal.bg), radius: 8.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x505152u32, 1.0)) }),
+            v.style(ui.Style { bg: .Some(pal.bg), radius: 8.0, border_w: 1.0, border: .Some(pal.choice_border) }),
             v.style(ui.Style { font: body_font(), color: .Some(pal.text) }),
         )
     } else {
         (
             v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 8.0, hover_bg: .Some(pal.hover) }),
-            v.style(ui.Style { font: body_font(), color: .Some(ui.Color.from_rgb(0xA9ABADu32, 1.0)), hover_color: .Some(pal.text) }),
+            v.style(ui.Style { font: body_font(), color: .Some(pal.choice_text), hover_color: .Some(pal.text) }),
         )
     }
     let height: f32 = if caption.is_empty() { 28.0 } else { 48.0 }
@@ -103,24 +103,24 @@ priv fn segment(sanguine: bool, mut v: ui.View<Msg>, ix: u64, label: str, select
     })
 }
 
-fn quality_segments(sanguine: bool, mut v: ui.View<Msg>, selected: u64, width: f32) {
+fn quality_segments(theme: ytm.theme.Theme, mut v: ui.View<Msg>, selected: u64, width: f32) {
     if width < 328.0 {
-        quality_row(sanguine, mut v, "quality-segments", selected, 0u64, 2u64)
-        quality_row(sanguine, mut v, "quality-segments-low", selected, 2u64, 4u64)
+        quality_row(theme, mut v, "quality-segments", selected, 0u64, 2u64)
+        quality_row(theme, mut v, "quality-segments-low", selected, 2u64, 4u64)
     } else {
-        quality_row(sanguine, mut v, "quality-segments", selected, 0u64, 4u64)
+        quality_row(theme, mut v, "quality-segments", selected, 0u64, 4u64)
     }
 }
 
-priv fn quality_row(sanguine: bool, mut v: ui.View<Msg>, key: str, selected: u64, start: u64, end: u64) {
-    v.row(key, segments_box(sanguine, mut v, .Fill, 50.0), |mut v| {
+priv fn quality_row(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, selected: u64, start: u64, end: u64) {
+    v.row(key, segments_box(theme, mut v, .Fill, 50.0), |mut v| {
         for i in start..end {
-            segment(sanguine, mut v, i, QUALITY_LABELS[i], i == selected, .Fill, Msg.PickAudioQuality { index: i }, QUALITY_TARGETS[i])
+            segment(theme, mut v, i, QUALITY_LABELS[i], i == selected, .Fill, Msg.PickAudioQuality { index: i }, QUALITY_TARGETS[i])
         }
     })
 }
 
-fn crossfade_slider(sanguine: bool, mut v: ui.View<Msg>, crossfade_seconds: f32, width: f32) {
+fn crossfade_slider(theme: ytm.theme.Theme, mut v: ui.View<Msg>, crossfade_seconds: f32, width: f32) {
     let slider_w = if width > SLIDER_W { SLIDER_W } else if width < 14.0 { 14.0 } else { width }
     let seconds = clamp_crossfade(crossfade_seconds)
     let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
@@ -132,18 +132,18 @@ fn crossfade_slider(sanguine: bool, mut v: ui.View<Msg>, crossfade_seconds: f32,
             .Some(Msg.SetCrossfade { seconds: std.f32.round(ui.DragEvent.ratio_x(ev) * MAX_CROSSFADE), done: ev.kind is .End })
         })
         let knob_st = v.style(ui.Style {
-            bg: .Some(ytm.theme.palette(sanguine).knob)
+            bg: .Some(theme.colors.knob)
             corners: .Circle
             shadow_blur: 2.0
             shadow_dy: 0.5
             shadow_alpha: 0.24
         })
-        ytm.theme.slider_visual(sanguine, mut v, seconds / MAX_CROSSFADE, slider_w, 14.0, ui.Color.from_rgb(0x242426u32, 1.0), knob_st)
+        theme.slider_visual(mut v, seconds / MAX_CROSSFADE, slider_w, 14.0, theme.colors.slider_track, knob_st)
     })
 }
 
-fn toggle_row(sanguine: bool, mut v: ui.View<Msg>, key: str, title: str, desc: str, checked: bool, move msg: Msg) {
-    let pal = ytm.theme.palette(sanguine)
+fn toggle_row(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, title: str, desc: str, checked: bool, move msg: Msg) {
+    let pal = theme.colors
     v.row(
         key,
         ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.5 }, gap: 14.0, align: .Center },
@@ -152,14 +152,14 @@ fn toggle_row(sanguine: bool, mut v: ui.View<Msg>, key: str, title: str, desc: s
                 paragraph(mut v, "title", title, body_font(), pal.text)
                 if !desc.is_empty() { paragraph(mut v, "desc", desc, label_font(), pal.text_secondary) }
             })
-            toggle_switch(sanguine, mut v, checked, msg)
+            toggle_switch(theme, mut v, checked, msg)
         },
     )
 }
 
-priv fn toggle_switch(sanguine: bool, mut v: ui.View<Msg>, checked: bool, move msg: Msg) {
-    let pal = ytm.theme.palette(sanguine)
-    let track = if checked && sanguine { pal.accent } else if checked { ui.Color.from_rgb(0x509AF8u32, 1.0) } else { pal.switch_off }
+priv fn toggle_switch(theme: ytm.theme.Theme, mut v: ui.View<Msg>, checked: bool, move msg: Msg) {
+    let pal = theme.colors
+    let track = if checked { pal.switch_on } else { pal.switch_off }
     let st = v.style(ui.Style { bg: .Some(track), corners: .Capsule, radius: 8.0 })
     let knob_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Capsule, radius: 7.0, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.24 })
     let b = ui.Box {
@@ -175,16 +175,16 @@ priv fn toggle_switch(sanguine: bool, mut v: ui.View<Msg>, checked: bool, move m
     })
 }
 
-fn button(sanguine: bool, mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, disabled: bool, move msg: Msg) {
-    let pal = ytm.theme.palette(sanguine)
+fn button(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, disabled: bool, move msg: Msg) {
+    let pal = theme.colors
     let contrast = kind is .Contrast
     let outline = kind is .Outline
     let st = v.style(ui.Style {
         bg: .Some(if contrast { pal.text } else { ui.Color.clear() })
         border_w: if outline { 1.0 } else { 0.0 }
-        border: .Some(if outline { ui.Color.from_rgb(0x2E2F32u32, 1.0) } else { ui.Color.clear() })
-        hover_bg: .Some(if contrast { ui.Color.from_rgb(0xF8F9FAu32, 1.0) } else { pal.hover })
-        pressed_bg: .Some(if contrast { ui.Color.from_rgb(0xD6D8DBu32, 1.0) } else { pal.press })
+        border: .Some(if outline { pal.outline } else { ui.Color.clear() })
+        hover_bg: .Some(if contrast { pal.contrast_hover } else { pal.hover })
+        pressed_bg: .Some(if contrast { pal.contrast_press } else { pal.press })
         radius: 8.0
         opacity: if disabled { 0.4 } else { 1.0 }
     })
@@ -195,8 +195,8 @@ fn button(sanguine: bool, mut v: ui.View<Msg>, key: str, label: str, kind: Butto
     ytm.theme.label(mut v, label, button_font(), if contrast { pal.bg } else { pal.text })
 }
 
-fn link(sanguine: bool, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    let pal = ytm.theme.palette(sanguine)
+fn link(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let pal = theme.colors
     let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, hover_bg: .Some(pal.hover) })
     let b = ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center, justify: .Center, style: st }
     ytm.theme.click_row(mut v, key, b, move msg, |mut v| ytm.theme.label(mut v, label, button_font(), pal.accent))

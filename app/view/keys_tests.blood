@@ -61,12 +61,12 @@ test "blood pact is local to Settings and consumes its playback shortcuts" {
         press(mut s, mut sc, .Backspace, ui.Mods {})
         assert s.pact_prefix == 0u64
         type_keys(mut s, mut sc, "blooxd")
-        assert s.pact_prefix == 0u64 && !s.sanguine
+        assert s.pact_prefix == 0u64 && s.theme.id is .Default
         type_keys(mut s, mut sc, "blood pact")
-        assert s.sanguine && s.settings_dirty && s.query.is_empty()
+        assert s.theme.id is .Sanguine && s.settings_dirty && s.query.is_empty()
         assert s.playback.index() == track && s.playback.paused == paused && s.playback.elapsed == 89.0
         type_keys(mut s, mut sc, "blood pact")
-        assert !s.sanguine
+        assert s.theme.id is .Default
         type_keys(mut s, mut sc, "blood")
         s.now_ms += 5000u64
         type_keys(mut s, mut sc, " ")
@@ -79,7 +79,7 @@ test "blood pact is local to Settings and consumes its playback shortcuts" {
         on(mut s, Msg.Nav { page: .Home }, mut cmds)
         assert s.pact_prefix == 0u64
         type_keys(mut s, mut sc, "blood pact")
-        assert !s.sanguine
+        assert s.theme.id is .Default
         sh.close()
     }
 }

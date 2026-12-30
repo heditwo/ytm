@@ -1,0 +1,41 @@
+namespace ytm.theme
+
+fn sanguine_theme() -> Theme {
+    let colors = Palette {
+        bg: ui.Color.from_rgb(0x070204u32, 1.0)
+        card: ui.Color.from_rgb(0x140609u32, 1.0)
+        card_border: ui.Color.from_rgb(0x3D131Bu32, 1.0)
+        text: ui.Color.from_rgb(0xFFF0E6u32, 1.0)
+        text_secondary: ui.Color.from_rgb(0xCEB4AEu32, 1.0)
+        separator: ui.Color.from_rgb(0x46151Cu32, 1.0)
+        control_track: ui.Color.from_rgb(0x461820u32, 1.0)
+        control_off: ui.Color.from_rgb(0x38141Cu32, 1.0)
+        hover: ui.Color.from_rgb(0x41131Du32, 1.0)
+        press: ui.Color.from_rgb(0x5B1922u32, 1.0)
+        active: ui.Color.from_rgb(0x48111Au32, 1.0)
+        switch_off: ui.Color.from_rgb(0x52222Cu32, 1.0)
+        accent: ui.Color.from_rgb(0xFF413Du32, 1.0)
+        knob: ui.Color.from_rgb(0xFFF2E0u32, 1.0)
+        play_fill: ui.Color.from_rgb(0xE30926u32, 1.0)
+        play_icon: ui.Color.from_rgb(0xFFF0E6u32, 1.0)
+        active_lyric: ui.Color.from_rgb(0xFF413Du32, 1.0)
+        switch_on: ui.Color.from_rgb(0xFF413Du32, 1.0)
+        segments: ui.Color.from_rgb(0x38141Cu32, 1.0)
+        segments_border: ui.Color.from_rgb(0x3D131Bu32, 1.0)
+        choice_border: ui.Color.from_rgb(0x75282Du32, 1.0)
+        choice_text: ui.Color.from_rgb(0xCEB4AEu32, 1.0)
+        slider_track: ui.Color.from_rgb(0x461820u32, 1.0)
+        outline: ui.Color.from_rgb(0x46151Cu32, 1.0)
+        contrast_hover: ui.Color.from_rgb(0xFFF2E0u32, 1.0)
+        contrast_press: ui.Color.from_rgb(0xCEB4AEu32, 1.0)
+        error: ui.Color.from_rgb(0xFF6B6Bu32, 1.0)
+        inactive_title: ui.Color.from_rgb(0xB38B86u32, 1.0)
+        caption_hover: ui.Color.from_rgb(0x41131Du32, 1.0)
+    }
+    Theme {
+        id: .Sanguine
+        colors
+        headings: HeadingStyle { face: .Some(ui.FACE_USER), scale: 1.28, uppercase: true, ink: colors.accent }
+        decoration: .Blood
+    }
+}

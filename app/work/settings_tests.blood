@@ -25,14 +25,14 @@ test "settings written by a Rust version keep every value and unknown members su
         assert s.volume == 37.0 && s.muted && s.shuffle && s.repeat == "all" && s.crossfade_seconds == 5.5
         assert s.audio_quality == "high" && s.audio_cache_limit_bytes == 5368709120u64
         assert !s.auto_update && !s.discord_presence && !s.normalize_volume && !s.report_history
-        assert !s.sanguine
-        s.sanguine = true
+        assert s.theme == "default"
+        s.theme = "sanguine"
         s.volume = 12.0
         save_settings("/d/settings.json", s)?
         save_settings("/d/settings.json", s)?
         let root = std.json.Value.parse(std.sys.Fs.read_text("/d/settings.json")?)?
         assert root.len() == 14u64
-        assert load_settings("/d/settings.json").sanguine
+        assert load_settings("/d/settings.json").theme == "sanguine"
         let .Some(future) = std.json.Value.get_view(root, "future") else { assert false; return }
         assert std.json.encode(future.to_owned()) == r#"{"a":[1,"x"]}"#
         assert load_settings("/d/settings.json").volume == 12.0
@@ -123,5 +123,22 @@ test "settings persist volume shuffle and repeat" {
             assert t.playback.shuffle
             assert t.playback.repeat is .All
         }
+    }
+}
+
+test "old appearance settings migrate once and explicit theme names take priority" {
+    assert parse_settings_json("{}").theme == "default"
+    assert parse_settings_json("{\"sanguine\":false}").theme == "default"
+    assert parse_settings_json("{\"sanguine\":true,\"theme\":\"default\"}").theme == "default"
+    assert parse_settings_json("{\"theme\":\"unknown\"}").theme == "default"
+    provide { std.sys.MemFs } {
+        let path = "/settings.json"
+        std.sys.Fs.write(path, std.bytes.of_str("{\"sanguine\":true,\"volume\":32}"))?
+        let s = load_settings(path)
+        assert s.theme == "sanguine" && s.volume == 32.0
+        save_settings(path, s)?
+        let root = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+        assert std.json.Value.get_view(root, "sanguine") is .None
+        assert load_settings(path).theme == "sanguine"
     }
 }

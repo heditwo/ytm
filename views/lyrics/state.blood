@@ -1,7 +1,6 @@
 namespace ytm.views.lyrics
 
 pub struct State {
-    pub sanguine: bool = false
     pub track: Option<ytm.model.Track> = .None
     pub lyrics: Option<ytm.model.Lyrics> = .None
     pub error: Option<str> = .None

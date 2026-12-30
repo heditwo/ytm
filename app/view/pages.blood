@@ -4,7 +4,7 @@ fn explore_view(s: AppState, mut v: ui.View<Msg>) {
     let w = page_w(v)
     let st = explore_state(s)
     v.scope("explore-view", |move m| Msg.ExploreView { m: m }, |mut cv| {
-        ytm.views.explore.view(st, mut cv, w)
+        ytm.views.explore.view(s.theme, st, mut cv, w)
     })
 }
 
@@ -12,7 +12,7 @@ fn downloads_view(s: AppState, mut v: ui.View<Msg>) {
     let w = page_w(v)
     let st = downloads_state(s)
     v.scope("downloads-view", |move m| Msg.DownloadsView { m: m }, |mut cv| {
-        ytm.views.downloads.view(st, mut cv, w)
+        ytm.views.downloads.view(s.theme, st, mut cv, w)
     })
 }
 
@@ -20,7 +20,7 @@ fn artist_view(s: AppState, mut v: ui.View<Msg>) {
     let w = page_w(v)
     let st = artist_state(s)
     v.scope("artist-view", |move m| Msg.ArtistView { m: m }, |mut cv| {
-        ytm.views.artist.view(st, mut cv, w)
+        ytm.views.artist.view(s.theme, st, mut cv, w)
     })
 }
 
@@ -28,7 +28,7 @@ fn library_view(s: AppState, mut v: ui.View<Msg>) {
     let w = page_w(v)
     let st = library_state(s)
     v.scope("library-view", |move m| Msg.LibraryView { m: m }, |mut cv| {
-        ytm.views.library.view(st, mut cv, w)
+        ytm.views.library.view(s.theme, st, mut cv, w)
     })
 }
 
@@ -36,21 +36,21 @@ fn settings_view(s: AppState, mut v: ui.View<Msg>) {
     let w = page_w(v)
     let st = settings_state(s)
     v.scope("settings-view", |move m| Msg.SettingsView { m: m }, |mut cv| {
-        ytm.views.settings.view(st, mut cv, w)
+        ytm.views.settings.view(s.theme, st, mut cv, w)
     })
 }
 
 fn lyrics_view(s: AppState, mut v: ui.View<Msg>) {
     let st = lyrics_state(s)
     v.scope("lyrics-view", |move m| Msg.LyricsView { m: m }, |mut cv| {
-        ytm.views.lyrics.view(st, mut cv, RIGHT_PANEL_W)
+        ytm.views.lyrics.view(s.theme, st, mut cv, RIGHT_PANEL_W)
     })
 }
 
 fn update_banner_view(s: AppState, mut v: ui.View<Msg>) {
     let st = update_banner_state(s)
     v.scope("update-banner", |move m| Msg.UpdateBannerView { m: m }, |mut cv| {
-        ytm.views.menus.update_banner_view(st, mut cv)
+        ytm.views.menus.update_banner_view(s.theme, st, mut cv)
     })
 }
 
@@ -59,7 +59,7 @@ fn suggestions_view(s: AppState, mut v: ui.View<Msg>) {
     let vh = v.vp().h
     let st = suggestions_state(s, vw)
     v.scope("suggestions", |move m| Msg.SuggestionsView { m: m }, |mut cv| {
-        ytm.views.menus.suggestions_view(st, mut cv, vw, vh)
+        ytm.views.menus.suggestions_view(s.theme, st, mut cv, vw, vh)
     })
 }
 
@@ -69,6 +69,6 @@ fn track_menu_view(s: AppState, mut v: ui.View<Msg>) {
     let vh = v.vp().h
     let st = track_menu_state(s)
     v.scope("track-menu", |move m| Msg.TrackMenuView { m: m }, |mut cv| {
-        ytm.views.menus.track_menu_view(st, mut cv, vw, vh)
+        ytm.views.menus.track_menu_view(s.theme, st, mut cv, vw, vh)
     })
 }

@@ -5,7 +5,7 @@ priv const TRACK_SHELF_LIMIT: u64 = 8u64
 
 fn home_page(s: AppState, mut v: ui.View<Msg>) {
     if s.shelves.is_empty() {
-        ytm.theme.hint(mut v, "home-empty", if s.live && !s.home_loaded { "Loading…" } else { "Nothing here yet" })
+        s.theme.hint(mut v, "home-empty", if s.live && !s.home_loaded { "Loading…" } else { "Nothing here yet" })
         return
     }
     let inner_w = page_inner_w(v)
@@ -27,8 +27,8 @@ fn home_page(s: AppState, mut v: ui.View<Msg>) {
     })
 }
 
-fn section_title(sanguine: bool, mut v: ui.View<Msg>, title: str) {
-    ytm.theme.heading(mut v, sanguine, title, 18.0, 700u16)
+fn section_title(theme: ytm.theme.Theme, mut v: ui.View<Msg>, title: str) {
+    theme.heading(mut v, title, 18.0, 700u16)
 }
 
 priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
@@ -38,11 +38,11 @@ priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
         if item is .Coll(_) { all_tracks = false }
     }
     v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        section_title(s.sanguine, mut v, sh.title)
+        section_title(s.theme, mut v, sh.title)
         if all_tracks {
             track_shelf(mut v, s, sh, inner_w)
         } else {
-            ytm.theme.card_strip(s.sanguine, mut v, |mut v| {
+            s.theme.card_strip(mut v, |mut v| {
                 for j in 0..sh.items.len() {
                     match sh.items[j] {
                         .Song(t) => track_card(mut v, s, j, t),

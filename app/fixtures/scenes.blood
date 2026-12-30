@@ -185,7 +185,7 @@ pub fn state_for(name: str) -> ytm.AppState {
     match name {
         "sanguine" | "sanguine-settings" | "sanguine-lyrics" => {
             let st = if name == "sanguine-settings" { settings_scene() } else if name == "sanguine-lyrics" { lyrics_scene() } else { home_scene() }
-            st.sanguine = true
+            st.theme = ytm.theme.resolve(.Sanguine)
             st.now_ms = 6600u64
             st
         },

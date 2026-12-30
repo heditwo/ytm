@@ -9,22 +9,18 @@ fn track_card(mut v: ui.View<Msg>, s: AppState, ix: u64, t: ytm.model.Track) {
 }
 
 priv fn square_card(mut v: ui.View<Msg>, s: AppState, ix: u64, id: str, title: str, subtitle: str, url: Option<str>, move msg: Msg) {
-    let g = v.open_col_ix(ix, ytm.theme.card_box(mut v, .Start))
+    let g = v.open_col_ix(ix, s.theme.card_box(mut v, .Start))
     defer v.end(move g)
     v.on_click(move msg)
-    cover(mut v, s.images, "cover", url, id, ytm.theme.CARD_COVER, false)
-    if s.sanguine {
-        // Anchor the stain to its card so it scrolls and clips with the artwork.
-        let length = 14.0 + (ytm.theme.fnv1a(id) % 29u64).to_f32()
-        rivulet(mut v, ytm.theme.CARD_COVER + 5.0, ytm.theme.CARD_COVER + 7.0, length, 2.8, 12.0)
-    }
-    ytm.theme.card_text(mut v, title, subtitle, ytm.theme.CARD_COVER)
+    cover(s.theme, mut v, s.images, "cover", url, id, ytm.theme.CARD_COVER, false)
+    s.theme.decorate_card(mut v, id)
+    s.theme.card_text(mut v, title, subtitle, ytm.theme.CARD_COVER)
 }
 
 fn artist_card(mut v: ui.View<Msg>, s: AppState, ix: u64, a: ytm.model.ArtistSummary) {
-    let box = ytm.theme.card_box(mut v, .Center)
+    let box = s.theme.card_box(mut v, .Center)
     v.col_ix(ix, box, |mut v| {
-        cover(mut v, s.images, "cover", a.cover, a.id, ytm.theme.CARD_COVER, true)
-        ytm.theme.card_text_centered(mut v, a.name, a.subscribers ?? "Artist", ytm.theme.CARD_COVER)
+        cover(s.theme, mut v, s.images, "cover", a.cover, a.id, ytm.theme.CARD_COVER, true)
+        s.theme.card_text_centered(mut v, a.name, a.subscribers ?? "Artist", ytm.theme.CARD_COVER)
     })
 }

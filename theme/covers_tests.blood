@@ -1,11 +1,12 @@
 namespace ytm.theme
 
 test "a cover without an address gets a colour, one that still loads is grey" {
-    let grey = palette().control_off
-    assert cover_fill(.None, "a") == placeholder_color("a")
-    assert cover_fill(.Some(""), "a") == placeholder_color("a")
-    assert cover_fill(.Some("https://x"), "a") == grey
-    assert cover_fill(.None, "") == grey
+    let theme = resolve(.Default)
+    let grey = theme.colors.control_off
+    assert theme.cover_fill(.None, "a") == placeholder_color("a")
+    assert theme.cover_fill(.Some(""), "a") == placeholder_color("a")
+    assert theme.cover_fill(.Some("https://x"), "a") == grey
+    assert theme.cover_fill(.None, "") == grey
 }
 
 test "covers are found by the size they were fetched in" {

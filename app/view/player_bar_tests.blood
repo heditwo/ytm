@@ -17,7 +17,7 @@ priv fn button_pixels(playing: bool, scale: u64) -> buf<u8> needs { ui.WindowHos
     if scale == 1250u64 || scale == 1500u64 { assert sh.set_ui_scale(scale) }
     let sc = ui.Scene.new<Msg>(44.0, 44.0)
     sc.invalidate()
-    let kind = ui.Scene.step_host_with(mut sc, playing, mut sh, |active, mut v| play_button(false, mut v, active))
+    let kind = ui.Scene.step_host_with(mut sc, playing, mut sh, |active, mut v| play_button(ytm.theme.resolve(.Default), mut v, active))
     let _ = ui.Window.present(mut sh, mut sc, kind, false)
     let w = 44u64 * scale / 1000u64
     let size = w * w * 4u64

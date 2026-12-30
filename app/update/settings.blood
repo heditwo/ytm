@@ -119,3 +119,10 @@ fn on_settings_view(mut s: AppState, move m: ytm.views.settings.Msg) {
 fn open_url(mut s: AppState, url: str) {
     if s.live { s.jobs.push(Job.OpenUrl { url: url.clone() }) }
 }
+
+fn select_theme(mut s: AppState, id: ytm.theme.ThemeId) {
+    if s.theme.id == id { return }
+    s.theme = ytm.theme.resolve(id)
+    s.theme_start_ms = s.now_ms
+    s.settings_dirty = true
+}

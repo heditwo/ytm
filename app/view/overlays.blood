@@ -4,7 +4,7 @@ fn overlays(s: AppState, mut v: ui.View<Msg>) {
     suggestions_view(s, mut v)
     track_menu_view(s, mut v)
     if !s.dialog_open.is_empty() { dialog_view(s, mut v) }
-    if !s.toast.is_empty() { toast(s.sanguine, s.toast, mut v) }
+    if !s.toast.is_empty() { toast(s.theme, s.toast, mut v) }
 }
 
 priv fn layer_style(mut v: ui.View<Msg>, blocks_input: bool) -> ui.StyleId {
@@ -12,7 +12,7 @@ priv fn layer_style(mut v: ui.View<Msg>, blocks_input: bool) -> ui.StyleId {
 }
 
 priv fn dialog_view(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette(s.sanguine)
+    let pal = s.theme.colors
     let backdrop = layer_style(mut v, true)
     v.stack("dialog-layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop }, |mut v| {
         let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.35)), pad: ui.Insets.zero() })
@@ -33,7 +33,7 @@ priv fn dialog_view(s: AppState, mut v: ui.View<Msg>) {
         v.col("dialog-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 12.0, style: card_st }, |mut v| {
             v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
             if s.dialog_open == "song" && s.dialog.track is .Some(track) {
-                song_details(s.sanguine, mut v, track)
+                song_details(s.theme, mut v, track)
                 return
             }
             let (title, confirm) = match s.dialog_open {
@@ -46,15 +46,15 @@ priv fn dialog_view(s: AppState, mut v: ui.View<Msg>) {
                 let text = "“${s.dialog.title}” will be deleted for good."
                 ytm.theme.fitted_label(mut v, text, ytm.theme.font(12.0, 500u16), pal.text_secondary, 380.0)
             } else {
-                playlist_name_field(s.sanguine, mut v, s.dialog_text)
+                playlist_name_field(s.theme, mut v, s.dialog_text)
             }
-            dialog_actions(s.sanguine, mut v, confirm)
+            dialog_actions(s.theme, mut v, confirm)
         })
     })
 }
 
-priv fn song_details(sanguine: bool, mut v: ui.View<Msg>, t: ytm.model.Track) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn song_details(theme: ytm.theme.Theme, mut v: ui.View<Msg>, t: ytm.model.Track) {
+    let pal = theme.colors
     let small = ytm.theme.font(13.0, 400u16)
     v.text_box("song-title", t.title, .Fill, .Hug, v.style(ui.Style { font: ytm.theme.font(18.0, 650u16), color: .Some(pal.text) }))
     let st = v.style(ui.Style { font: small, color: .Some(pal.text_secondary) })
@@ -68,8 +68,8 @@ priv fn song_details(sanguine: bool, mut v: ui.View<Msg>, t: ytm.model.Track) {
     ytm.theme.click_row(mut v, "close", button, Msg.CloseDialog, |mut v| ytm.theme.label(mut v, "Close", small, pal.bg))
 }
 
-priv fn playlist_name_field(sanguine: bool, mut v: ui.View<Msg>, name: str) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn playlist_name_field(theme: ytm.theme.Theme, mut v: ui.View<Msg>, name: str) {
+    let pal = theme.colors
     let box_st = v.style(ui.Style {
         bg: .Some(pal.bg)
         border_w: 1.0
@@ -89,8 +89,8 @@ priv fn playlist_name_field(sanguine: bool, mut v: ui.View<Msg>, name: str) {
     })
 }
 
-priv fn dialog_actions(sanguine: bool, mut v: ui.View<Msg>, confirm: str) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn dialog_actions(theme: ytm.theme.Theme, mut v: ui.View<Msg>, confirm: str) {
+    let pal = theme.colors
     let font = ytm.theme.font(12.0, 500u16)
     v.row("dialog-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }, |mut v| {
         let button = ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(14.0, 0.0), align: .Center }
@@ -100,8 +100,8 @@ priv fn dialog_actions(sanguine: bool, mut v: ui.View<Msg>, confirm: str) {
     })
 }
 
-priv fn toast(sanguine: bool, text: str, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn toast(theme: ytm.theme.Theme, text: str, mut v: ui.View<Msg>) {
+    let pal = theme.colors
     let layer = layer_style(mut v, false)
     v.col(
         "toast-layer",

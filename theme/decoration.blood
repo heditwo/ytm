@@ -1,0 +1,24 @@
+namespace ytm.theme
+
+@derive(Copy)
+pub struct FrameLayout {
+    pub header: f32
+    pub sidebar: f32
+    pub panel: f32
+    pub player: f32
+}
+
+pub fn Theme.overlay<M>(theme: Theme, mut v: ui.View<M>, layout: FrameLayout, elapsed_ms: u64) {
+    match theme.decoration {
+        .None => ()
+        .Blood => blood_overlay(mut v, layout, elapsed_ms)
+    }
+}
+
+/// Paint inside the card so the decoration scrolls and clips with the artwork.
+pub fn Theme.decorate_card<M>(theme: Theme, mut v: ui.View<M>, id: str) {
+    match theme.decoration {
+        .None => ()
+        .Blood => blood_card(mut v, id)
+    }
+}

@@ -5,24 +5,24 @@ pub const CARD_H: f32 = 220.0
 pub const CARD_COVER: f32 = 160.0
 pub const CARD_GAP: f32 = 16.0
 
-pub fn card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(palette().hover), radius: 10.0 })
+pub fn Theme.card_style<Msg>(theme: Theme, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(theme.colors.hover), radius: 10.0 })
 }
 
 /// The card of a strip: a cover of CARD_COVER points with two lines of text below.
-pub fn card_box<Msg>(mut v: ui.View<Msg>, align: ui.Align) -> ui.Box {
+pub fn Theme.card_box<Msg>(theme: Theme, mut v: ui.View<Msg>, align: ui.Align) -> ui.Box {
     ui.Box {
         w: .Fixed { pt: CARD_W }
         h: .Fixed { pt: CARD_H }
         pad: ui.Insets.all(8.0)
         gap: 8.0
         align
-        style: card_style(mut v)
+        style: theme.card_style(mut v)
     }
 }
 
-pub fn card_text<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
-    let pal = palette()
+pub fn Theme.card_text<Msg>(theme: Theme, mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
+    let pal = theme.colors
     v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
         fitted_label(mut v, title, font(13.5, 550u16), pal.text, w)
         fitted_label(mut v, subtitle, font(12.0, 500u16), pal.text_secondary, w)
@@ -30,8 +30,8 @@ pub fn card_text<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
 }
 
 /// The text of a card with a round cover.
-pub fn card_text_centered<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
-    let pal = palette()
+pub fn Theme.card_text_centered<Msg>(theme: Theme, mut v: ui.View<Msg>, title: str, subtitle: str, w: f32) {
+    let pal = theme.colors
     v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
         let title_font = font_aligned(13.5, 550u16, .Center)
         let title_st = v.style(ui.Style { font: title_font, color: .Some(pal.text) })
@@ -43,19 +43,19 @@ pub fn card_text_centered<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w
 }
 
 /// A row of cards that scrolls sideways and fades out at the right edge.
-pub fn card_strip<Msg>(sanguine: bool, mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
+pub fn Theme.card_strip<Msg>(theme: Theme, mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
     v.stack("strip", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
         v.scroll_x("scroll", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
             v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: CARD_H }, gap: CARD_GAP }, |mut v| cards(mut v))
         })
-        edge_fade(sanguine, mut v)
+        theme.edge_fade(mut v)
     })
 }
 
 /// Fades the right edge of the strip under it into the page.
-priv fn edge_fade<Msg>(sanguine: bool, mut v: ui.View<Msg>) {
+priv fn Theme.edge_fade<Msg>(theme: Theme, mut v: ui.View<Msg>) {
     v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
-        let bg = palette(sanguine).bg
+        let bg = theme.colors.bg
         let fade = v.style(ui.Style {
             gradient: .Some(ui.Gradient { from: bg.with_alpha(0.0), to: bg, vertical: false })
         })

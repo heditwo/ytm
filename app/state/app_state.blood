@@ -84,10 +84,10 @@ pub struct AppState {
     pub mpris_sent_id: str = ""
     pub mpris_sent_paused: bool = true
     pub mpris_sent_pos: f32 = 0.0
-    pub sanguine: bool = false
+    pub theme: ytm.theme.Theme = ytm.theme.resolve(.Default)
     pub pact_prefix: u64 = 0u64
     pub pact_last_ms: u64 = 0u64
-    pub sanguine_start_ms: u64 = 0u64
+    pub theme_start_ms: u64 = 0u64
     pub settings_dirty: bool = false
     pub art_requested: Set<str> = Set.new()
     pub art_failed: Set<str> = Set.new()

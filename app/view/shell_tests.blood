@@ -210,7 +210,7 @@ test "Sanguine keeps player controls clickable and lets search take the phrase" 
                 cmds
             })
         }
-        assert st.sanguine && !st.playback.paused && st.playback.elapsed == 89.0
+        assert st.theme.id is .Sanguine && !st.playback.paused && st.playback.elapsed == 89.0
         st.now_ms = 7200u64
         present_menu(st, mut sc, mut sh)
         click(mut st, mut sc, 560.0, 684.0)
@@ -220,6 +220,6 @@ test "Sanguine keeps player controls clickable and lets search take the phrase" 
         assert st.query_focused
         present_menu(st, mut sc, mut sh)
         send_input(mut st, mut sc, .Commit { text: "blood pact" })
-        assert st.query == "blood pact" && st.sanguine
+        assert st.query == "blood pact" && st.theme.id is .Sanguine
     }
 }

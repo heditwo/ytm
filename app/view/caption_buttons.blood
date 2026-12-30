@@ -4,9 +4,9 @@ const CAPTION_W: f32 = 138.0
 
 /// The window's own hit test puts minimize, maximize and close here, 46 points each.
 fn caption_buttons(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette(s.sanguine)
+    let pal = s.theme.colors
     let ink = if s.window_focused { pal.text } else { pal.text_secondary }
-    let wash = ui.Color.from_rgb(0x29292Bu32, 1.0)
+    let wash = s.theme.colors.caption_hover
     let left = v.vp().w - CAPTION_W
     let scale = s.window_scale
     v.row("captions", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, justify: .End }, |mut v| {

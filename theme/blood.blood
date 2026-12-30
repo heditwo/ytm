@@ -1,6 +1,6 @@
-namespace ytm
+namespace ytm.theme
 
-priv fn wet_mark(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+priv fn wet_mark<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - w * 0.5, y, w, h), fill: ink, radius: std.f32.min(w, h) * 0.5 })
 }
 
@@ -16,7 +16,7 @@ priv fn trail_progress(seconds: f32, phase: f32) -> f32 {
         + 0.23 * smooth_step((t - 4.0) / 1.4) + 0.09 * smooth_step((t - 6.0) / 2.0)
 }
 
-fn rivulet(mut v: ui.View<Msg>, x: f32, y: f32, length: f32, width: f32, seconds: f32) {
+priv fn rivulet<M>(mut v: ui.View<M>, x: f32, y: f32, length: f32, width: f32, seconds: f32) {
     let seed = x * 0.37 + y * 0.19
     let phase = 1.1 + std.f32.sin(seed)
     let front = length * trail_progress(seconds, phase)
@@ -52,7 +52,7 @@ fn rivulet(mut v: ui.View<Msg>, x: f32, y: f32, length: f32, width: f32, seconds
 }
 
 /// Only drops on a free edge detach and accelerate.
-priv fn falling_drop(mut v: ui.View<Msg>, x: f32, y: f32, ms: u64, period: u64) {
+priv fn falling_drop<M>(mut v: ui.View<M>, x: f32, y: f32, ms: u64, period: u64) {
     let age = (ms % period).to_f32() * 0.001
     let dt = age - 2.0
     let r = 2.5 * smooth_step(age * 0.5)
@@ -63,33 +63,37 @@ priv fn falling_drop(mut v: ui.View<Msg>, x: f32, y: f32, ms: u64, period: u64) 
     wet_mark(mut v, x - r * 0.42, y + offset + 1.0, r * 0.26, r * 0.6, ui.Color.from_rgb(0xFFA991u32, 0.72))
 }
 
-fn sanguine_glass(s: AppState, mut v: ui.View<Msg>) {
-    let ms = if s.now_ms >= s.sanguine_start_ms { s.now_ms - s.sanguine_start_ms } else { 0u64 }
+fn blood_overlay<M>(mut v: ui.View<M>, layout: FrameLayout, ms: u64) {
     let seconds = ms.to_f32() * 0.001
     let size = v.vp()
-    let panel = size.w - RIGHT_PANEL_W
-    let bottom = size.h - 84.0
-    if bottom <= HEADER_H || size.w < SIDEBAR_W { return }
-    let room = bottom - HEADER_H
+    let panel = size.w - layout.panel
+    let bottom = size.h - layout.player
+    if bottom <= layout.header || size.w < layout.sidebar { return }
+    let room = bottom - layout.header
     v.stack("sanguine", ui.Box.fill(), |mut v| {
         for i in 0u64..9u64 {
             let radius = 24.0 + 2.5 * i.to_f32()
             wet_mark(mut v, size.w * 0.5, bottom + 28.0 - radius, 2.0 * radius, 2.0 * radius, ui.Color.from_rgb(0xDA0019u32, 0.009))
         }
-        rivulet(mut v, 6.0, HEADER_H, room * 0.42, 3.1, seconds)
-        rivulet(mut v, SIDEBAR_W - 20.0, HEADER_H, room * 0.14, 2.3, seconds)
-        rivulet(mut v, SIDEBAR_W - 5.0, HEADER_H, room * 0.61, 5.4, seconds)
-        rivulet(mut v, SIDEBAR_W + 3.0, HEADER_H, room * 0.21, 1.6, seconds)
-        if panel > SIDEBAR_W + 100.0 {
-            rivulet(mut v, panel - 11.0, HEADER_H, room * 0.53, 4.3, seconds)
-            rivulet(mut v, panel - 21.0, HEADER_H, room * 0.12, 1.8, seconds)
-            falling_drop(mut v, panel - 30.0, HEADER_H, ms, 11371u64)
-            }
-        rivulet(mut v, size.w - 7.0, HEADER_H, room * 0.62, 4.2, seconds)
-        rivulet(mut v, size.w - 16.0, HEADER_H, room * 0.18, 1.9, seconds)
+        rivulet(mut v, 6.0, layout.header, room * 0.42, 3.1, seconds)
+        rivulet(mut v, layout.sidebar - 20.0, layout.header, room * 0.14, 2.3, seconds)
+        rivulet(mut v, layout.sidebar - 5.0, layout.header, room * 0.61, 5.4, seconds)
+        rivulet(mut v, layout.sidebar + 3.0, layout.header, room * 0.21, 1.6, seconds)
+        if panel > layout.sidebar + 100.0 {
+            rivulet(mut v, panel - 11.0, layout.header, room * 0.53, 4.3, seconds)
+            rivulet(mut v, panel - 21.0, layout.header, room * 0.12, 1.8, seconds)
+            falling_drop(mut v, panel - 30.0, layout.header, ms, 11371u64)
+        }
+        rivulet(mut v, size.w - 7.0, layout.header, room * 0.62, 4.2, seconds)
+        rivulet(mut v, size.w - 16.0, layout.header, room * 0.18, 1.9, seconds)
         rivulet(mut v, size.w * 0.39, bottom, 76.0, 2.5, seconds)
         rivulet(mut v, size.w * 0.69, bottom, 55.0, 2.9, seconds)
-        falling_drop(mut v, SIDEBAR_W + 12.0, HEADER_H, ms + 3174u64, 8399u64)
+        falling_drop(mut v, layout.sidebar + 12.0, layout.header, ms + 3174u64, 8399u64)
     })
     v.decorative()
+}
+
+fn blood_card<M>(mut v: ui.View<M>, id: str) {
+    let length = 14.0 + (fnv1a(id) % 29u64).to_f32()
+    rivulet(mut v, CARD_COVER + 5.0, CARD_COVER + 7.0, length, 2.8, 12.0)
 }

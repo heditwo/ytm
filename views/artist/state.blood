@@ -2,7 +2,6 @@ namespace ytm.views.artist
 
 @derive(Eq)
 pub struct State {
-    pub sanguine: bool = false
     pub page: Option<ytm.model.ArtistPage> = .None
     pub failed: bool = false
     pub playing_id: Option<str> = .None

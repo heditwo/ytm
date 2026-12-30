@@ -2,11 +2,11 @@ namespace ytm
 
 fn collection_page(s: AppState, mut v: ui.View<Msg>) {
     if s.collection_failed {
-        ytm.theme.hint(mut v, "collection-page", "Couldn’t load collection")
+        s.theme.hint(mut v, "collection-page", "Couldn’t load collection")
         return
     }
     if !s.collection_loaded {
-        ytm.theme.hint(mut v, "collection-page", "Loading…")
+        s.theme.hint(mut v, "collection-page", "Loading…")
         return
     }
     let Some(c) = s.collection else { return }
@@ -17,7 +17,7 @@ fn collection_page(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collection) {
-    let pal = ytm.theme.palette(s.sanguine)
+    let pal = s.theme.colors
     let inner = page_inner_w(v)
     let compact = inner < 460.0
     let art = if compact { 96.0 } else { std.f32.clamp(inner - 350.0, 110.0, 172.0) }
@@ -32,7 +32,7 @@ priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collect
             align: .Center
         },
         |mut v| {
-            cover(mut v, s.images, "cover", c.cover, c.id, art, false)
+            cover(s.theme, mut v, s.images, "cover", c.cover, c.id, art, false)
             v.col("collection-info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 8.0 }, |mut v| {
                 let is_album = c.kind is .Album
                 ytm.theme.label(mut v, collection_kind_label(c.kind), ytm.theme.font(11.5, 600u16), pal.text_secondary)
@@ -65,8 +65,8 @@ priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collec
         ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Start, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } },
         |mut v| {
             v.row("collection-play-actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                action_button(s.sanguine, mut v, "collection-play", "Play", .Some(.Play), true, Msg.PlayCollectionAt { index: 0u64 })
-                action_button(s.sanguine, mut v, "collection-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.ShuffleCollection)
+                action_button(s.theme, mut v, "collection-play", "Play", .Some(.Play), true, Msg.PlayCollectionAt { index: 0u64 })
+                action_button(s.theme, mut v, "collection-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.ShuffleCollection)
                 if !split {
                     if is_album && can_save { save_button(mut v, s) }
                     if !is_album { download_button(mut v, s, c.id) }
@@ -76,8 +76,8 @@ priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collec
             if can_save && (split || !is_album) { save_button(mut v, s) }
             if c.kind is .Playlist && s.collection_owned {
                 v.row("collection-edit-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    action_button(s.sanguine, mut v, "collection-rename", "Rename", .None, false, Msg.OpenRenamePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
-                    action_button(s.sanguine, mut v, "collection-delete", "Delete", .None, false, Msg.OpenDeletePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
+                    action_button(s.theme, mut v, "collection-rename", "Rename", .None, false, Msg.OpenRenamePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
+                    action_button(s.theme, mut v, "collection-delete", "Delete", .None, false, Msg.OpenDeletePlaylistDialog { id: c.id.clone(), title: c.title.clone() })
                 })
             }
         },
@@ -86,7 +86,7 @@ priv fn collection_actions(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collec
 
 priv fn save_button(mut v: ui.View<Msg>, s: AppState) {
     let label = if s.collection_controls.saved { "Saved to library" } else { "Save to library" }
-    action_button(s.sanguine, mut v, "collection-save", label, .None, false, Msg.ToggleSaved)
+    action_button(s.theme, mut v, "collection-save", label, .None, false, Msg.ToggleSaved)
 }
 
 priv fn download_button(mut v: ui.View<Msg>, s: AppState, id: str) {
@@ -95,14 +95,14 @@ priv fn download_button(mut v: ui.View<Msg>, s: AppState, id: str) {
         if d.collection.id == id { downloaded = true }
     }
     if downloaded {
-        action_button(s.sanguine, mut v, "collection-remove-download", "Remove download", .None, false, Msg.RemoveCollectionDownload { id: id.clone() })
+        action_button(s.theme, mut v, "collection-remove-download", "Remove download", .None, false, Msg.RemoveCollectionDownload { id: id.clone() })
     } else {
-        action_button(s.sanguine, mut v, "collection-download", "Download", .Some(.Download), false, Msg.DownloadCollectionId { id: id.clone() })
+        action_button(s.theme, mut v, "collection-download", "Download", .Some(.Download), false, Msg.DownloadCollectionId { id: id.clone() })
     }
 }
 
-fn action_button(sanguine: bool, mut v: ui.View<Msg>, key: str, label: str, icon: Option<ytm.icons.Icon>, primary: bool, move msg: Msg) {
-    let pal = ytm.theme.palette(sanguine)
+fn action_button(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, label: str, icon: Option<ytm.icons.Icon>, primary: bool, move msg: Msg) {
+    let pal = theme.colors
     let ink = if primary { pal.bg } else { pal.text }
     let st = v.style(ui.Style {
         bg: .Some(if primary { pal.text } else { ui.Color.clear() })
@@ -135,7 +135,7 @@ fn action_button(sanguine: bool, mut v: ui.View<Msg>, key: str, label: str, icon
 
 priv fn collection_tracks(mut v: ui.View<Msg>, s: AppState, id: str) {
     if s.collection_tracks.is_empty() {
-        ytm.theme.hint(mut v, "collection-empty", "No tracks")
+        s.theme.hint(mut v, "collection-empty", "No tracks")
         return
     }
     let w = page_w(v)

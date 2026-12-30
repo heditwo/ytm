@@ -10,9 +10,9 @@ pub fn fitted_label<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, ink: ui.
 }
 
 /// One line of text in the middle of an empty page.
-pub fn hint<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+pub fn Theme.hint<Msg>(theme: Theme, mut v: ui.View<Msg>, key: str, text: str) {
     v.col(key, ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center }, |mut v| {
-        label(mut v, text, font(13.0, 400u16), palette().text_secondary)
+        label(mut v, text, font(13.0, 400u16), theme.colors.text_secondary)
     })
 }
 /// "3:44", or "1:00:30" from an hour on.
@@ -88,9 +88,12 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
     "${clean[0..lo]}…"
 }
 
-pub fn heading<M>(mut v: ui.View<M>, sanguine: bool, text: str, size: f32, weight: u16) {
-    if !sanguine {
-        label(mut v, text, font(size, weight), palette().text)
+pub fn Theme.heading<M>(theme: Theme, mut v: ui.View<M>, text: str, size: f32, weight: u16) {
+    let style = theme.headings
+    let face = style.face ?? face_for(weight)
+    let f = ui.Font.sized(size * style.scale, face)
+    if !style.uppercase {
+        label(mut v, text, f, style.ink)
         return
     }
     let title: str = ""
@@ -100,5 +103,5 @@ pub fn heading<M>(mut v: ui.View<M>, sanguine: bool, text: str, size: f32, weigh
         at += ch.len
         title.push_char(if ch.c < 128u32 { std.text.Char(std.text.ascii_upper(ch.c.to_u8()).to_u32()) } else { ch.c })
     }
-    label(mut v, title, ui.Font.sized(size * 1.28, ui.FACE_USER), palette(true).accent)
+    label(mut v, title, f, style.ink)
 }

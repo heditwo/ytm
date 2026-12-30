@@ -58,7 +58,6 @@ fn codec_label(raw: str) -> str {
 }
 
 pub struct State {
-    pub sanguine: bool = false
     pub audio_details_open: bool = false
     pub reading: Option<AudioReading> = .None
     pub has_audio: bool = false

@@ -8,41 +8,42 @@ priv struct Styles {
     row: ui.StyleId
 }
 
-pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
+pub fn view(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32) {
     v.col("lyrics-root", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
         let Some(track) = s.track else {
-            hint(mut v, "Nothing playing")
+            hint(theme, mut v, "Nothing playing")
             return
         }
-        heading(mut v, track.title, track.artists, w)
+        heading(theme, mut v, track.title, track.artists, w)
         if s.lyrics is .Some(lyrics) {
             if lyrics.lines.is_empty() {
-                hint(mut v, "No lyrics")
+                hint(theme, mut v, "No lyrics")
                 return
             }
-            lines(s.sanguine, mut v, lyrics, s.position_ms)
-            if !lyrics.source.is_empty() { footer(mut v, lyrics.source, w) }
+            lines(theme, mut v, lyrics, s.position_ms)
+            if !lyrics.source.is_empty() { footer(theme, mut v, lyrics.source, w) }
         } else {
-            hint(mut v, if s.error is .Some(_) { "Lyrics unavailable" } else { "Loading lyrics…" })
+            hint(theme, mut v, if s.error is .Some(_) { "Lyrics unavailable" } else { "Loading lyrics…" })
         }
     })
 }
 
-priv fn hint(mut v: ui.View<Msg>, message: str) {
+priv fn hint(theme: ytm.theme.Theme, mut v: ui.View<Msg>, message: str) {
     v.col("lyrics-empty", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center }, |mut v| {
-        ytm.theme.label(mut v, message, ytm.theme.font_aligned(13.0, 500u16, .Center), ytm.theme.palette().text_secondary)
+        ytm.theme.label(mut v, message, ytm.theme.font_aligned(13.0, 500u16, .Center), theme.colors.text_secondary)
     })
 }
 
-priv fn lines(sanguine: bool, mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, position_ms: u32) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn lines(theme: ytm.theme.Theme, mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, position_ms: u32) {
+    let pal = theme.colors
     let synced_font = ytm.theme.font(16.0, 600u16)
     let styles = Styles {
-        active: v.style(ui.Style { font: synced_font, color: .Some(if sanguine { pal.accent } else { pal.text }), opacity: 1.0, animate: true })
+        active: v.style(ui.Style { font: synced_font, color: .Some(pal.active_lyric), opacity: 1.0, animate: true })
         inactive: v.style(ui.Style { font: synced_font, color: .Some(pal.text), opacity: 0.42, animate: true })
         plain: v.style(ui.Style { font: ytm.theme.font(15.0, 500u16), color: .Some(pal.text), opacity: 0.86 })
         row: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(pal.hover), radius: 6.0, animate: true })
     }
+    let theme_stamp = ytm.theme.fnv1a(theme.id.key())
     let count = lyrics.lines.len()
     let active: Option<u64> = if lyrics.synced { active_line(lyrics.lines, position_ms) } else { .None }
     let at = ui.ListAt { first: 0u64, end: count, anchor: active ?? 0u64, top: 0.0, sticky: .None, count: count }
@@ -54,8 +55,8 @@ priv fn lines(sanguine: bool, mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, pos
             for i in 0..count {
                 let line = lyrics.lines[i]
                 let is_active = active == .Some(i)
-                v.memo_prefixed("lyric-line", i, line_stamp(line.text, line.start_ms, is_active, lyrics.synced) ^ if sanguine { 1u64 } else { 0u64 }, |mut v| {
-                    lyric_line(mut v, i, line.text, is_active, lyrics.synced, styles)
+                v.memo_prefixed("lyric-line", i, line_stamp(line.text, line.start_ms, is_active, lyrics.synced) ^ theme_stamp, |mut v| {
+                    lyric_line(theme, mut v, i, line.text, is_active, lyrics.synced, styles)
                 })
             }
         },
@@ -73,33 +74,33 @@ priv fn line_stamp(text: str, start_ms: u32, active: bool, synced: bool) -> u64 
     h ^ if synced { 0x2545f491u64 } else { 0u64 }
 }
 
-priv fn lyric_line(mut v: ui.View<Msg>, ix: u64, text: str, active: bool, synced: bool, styles: Styles) {
+priv fn lyric_line(theme: ytm.theme.Theme, mut v: ui.View<Msg>, ix: u64, text: str, active: bool, synced: bool, styles: Styles) {
     let row = ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 3.75), style: styles.row }
     let style = if !synced { styles.plain } else if active { styles.active } else { styles.inactive }
     if synced {
-        ytm.theme.click_row_ix(mut v, ix, row, Msg.LineClick { index: ix }, |mut v| line_content(mut v, text, active, style))
+        ytm.theme.click_row_ix(mut v, ix, row, Msg.LineClick { index: ix }, |mut v| line_content(theme, mut v, text, active, style))
     } else {
-        v.col_ix(ix, row, |mut v| line_content(mut v, text, active, style))
+        v.col_ix(ix, row, |mut v| line_content(theme, mut v, text, active, style))
     }
 }
 
-priv fn line_content(mut v: ui.View<Msg>, text: str, active: bool, style: ui.StyleId) {
+priv fn line_content(theme: ytm.theme.Theme, mut v: ui.View<Msg>, text: str, active: bool, style: ui.StyleId) {
     if text == "♪" {
-        note_icon(mut v, active)
+        note_icon(theme, mut v, active)
     } else {
         v.text_box("lyric-text", if text.trim().is_empty() { " " } else { text }, .Fill, .Hug, style)
     }
 }
-priv fn note_icon(mut v: ui.View<Msg>, active: bool) {
-    let pal = ytm.theme.palette()
+priv fn note_icon(theme: ytm.theme.Theme, mut v: ui.View<Msg>, active: bool) {
+    let pal = theme.colors
     let ink = if active { pal.text } else { pal.text_secondary }
     ytm.icons.draw(mut v, "lyric-note", .Note, 20.0, ink)
 }
 
-priv fn heading(mut v: ui.View<Msg>, title: str, artists: str, w: f32) {
+priv fn heading(theme: ytm.theme.Theme, mut v: ui.View<Msg>, title: str, artists: str, w: f32) {
     let stamp = ytm.theme.fnv1a(title) ^ ytm.theme.fnv1a(artists).wrapping_mul(0x9e3779b97f4a7c15u64) ^ w.to_bits().to_u64()
-    v.memo("lyrics-heading-memo", stamp, |mut v| {
-        let pal = ytm.theme.palette()
+    v.memo("lyrics-heading-memo", stamp ^ ytm.theme.fnv1a(theme.id.key()), |mut v| {
+        let pal = theme.colors
         v.col(
             "lyrics-heading",
             ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, top: 52.0, right: 18.0, bottom: 10.0 } },
@@ -111,9 +112,9 @@ priv fn heading(mut v: ui.View<Msg>, title: str, artists: str, w: f32) {
     })
 }
 
-priv fn footer(mut v: ui.View<Msg>, source: str, w: f32) {
-    v.memo("lyrics-footer-memo", ytm.theme.fnv1a(source) ^ w.to_bits().to_u64(), |mut v| {
-        let pal = ytm.theme.palette()
+priv fn footer(theme: ytm.theme.Theme, mut v: ui.View<Msg>, source: str, w: f32) {
+    v.memo("lyrics-footer-memo", ytm.theme.fnv1a(source) ^ ytm.theme.fnv1a(theme.id.key()) ^ w.to_bits().to_u64(), |mut v| {
+        let pal = theme.colors
         v.col(
             "lyrics-footer",
             ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, top: 8.0, right: 18.0, bottom: 26.0 }, gap: 8.0 },

@@ -44,8 +44,8 @@ priv fn scroll_rows(mut v: ui.View<Msg>, max: f32) {
     })
 }
 
-pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette(s.sanguine)
+pub fn view(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32) {
+    let pal = theme.colors
     let bg_st = v.style(ui.Style { bg: .Some(pal.bg) })
     if s.liked {
         v.col(
@@ -64,9 +64,9 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
                     },
                 )
                 if s.library.songs.is_empty() {
-                    ytm.theme.hint(mut v, "liked-empty", "No liked songs yet")
+                    theme.hint(mut v, "liked-empty", "No liked songs yet")
                 } else {
-                    track_list(s, mut v, w, "liked", s.library.songs, .Liked)
+                    track_list(theme, s, mut v, w, "liked", s.library.songs, .Liked)
                 }
             },
         )
@@ -76,20 +76,20 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
         "library-page",
         ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: bg_st },
         |mut v| {
-            header(s, mut v, w)
+            header(theme, s, mut v, w)
             if !s.signed_in {
-                ytm.theme.hint(mut v, "library-signed-out", "Sign in to see your library")
+                theme.hint(mut v, "library-signed-out", "Sign in to see your library")
             } else if has_data(s.library) || s.ready {
-                section_body(s, mut v, w)
+                section_body(theme, s, mut v, w)
             } else {
-                ytm.theme.hint(mut v, "library-starting", "Loading…")
+                theme.hint(mut v, "library-starting", "Loading…")
             }
         },
     )
 }
 
-priv fn header(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette(s.sanguine)
+priv fn header(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32) {
+    let pal = theme.colors
     v.col("library-header", ui.Box { w: .Fill, h: .Hug }, |mut v| {
         v.row(
             "library-heading",
@@ -103,15 +103,15 @@ priv fn header(s: State, mut v: ui.View<Msg>, w: f32) {
             |mut v| {
                 ytm.theme.label(mut v, "Library", ytm.theme.font(PAGE_TITLE, 700u16), pal.text)
                 v.spacer("library-heading-spacer", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
-                sort_control(s, mut v)
+                sort_control(theme, s, mut v)
             },
         )
-        chip_bar(s, mut v, w)
+        chip_bar(theme, s, mut v, w)
     })
 }
 
-priv fn sort_control(s: State, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette(s.sanguine)
+priv fn sort_control(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>) {
+    let pal = theme.colors
     v.row(
         "library-sort",
         ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center },
@@ -148,8 +148,8 @@ priv fn sort_control(s: State, mut v: ui.View<Msg>) {
     )
 }
 
-priv fn chip_bar(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette(s.sanguine)
+priv fn chip_bar(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32) {
+    let pal = theme.colors
     let tight = w < 540.0
     let chip_px: f32 = if tight { 12.0 } else { 16.0 }
     let gap: f32 = if tight { 6.0 } else { 8.0 }
@@ -201,38 +201,38 @@ priv fn chip_bar(s: State, mut v: ui.View<Msg>, w: f32) {
     )
 }
 
-priv fn section_body(s: State, mut v: ui.View<Msg>, w: f32) {
+priv fn section_body(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32) {
     match s.section {
-        .Playlists => collections(s, mut v, w, "library-playlists", s.library.playlists),
-        .Albums => collections(s, mut v, w, "library-albums", s.library.albums),
-        .Podcasts => collections(s, mut v, w, "library-podcasts", s.library.podcasts),
+        .Playlists => collections(theme, s, mut v, w, "library-playlists", s.library.playlists),
+        .Albums => collections(theme, s, mut v, w, "library-albums", s.library.albums),
+        .Podcasts => collections(theme, s, mut v, w, "library-podcasts", s.library.podcasts),
         .Artists => {
             let items = ordered_artists(s.library.artists, s.sort)
             if items.is_empty() {
-                section_empty(s, mut v)
+                section_empty(theme, s, mut v)
             } else {
-                card_grid(s, mut v, w, "library-artists", items.len(), |mut v, slot, i, card_w| artist_card(s, mut v, slot, items[i], card_w))
+                card_grid(theme, s, mut v, w, "library-artists", items.len(), |mut v, slot, i, card_w| artist_card(theme, s, mut v, slot, items[i], card_w))
             }
         }
-        .Songs => tracks(s, mut v, w, "library-songs", s.library.songs, .Songs),
+        .Songs => tracks(theme, s, mut v, w, "library-songs", s.library.songs, .Songs),
         .Uploads => {
             if s.library.upload_albums.is_empty() {
-                tracks(s, mut v, w, "library-uploads", s.library.upload_tracks, .Uploads)
+                tracks(theme, s, mut v, w, "library-uploads", s.library.upload_tracks, .Uploads)
             } else {
-                collections(s, mut v, w, "library-upload-albums", s.library.upload_albums)
+                collections(theme, s, mut v, w, "library-upload-albums", s.library.upload_albums)
             }
         }
     }
 }
 
-priv fn section_empty(s: State, mut v: ui.View<Msg>) { ytm.theme.hint(mut v, "library-empty", empty_hint(s, s.section)) }
+priv fn section_empty(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>) { theme.hint(mut v, "library-empty", empty_hint(s, s.section)) }
 
-priv fn collections(s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Collection>) {
-    if items.is_empty() { section_empty(s, mut v) } else { collection_grid(s, mut v, w, key, ordered_collections(items, s.sort)) }
+priv fn collections(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Collection>) {
+    if items.is_empty() { section_empty(theme, s, mut v) } else { collection_grid(theme, s, mut v, w, key, ordered_collections(items, s.sort)) }
 }
 
-priv fn tracks(s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Track>, list: ListKind) {
-    if items.is_empty() { section_empty(s, mut v) } else { track_list(s, mut v, w, key, ordered_tracks(items, s.sort), list) }
+priv fn tracks(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Track>, list: ListKind) {
+    if items.is_empty() { section_empty(theme, s, mut v) } else { track_list(theme, s, mut v, w, key, ordered_tracks(items, s.sort), list) }
 }
 
 priv fn grid_metrics(w: f32) -> (u64, f32) {
@@ -244,17 +244,17 @@ priv fn grid_metrics(w: f32) -> (u64, f32) {
     (cols, col_w)
 }
 
-priv fn collection_grid(s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Collection>) {
-    card_grid(s, mut v, w, key, items.len(), |mut v, slot, i, card_w| collection_card(s, mut v, slot, items[i], card_w))
+priv fn collection_grid(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32, key: str, items: Vec<ytm.model.Collection>) {
+    card_grid(theme, s, mut v, w, key, items.len(), |mut v, slot, i, card_w| collection_card(theme, s, mut v, slot, items[i], card_w))
 }
 
 /// Cards in as many columns as fit. `card` gets the column, the index and the width of the card.
-priv fn card_grid(s: State, mut v: ui.View<Msg>, w: f32, key: str, count: u64, card: |mut ui.View<Msg>, u64, u64, f32| -> ()) {
+priv fn card_grid(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32, key: str, count: u64, card: |mut ui.View<Msg>, u64, u64, f32| -> ()) {
     let (cols, col_w) = grid_metrics(w)
     let rows = (count + cols - 1u64) / cols
     let row_h = col_w - 16.0 + CARD_TEXT_H + ytm.theme.CARD_GAP
     let pad = ui.Insets { left: 24.0, top: 6.0, right: 24.0, bottom: 0.0 }
-    row_list(s, mut v, key, rows, row_h, pad, |mut v, r, _| {
+    row_list(theme, s, mut v, key, rows, row_h, pad, |mut v, r, _| {
         v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: ytm.theme.CARD_GAP, align: .Start }, |mut v| {
             for slot in 0..cols {
                 let i = r * cols + slot
@@ -266,52 +266,52 @@ priv fn card_grid(s: State, mut v: ui.View<Msg>, w: f32, key: str, count: u64, c
 
 /// A scrolled list that draws only the rows on screen. `row` gets the index and how far the list scrolls.
 @inline
-priv fn row_list(s: State, mut v: ui.View<Msg>, key: str, rows: u64, row_h: f32, pad: ui.Insets, row: |mut ui.View<Msg>, u64, f32| -> ()) {
+priv fn row_list(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, key: str, rows: u64, row_h: f32, pad: ui.Insets, row: |mut ui.View<Msg>, u64, f32| -> ()) {
     let count = if s.has_more { rows + 1u64 } else { rows }
     let shown = visible_rows(s.scroll, count, row_h, list_height(s, v))
-    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).bg) })
+    let st = v.style(ui.Style { bg: .Some(theme.colors.bg) })
     v.list("${key}-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad, style: st }, shown.at, |mut v| {
         for i in shown.at.first..shown.at.end {
-            if i == rows { load_more_row(s.sanguine, mut v) } else { row(mut v, i, shown.max) }
+            if i == rows { load_more_row(theme, mut v) } else { row(mut v, i, shown.max) }
         }
     })
     scroll_rows(mut v, shown.max)
 }
 
-priv fn card_box(mut v: ui.View<Msg>, col_w: f32, align: ui.Align) -> ui.Box {
-    ui.Box { w: .Fixed { pt: col_w }, h: .Hug, pad: ui.Insets.all(8.0), gap: 8.0, align, style: ytm.theme.card_style(mut v) }
+priv fn card_box(theme: ytm.theme.Theme, mut v: ui.View<Msg>, col_w: f32, align: ui.Align) -> ui.Box {
+    ui.Box { w: .Fixed { pt: col_w }, h: .Hug, pad: ui.Insets.all(8.0), gap: 8.0, align, style: theme.card_style(mut v) }
 }
 
-priv fn collection_card(s: State, mut v: ui.View<Msg>, ix: u64, item: ytm.model.Collection, col_w: f32) {
+priv fn collection_card(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, ix: u64, item: ytm.model.Collection, col_w: f32) {
     let size = col_w - 16.0
-    let g = v.open_col_ix(ix, card_box(mut v, col_w, .Start))
+    let g = v.open_col_ix(ix, card_box(theme, mut v, col_w, .Start))
     defer v.end(move g)
     v.on_click(Msg.OpenCollection { id: item.id.clone(), kind: item.kind })
-    cover(mut v, s.images, item.cover, item.id, size, CARD_COVER_RADIUS, false)
-    ytm.theme.card_text(mut v, item.title, item.subtitle, size)
+    cover(theme, mut v, s.images, item.cover, item.id, size, CARD_COVER_RADIUS, false)
+    theme.card_text(mut v, item.title, item.subtitle, size)
 }
 
-priv fn artist_card(s: State, mut v: ui.View<Msg>, ix: u64, item: ytm.model.ArtistSummary, col_w: f32) {
+priv fn artist_card(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, ix: u64, item: ytm.model.ArtistSummary, col_w: f32) {
     let size = col_w - 16.0
-    let g = v.open_col_ix(ix, card_box(mut v, col_w, .Center))
+    let g = v.open_col_ix(ix, card_box(theme, mut v, col_w, .Center))
     defer v.end(move g)
     v.on_click(Msg.OpenArtist { id: item.id.clone(), name: item.name.clone() })
-    cover(mut v, s.images, item.cover, item.id, size, size * 0.5, true)
-    ytm.theme.card_text_centered(mut v, item.name, item.subscribers ?? "Artist", size)
+    cover(theme, mut v, s.images, item.cover, item.id, size, size * 0.5, true)
+    theme.card_text_centered(mut v, item.name, item.subscribers ?? "Artist", size)
 }
 
-priv fn cover(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, url: Option<str>, seed: str, size: f32, radius: f32, round: bool) {
+priv fn cover(theme: ytm.theme.Theme, mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, url: Option<str>, seed: str, size: f32, radius: f32, round: bool) {
     let image = ytm.theme.loaded_cover(images, if round { "r:" } else { "s:" }, url)
-    ytm.theme.cover(mut v, "cover", image, ytm.theme.cover_fill(url, seed), size, radius, round)
+    ytm.theme.cover(mut v, "cover", image, theme.cover_fill(url, seed), size, radius, round)
 }
 
-priv fn track_list(s: State, mut v: ui.View<Msg>, w: f32, key: str, tracks: Vec<ytm.model.Track>, list: ListKind) {
-    row_list(s, mut v, key, tracks.len(), ytm.theme.TRACK_ROW_H, ui.Insets.xy(16.0, 0.0), |mut v, i, scroll_max| {
-        track_row(s, mut v, i, tracks[i], w, list, scroll_max)
+priv fn track_list(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, w: f32, key: str, tracks: Vec<ytm.model.Track>, list: ListKind) {
+    row_list(theme, s, mut v, key, tracks.len(), ytm.theme.TRACK_ROW_H, ui.Insets.xy(16.0, 0.0), |mut v, i, scroll_max| {
+        track_row(theme, s, mut v, i, tracks[i], w, list, scroll_max)
     })
 }
 
-priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track, page_w: f32, list: ListKind, scroll_max: f32) {
+priv fn track_row(theme: ytm.theme.Theme, s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track, page_w: f32, list: ListKind, scroll_max: f32) {
     let duration = match track.duration {
         .Some(secs) => ytm.theme.duration_text(secs)
         .None => ""
@@ -319,14 +319,14 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track,
     let duration_font = ytm.theme.font(12.0, 500u16)
     let duration_w = v.measure_text(duration, duration_font)
     let text_w = page_w - 32.0 - 16.0 - ytm.theme.TRACK_ROW_COVER - 28.0 - 36.0 - duration_w - 2.0
-    let row = ytm.theme.track_row_box(mut v)
+    let row = theme.track_row_box(mut v)
     v.row_ix(i, row, |mut v| {
-        cover(mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER, 4.0, false)
+        cover(theme, mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER, 4.0, false)
         let playing = s.playing_id is .Some(id) && id == track.id
         let credits = ytm.theme.credits_text(track.artists, track.album)
-        ytm.theme.track_row_text(s.sanguine, mut v, track.title, credits, playing, if text_w < 40.0 { 40.0 } else { text_w })
-        ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette(s.sanguine).text_secondary)
-        ytm.theme.row_menu_button(mut v, Msg.OpenMenu { track_id: track.id.clone(), x: 620.0, y: 280.0 })
+        theme.track_row_text(mut v, track.title, credits, playing, if text_w < 40.0 { 40.0 } else { text_w })
+        ytm.theme.label(mut v, duration, duration_font, theme.colors.text_secondary)
+        theme.row_menu_button(mut v, Msg.OpenMenu { track_id: track.id.clone(), x: 620.0, y: 280.0 })
     })
     v.on_click(Msg.PlayAt { list, index: i })
     let menu_id = track.id.clone()
@@ -340,8 +340,8 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track,
     })
 }
 
-priv fn load_more_row(sanguine: bool, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette(sanguine)
+priv fn load_more_row(theme: ytm.theme.Theme, mut v: ui.View<Msg>) {
+    let pal = theme.colors
     v.row(
         "load-more-row",
         ui.Box {
