@@ -75,7 +75,7 @@ priv fn icon_button(
     )
 }
 
-priv fn now_link(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, w: f32, move action: Option<Msg>) -> f32 {
+priv fn text_link(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, w: f32, move action: Option<Msg>) -> f32 {
     let shown = ytm.theme.fit_text(mut v, text, font, w)
     let width = v.measure_text(shown, font)
     if action is .Some(msg) {
@@ -88,25 +88,20 @@ priv fn now_link(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, text: st
     width
 }
 
-priv fn now_artists(theme: ytm.theme.Theme, mut v: ui.View<Msg>, t: ytm.model.Track, w: f32) {
-    let small = ytm.theme.font(12.0, 500u16)
+fn artist_row(theme: ytm.theme.Theme, mut v: ui.View<Msg>, key: str, artists: Vec<ytm.model.ArtistLink>, small: ui.Font, w: f32) {
     let color = theme.colors.text_secondary
-    if t.artist_links.is_empty() {
-        ytm.theme.fitted_label(mut v, t.artists, small, color, w)
-        return
-    }
-    v.row("now-artists", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+    v.row(key, ui.Box { w: .Fill, h: .Hug }, |mut v| {
         let left = w
         let sep = v.measure_text(", ", small)
-        for i in 0..t.artist_links.len() {
-            let artist = t.artist_links[i]
+        for i in 0..artists.len() {
+            let artist = artists[i]
             if i > 0u64 {
                 if left < sep + 14.0 { break }
                 ytm.theme.label(mut v, ", ", small, color)
                 left -= sep
             }
             let action: Option<Msg> = if artist.id is .Some(id) { .Some(Msg.OpenArtist { id: id.clone() }) } else { .None }
-            left -= now_link(theme, mut v, "artist-$i", artist.name, small, color, left, move action)
+            left -= text_link(theme, mut v, "artist-$i", artist.name, small, color, left, move action)
         }
     })
 }
@@ -121,11 +116,16 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
             cover(s.theme, mut v, s.images, "now-cover", t.cover, t.id, 52.0, false)
             v.col("now-info", info, |mut v| {
                 let width = if w >= 260.0 { w - 148.0 } else { w - 108.0 }
-                let _ = now_link(s.theme, mut v, "now-title", t.title, title_font, pal.text, width, .Some(Msg.OpenSongDetails))
-                now_artists(s.theme, mut v, t, width)
+                let _ = text_link(s.theme, mut v, "now-title", t.title, title_font, pal.text, width, .Some(Msg.OpenSongDetails))
+                let small = ytm.theme.font(12.0, 500u16)
+                if t.artist_links.is_empty() {
+                    ytm.theme.fitted_label(mut v, t.artists, small, pal.text_secondary, width)
+                } else {
+                    artist_row(s.theme, mut v, "now-artists", t.artist_links, small, width)
+                }
                 if t.album is .Some(album) {
                     let action: Option<Msg> = if t.album_id is .Some(id) { .Some(Msg.OpenAlbum { id: id.clone() }) } else { .None }
-                    let _ = now_link(s.theme, mut v, "now-album", album, ytm.theme.font(12.0, 500u16), pal.text_secondary, width, move action)
+                    let _ = text_link(s.theme, mut v, "now-album", album, ytm.theme.font(12.0, 500u16), pal.text_secondary, width, move action)
                 }
             })
             icon_button(s.theme, mut v, "like", .Heart, 32.0, if current_liked(s) { pal.accent } else { pal.text_secondary }, Msg.ToggleLike)

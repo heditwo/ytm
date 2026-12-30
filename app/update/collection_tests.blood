@@ -27,7 +27,8 @@ test "collection opens, loads, plays from index and back restores search" {
     }
     on(mut s, Msg.CollectionLoaded { seq: seq, id: "MPREb_x", page: page }, mut cmds)
     assert s.collection_loaded
-    assert s.collection_artists == "Daft Punk"
+    assert s.collection_artists.len() == 1u64
+    assert s.collection_artists[0].name == "Daft Punk" && s.collection_artists[0].id is .None
     assert s.collection_meta == "2001 • 3 songs"
     assert s.collection_tracks.len() == 3u64
     assert s.jobs.len() == 1u64

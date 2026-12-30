@@ -18,6 +18,34 @@ priv fn drag(mut s: AppState, mut sc: ui.Scene<Msg>, from: f32, to: f32, y: f32)
     send_input(mut s, mut sc, .Up { x: to, y: y })
 }
 
+test "album header opens the selected artist and keeps playback" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1440.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        theme.set_fonts(mut sh)
+        let st = fixtures.album_scene()
+        let cmds = ui.Cmds.new<Msg>()
+        let page = ytm.innertube.CollectionPage {
+            title: "Score", subtitle: "Album • 2026", cover: .None, tracks: st.collection_tracks.clone()
+            artists: [
+                ytm.model.ArtistLink { name: "Justice", id: .Some("UC_first") },
+                ytm.model.ArtistLink { name: "Grand Theft Auto VI", id: .Some("UC_second") },
+            ]
+        }
+        on(mut st, Msg.CollectionLoaded { seq: st.collection_seq, id: "MPREb_discovery", page: page }, mut cmds)
+        let sc = ui.Scene.new<Msg>(1440.0, 740.0)
+        sc.invalidate()
+        let kind = ui.Scene.step_host_with(mut sc, st, mut sh, |s, mut v| draw(s, mut v))
+        let _ = ui.Window.present(mut sh, mut sc, kind, false)
+        click(mut st, mut sc, 525.0, 158.0)
+        assert st.page is .Artist && st.artist_id == "UC_second"
+        assert st.playback.current is .Some(0u64) && !st.playback.paused
+        on(mut st, Msg.Back, mut cmds)
+        assert st.page is .Collection && st.collection_artists[0].id is .Some("UC_first")
+    }
+}
+
 test "pointer and text input drive state" {
     provide { ui.WindowHost } {
         let sh = ui.Window.open(1120.0, 740.0, "ytm", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })

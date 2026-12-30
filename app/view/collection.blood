@@ -38,9 +38,13 @@ priv fn collection_header(mut v: ui.View<Msg>, s: AppState, c: ytm.model.Collect
                 ytm.theme.label(mut v, collection_kind_label(c.kind), ytm.theme.font(11.5, 600u16), pal.text_secondary)
                 let title_st = v.style(ui.Style { font: ytm.theme.font(if compact { 22.0 } else if is_album { 34.0 } else { 30.0 }, 700u16), color: .Some(pal.text) })
                 v.text_box("collection-title", c.title, .Fill, .Hug, title_st)
-                let subtitle = if is_album || c.subtitle.is_empty() { s.collection_artists.clone() } else { c.subtitle.clone() }
-                if !subtitle.is_empty() {
-                    ytm.theme.fitted_label(mut v, subtitle, ytm.theme.font(13.0, 400u16), pal.text_secondary, info_w)
+                let subtitle_font = ytm.theme.font(13.0, 400u16)
+                if is_album {
+                    if !s.collection_artists.is_empty() {
+                        artist_row(s.theme, mut v, "album-artists", s.collection_artists, subtitle_font, info_w)
+                    }
+                } else if !c.subtitle.is_empty() {
+                    ytm.theme.fitted_label(mut v, c.subtitle, subtitle_font, pal.text_secondary, info_w)
                 }
                 if is_album && !s.collection_meta.is_empty() {
                     ytm.theme.label(mut v, s.collection_meta, ytm.theme.font(12.0, 500u16), pal.text_secondary)

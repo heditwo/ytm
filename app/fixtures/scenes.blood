@@ -36,9 +36,9 @@ pub fn home_scene() -> ytm.AppState {
 pub fn album_scene() -> ytm.AppState {
     let st = after_home(signed_in_on(.Collection, playing(daft_linked_tracks(), 0u64)))
     st.collection = .Some(collection("MPREb_discovery", .Album, "Discovery", "Daft Punk • 2001"))
-    st.collection_artists = "Daft Punk"
     st.collection_meta = "2001 • 8 songs"
     st.collection_tracks = daft_linked_tracks()
+    st.collection_artists = st.collection_tracks[0].artist_links.clone()
     st.collection_loaded = true
     st
 }

@@ -34,7 +34,7 @@ fn request_collection(mut s: AppState, id: str) {
 
 fn clear_collection(mut s: AppState) {
     s.collection = .None
-    s.collection_artists = ""
+    s.collection_artists.clear()
     s.collection_meta = ""
     s.collection_tracks.clear()
     s.collection_feed = TrackFeed {}
@@ -77,7 +77,7 @@ priv fn apply_collection_page(mut s: AppState, move page: ytm.innertube.Collecti
         s.collection_artists = album_artists(page)
         s.collection_meta = album_meta(page)
     } else {
-        s.collection_artists = page.subtitle.clone()
+        s.collection_artists.clear()
         s.collection_meta = ""
     }
     s.collection = .Some(move c)
@@ -90,13 +90,13 @@ priv fn apply_collection_page(mut s: AppState, move page: ytm.innertube.Collecti
     s.collection_failed = false
 }
 
-priv fn album_artists(page: ytm.innertube.CollectionPage) -> str {
-    let out = ""
-    for a in page.artists {
-        if !out.is_empty() { out.push(", ") }
-        out.push(a.name)
-    }
-    if out.is_empty() && !page.tracks.is_empty() { page.tracks[0].artists.clone() } else { out }
+priv fn album_artists(page: ytm.innertube.CollectionPage) -> Vec<ytm.model.ArtistLink> {
+    if !page.artists.is_empty() { return page.artists.clone() }
+    if page.tracks.is_empty() { return [] }
+    let first = page.tracks[0]
+    if !first.artist_links.is_empty() { return first.artist_links.clone() }
+    if first.artists.is_empty() { return [] }
+    [ytm.model.ArtistLink { id: .None, name: first.artists.clone() }]
 }
 
 /// "2001 • 14 songs", from the subtitle "Album • 2001".

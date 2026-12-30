@@ -50,7 +50,7 @@ pub struct HistoryEntry {
     pub results: Option<ytm.model.SearchResults> = .None
     pub search_loaded: bool = false
     pub collection: Option<ytm.model.Collection> = .None
-    pub collection_artists: str = ""
+    pub collection_artists: Vec<ytm.model.ArtistLink> = []
     pub collection_meta: str = ""
     pub collection_tracks: Vec<ytm.model.Track> = []
     pub collection_loaded: bool = false
