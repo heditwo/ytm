@@ -40,6 +40,7 @@ pub struct PlaylistRef {
 }
 
 pub struct TrackMenuState {
+    pub sanguine: bool = false
     pub open: bool = false
     pub track: Option<ytm.model.Track> = .None
     pub origin: MenuOrigin = .List

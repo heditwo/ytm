@@ -3,7 +3,7 @@ namespace ytm.views.artist
 priv const ARTIST_COVER: f32 = 176.0
 
 pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let root_st = v.style(ui.Style { bg: .Some(pal.bg) })
     v.col(
         "artist-page",
@@ -36,11 +36,11 @@ priv fn content(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: f3
                 |mut v| {
                     header(mut v, s, page, w)
                     top_songs(mut v, s, page, w)
-                    collection_shelf(mut v, s.images, "artist-albums", "Albums", page.albums)
-                    collection_shelf(mut v, s.images, "artist-singles", "Singles", page.singles)
-                    videos_shelf(mut v, s.images, page.videos)
-                    collection_shelf(mut v, s.images, "artist-featured", "Featured on", page.featured)
-                    similar_shelf(mut v, s.images, page.similar)
+                    collection_shelf(s.sanguine, mut v, s.images, "artist-albums", "Albums", page.albums)
+                    collection_shelf(s.sanguine, mut v, s.images, "artist-singles", "Singles", page.singles)
+                    videos_shelf(s.sanguine, mut v, s.images, page.videos)
+                    collection_shelf(s.sanguine, mut v, s.images, "artist-featured", "Featured on", page.featured)
+                    similar_shelf(s.sanguine, mut v, s.images, page.similar)
                 },
             )
         },
@@ -48,7 +48,7 @@ priv fn content(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: f3
 }
 
 priv fn header(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let info_w = if w > 280.0 { w - 248.0 } else { 200.0 }
     v.row(
         "artist-header",
@@ -78,7 +78,7 @@ priv fn header(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: f32
                     }
                     if page.description is .Some(desc) {
                         if !desc.trim().is_empty() {
-                            description(mut v, desc, s.description_expanded, info_w)
+                            description(s.sanguine, mut v, desc, s.description_expanded, info_w)
                         }
                     }
                     if !page.tracks.is_empty() {
@@ -101,15 +101,16 @@ priv fn actions(mut v: ui.View<Msg>, s: State) {
             pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }
         },
         |mut v| {
-            action_button(mut v, "artist-play", "Play", .Some(.Play), true, Msg.PlayAll)
-            action_button(mut v, "artist-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.Shuffle)
+            action_button(s.sanguine, mut v, "artist-play", "Play", .Some(.Play), true, Msg.PlayAll)
+            action_button(s.sanguine, mut v, "artist-shuffle", "Shuffle", .Some(.Shuffle), false, Msg.Shuffle)
             let sub_label = if s.subscribed { "Subscribed" } else { "Subscribe" }
-            action_button(mut v, "artist-subscribe", sub_label, .None, false, Msg.ToggleSubscribe)
+            action_button(s.sanguine, mut v, "artist-subscribe", sub_label, .None, false, Msg.ToggleSubscribe)
         },
     )
 }
 
 priv fn action_button(
+    sanguine: bool,
     mut v: ui.View<Msg>,
     key: str,
     label: str,
@@ -117,7 +118,7 @@ priv fn action_button(
     primary: bool,
     move msg: Msg,
 ) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(sanguine)
     let bg = if primary { pal.text } else { ui.Color.clear() }
     let ink = if primary { pal.bg } else { pal.text }
     let border = if primary { pal.text } else { pal.card_border }
@@ -150,8 +151,8 @@ priv fn action_button(
     )
 }
 
-priv fn description(mut v: ui.View<Msg>, desc: str, expanded: bool, width: f32) {
-    let pal = ytm.theme.palette()
+priv fn description(sanguine: bool, mut v: ui.View<Msg>, desc: str, expanded: bool, width: f32) {
+    let pal = ytm.theme.palette(sanguine)
     let desc_font = ytm.theme.font(11.5, 400u16)
     let shown = if expanded { desc.clone() } else { collapse_lines(mut v, desc, desc_font, width) }
     let body_st = v.style(ui.Style { font: desc_font, color: .Some(pal.text_secondary) })
@@ -215,7 +216,7 @@ priv fn collapse_lines<M>(mut v: ui.View<M>, text: str, font: ui.Font, width: f3
 
 priv fn top_songs(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: f32) {
     if page.tracks.is_empty() { return }
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.col(
         "artist-top-songs",
         ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(24.0, 0.0), gap: 10.0 },
@@ -259,7 +260,7 @@ priv fn top_songs(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: 
                 |mut v| {
                     let count = if page.tracks.len() < 5u64 { page.tracks.len() } else { 5u64 }
                     for i in 0..count {
-                        track_row(mut v, s.images, page.tracks[i], i, text_w, s.playing_id)
+                        track_row(s.sanguine, mut v, s.images, page.tracks[i], i, text_w, s.playing_id)
                     }
                 },
             )
@@ -268,6 +269,7 @@ priv fn top_songs(mut v: ui.View<Msg>, s: State, page: ytm.model.ArtistPage, w: 
 }
 
 priv fn track_row(
+    sanguine: bool,
     mut v: ui.View<Msg>,
     images: Map<str, ui.ImageId>,
     track: ytm.model.Track,
@@ -279,12 +281,12 @@ priv fn track_row(
     v.row("artist-top/$ix", row, |mut v| {
         cover(mut v, images, "cover", track.cover, track.id, ytm.theme.TRACK_ROW_COVER, false)
         let playing = playing_id is .Some(id) && id == track.id
-        ytm.theme.track_row_text(mut v, track.title, ytm.theme.credits_text(track.artists, track.album), playing, text_w)
+        ytm.theme.track_row_text(sanguine, mut v, track.title, ytm.theme.credits_text(track.artists, track.album), playing, text_w)
         let duration = match track.duration {
             .Some(secs) => ytm.theme.duration_text(secs)
             .None => ""
         }
-        ytm.theme.label(mut v, duration, ytm.theme.font(12.0, 500u16), ytm.theme.palette().text_secondary)
+        ytm.theme.label(mut v, duration, ytm.theme.font(12.0, 500u16), ytm.theme.palette(sanguine).text_secondary)
         ytm.theme.row_menu_button(mut v, Msg.OpenMenu { track_id: track.id.clone(), x: 620.0, y: 280.0 })
     })
     v.on_click(Msg.PlayTop { index: ix })
@@ -297,16 +299,16 @@ priv fn track_row(
     })
 }
 
-priv fn shelf(mut v: ui.View<Msg>, key: str, title: str, cards: |mut ui.View<Msg>| -> ()) {
+priv fn shelf(sanguine: bool, mut v: ui.View<Msg>, key: str, title: str, cards: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(24.0, 0.0), gap: 10.0 }, |mut v| {
-        ytm.theme.label(mut v, title, ytm.theme.font(18.0, 650u16), ytm.theme.palette().text)
-        ytm.theme.card_strip(mut v, cards)
+        ytm.theme.heading(mut v, sanguine, title, 18.0, 650u16)
+        ytm.theme.card_strip(sanguine, mut v, cards)
     })
 }
 
-priv fn collection_shelf(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, key: str, title: str, items: Vec<ytm.model.Collection>) {
+priv fn collection_shelf(sanguine: bool, mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, key: str, title: str, items: Vec<ytm.model.Collection>) {
     if items.is_empty() { return }
-    shelf(mut v, key, title, |mut v| {
+    shelf(sanguine, mut v, key, title, |mut v| {
         for i in 0..items.len() {
             let c = items[i]
             square_card(mut v, images, i, c.id, c.title, c.subtitle, c.cover, Msg.OpenCollection { id: c.id.clone() })
@@ -314,9 +316,9 @@ priv fn collection_shelf(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, key:
     })
 }
 
-priv fn videos_shelf(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, videos: Vec<ytm.model.Track>) {
+priv fn videos_shelf(sanguine: bool, mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, videos: Vec<ytm.model.Track>) {
     if videos.is_empty() { return }
-    shelf(mut v, "artist-videos", "Videos", |mut v| {
+    shelf(sanguine, mut v, "artist-videos", "Videos", |mut v| {
         for i in 0..videos.len() {
             let t = videos[i]
             square_card(mut v, images, i, t.id, t.title, t.artists, t.cover, Msg.PlayTrack { id: t.id.clone() })
@@ -324,9 +326,9 @@ priv fn videos_shelf(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, videos: 
     })
 }
 
-priv fn similar_shelf(mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, artists: Vec<ytm.model.ArtistSummary>) {
+priv fn similar_shelf(sanguine: bool, mut v: ui.View<Msg>, images: Map<str, ui.ImageId>, artists: Vec<ytm.model.ArtistSummary>) {
     if artists.is_empty() { return }
-    shelf(mut v, "artist-similar", "Fans also like", |mut v| {
+    shelf(sanguine, mut v, "artist-similar", "Fans also like", |mut v| {
         for i in 0..artists.len() { artist_card(mut v, images, i, artists[i]) }
     })
 }

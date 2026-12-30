@@ -38,3 +38,48 @@ test "keys control playback, and typing in the search field does not" {
         sh.close()
     }
 }
+
+priv fn type_keys(mut s: AppState, mut sc: ui.Scene<Msg>, text: str) {
+    for i in 0u64..text.len() {
+        let ch = text.byte(i)
+        let key = if ch == ' ' { ui.KeyIn.Space } else { char_key(ch) }
+        press(mut s, mut sc, key, ui.Mods {})
+    }
+}
+
+test "blood pact is local to Settings and consumes its playback shortcuts" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let s = ytm.fixtures.home_scene()
+        s.page = .Settings
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        sc.invalidate()
+        let _ = ui.Scene.step_host_with(mut sc, s, mut sh, |s, mut v| draw(s, mut v))
+        let track = s.playback.index()
+        let paused = s.playback.paused
+        type_keys(mut s, mut sc, "blo")
+        press(mut s, mut sc, .Backspace, ui.Mods {})
+        assert s.pact_prefix == 0u64
+        type_keys(mut s, mut sc, "blooxd")
+        assert s.pact_prefix == 0u64 && !s.sanguine
+        type_keys(mut s, mut sc, "blood pact")
+        assert s.sanguine && s.settings_dirty && s.query.is_empty()
+        assert s.playback.index() == track && s.playback.paused == paused && s.playback.elapsed == 89.0
+        type_keys(mut s, mut sc, "blood pact")
+        assert !s.sanguine
+        type_keys(mut s, mut sc, "blood")
+        s.now_ms += 5000u64
+        type_keys(mut s, mut sc, " ")
+        assert s.playback.paused != paused
+        s.playback.elapsed = 0.0
+        type_keys(mut s, mut sc, "p")
+        assert s.playback.index() != track
+        type_keys(mut s, mut sc, "blo")
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, Msg.Nav { page: .Home }, mut cmds)
+        assert s.pact_prefix == 0u64
+        type_keys(mut s, mut sc, "blood pact")
+        assert !s.sanguine
+        sh.close()
+    }
+}

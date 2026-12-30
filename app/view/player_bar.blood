@@ -6,11 +6,11 @@ priv const VOLUME_W: f32 = 160.0
 priv const VOLUME_KNOB: f32 = 12.0
 
 fn player_bar(s: AppState, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card) })
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).card) })
     let (center_x, center_w) = player_center(v.vp().w)
     let bar_w = if center_w > SEEK_SIDES { center_w - SEEK_SIDES } else { 0.0 }
     v.stack("player", ui.Box { w: .Fill, h: .Fixed { pt: 84.0 }, style: st }, |mut v| {
-        let separator = v.style(ui.Style { bg: .Some(ytm.theme.palette().separator) })
+        let separator = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).separator) })
         v.rect("player-separator", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: separator })
         v.row(
             "player-sides",
@@ -73,11 +73,11 @@ priv fn icon_button(
     )
 }
 
-priv fn now_link(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, w: f32, move action: Option<Msg>) -> f32 {
+priv fn now_link(sanguine: bool, mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, w: f32, move action: Option<Msg>) -> f32 {
     let shown = ytm.theme.fit_text(mut v, text, font, w)
     let width = v.measure_text(shown, font)
     if action is .Some(msg) {
-        let st = v.style(ui.Style { font, color: .Some(color), hover_color: .Some(ytm.theme.palette().accent), inherit_hover: true })
+        let st = v.style(ui.Style { font, color: .Some(color), hover_color: .Some(ytm.theme.palette(sanguine).accent), inherit_hover: true })
         let box = ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }
         ytm.theme.click_row(mut v, key, box, move msg, |mut v| v.label_styled(shown, st))
     } else {
@@ -86,9 +86,9 @@ priv fn now_link(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color:
     width
 }
 
-priv fn now_artists(mut v: ui.View<Msg>, t: ytm.model.Track, w: f32) {
+priv fn now_artists(sanguine: bool, mut v: ui.View<Msg>, t: ytm.model.Track, w: f32) {
     let small = ytm.theme.font(12.0, 500u16)
-    let color = ytm.theme.palette().text_secondary
+    let color = ytm.theme.palette(sanguine).text_secondary
     if t.artist_links.is_empty() {
         ytm.theme.fitted_label(mut v, t.artists, small, color, w)
         return
@@ -104,13 +104,13 @@ priv fn now_artists(mut v: ui.View<Msg>, t: ytm.model.Track, w: f32) {
                 left -= sep
             }
             let action: Option<Msg> = if artist.id is .Some(id) { .Some(Msg.OpenArtist { id: id.clone() }) } else { .None }
-            left -= now_link(mut v, "artist-$i", artist.name, small, color, left, move action)
+            left -= now_link(sanguine, mut v, "artist-$i", artist.name, small, color, left, move action)
         }
     })
 }
 
 priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.row("player-now", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
         let title_font = ytm.theme.font(13.0, 400u16)
         let info = ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }
@@ -119,11 +119,11 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
             cover(mut v, s.images, "now-cover", t.cover, t.id, 52.0, false)
             v.col("now-info", info, |mut v| {
                 let width = if w >= 260.0 { w - 148.0 } else { w - 108.0 }
-                let _ = now_link(mut v, "now-title", t.title, title_font, pal.text, width, .Some(Msg.OpenSongDetails))
-                now_artists(mut v, t, width)
+                let _ = now_link(s.sanguine, mut v, "now-title", t.title, title_font, pal.text, width, .Some(Msg.OpenSongDetails))
+                now_artists(s.sanguine, mut v, t, width)
                 if t.album is .Some(album) {
                     let action: Option<Msg> = if t.album_id is .Some(id) { .Some(Msg.OpenAlbum { id: id.clone() }) } else { .None }
-                    let _ = now_link(mut v, "now-album", album, ytm.theme.font(12.0, 500u16), pal.text_secondary, width, move action)
+                    let _ = now_link(s.sanguine, mut v, "now-album", album, ytm.theme.font(12.0, 500u16), pal.text_secondary, width, move action)
                 }
             })
             icon_button(mut v, "like", .Heart, 32.0, if current_liked(s) { pal.accent } else { pal.text_secondary }, Msg.ToggleLike)
@@ -145,11 +145,11 @@ priv fn player_now(s: AppState, mut v: ui.View<Msg>, w: f32) {
 }
 
 priv fn player_controls(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
         icon_button(mut v, "shuffle", .Shuffle, 36.0, if s.playback.shuffle { pal.accent } else { pal.text }, Msg.ToggleShuffle)
         icon_button(mut v, "previous", .Prev, 36.0, pal.text, Msg.PrevTrack)
-        play_button(mut v, !s.playback.paused && s.playback.index() is .Some(_))
+        play_button(s.sanguine, mut v, !s.playback.paused && s.playback.index() is .Some(_))
         icon_button(mut v, "next", .Next, 36.0, pal.text, Msg.NextTrack)
         icon_button(
             mut v,
@@ -162,15 +162,15 @@ priv fn player_controls(s: AppState, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn play_button(mut v: ui.View<Msg>, playing: bool) {
-    let pal = ytm.theme.palette()
-    let st = v.style(ui.Style { bg: .Some(pal.text), radius: 22.0, corners: .Circle })
+priv fn play_button(sanguine: bool, mut v: ui.View<Msg>, playing: bool) {
+    let pal = ytm.theme.palette(sanguine)
+    let st = v.style(ui.Style { bg: .Some(if sanguine { ui.Color.from_rgb(0xE30926u32, 1.0) } else { pal.text }), radius: 22.0, corners: .Circle })
     ytm.theme.click_col(
         mut v,
         "play",
         ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, style: st, align: .Center, justify: .Center },
         Msg.TogglePause,
-        |mut v| ytm.icons.draw(mut v, "glyph", if playing { .Pause } else { .Play }, 20.0, pal.bg),
+        |mut v| ytm.icons.draw(mut v, "glyph", if playing { .Pause } else { .Play }, 20.0, if sanguine { pal.text } else { pal.bg }),
     )
 }
 
@@ -179,14 +179,14 @@ priv fn player_volume(s: AppState, mut v: ui.View<Msg>) {
         "volume",
         ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 8.0, align: .Center, justify: .End },
         |mut v| {
-            icon_button(mut v, "mute", if s.playback.muted { .VolumeMuted } else { .VolumeHigh }, 32.0, ytm.theme.palette().text, Msg.ToggleMute)
+            icon_button(mut v, "mute", if s.playback.muted { .VolumeMuted } else { .VolumeHigh }, 32.0, ytm.theme.palette(s.sanguine).text, Msg.ToggleMute)
             volume_slider(s, mut v)
         },
     )
 }
 
 priv fn volume_slider(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let volume = s.playback.volume
     let root_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.stack("volume-slider", ui.Box { w: .Fixed { pt: VOLUME_W }, h: .Fixed { pt: 22.0 }, style: root_st }, |mut v| {
@@ -197,6 +197,6 @@ priv fn volume_slider(s: AppState, mut v: ui.View<Msg>) {
             .Some(Msg.SetVolume { volume: ui.DragEvent.ratio_x(ev) * 100.0 })
         })
         let knob_st = v.style(ui.Style { bg: .Some(pal.knob), corners: .Circle })
-        ytm.theme.slider_visual(mut v, s.playback.volume_fraction(), VOLUME_W, VOLUME_KNOB, pal.control_track, knob_st)
+        ytm.theme.slider_visual(s.sanguine, mut v, s.playback.volume_fraction(), VOLUME_W, VOLUME_KNOB, pal.control_track, knob_st)
     })
 }

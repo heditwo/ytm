@@ -1,7 +1,7 @@
 namespace ytm
 
 fn right_panel(s: AppState, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().card), clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).card), clip_children: true })
     let panel = ui.Box { w: .Fixed { pt: RIGHT_PANEL_W }, h: .Fill, min_h: 0.0, style: st }
     if s.right_tab is .UpNext {
         v.col("right-panel", panel, |mut v| {
@@ -17,14 +17,14 @@ fn right_panel(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn queue_header(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.row(
         "queue-header",
         ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, pad: ui.Insets.xy(16.0, 0.0), gap: 8.0, align: .Center },
         |mut v| {
             v.row("queue-tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
-                tab_button(mut v, 0u64, "Up next", s.right_tab is .UpNext, Msg.SelectRightTab { tab: .UpNext })
-                tab_button(mut v, 1u64, "Lyrics", s.right_tab is .Lyrics, Msg.SelectRightTab { tab: .Lyrics })
+                tab_button(s.sanguine, mut v, 0u64, "Up next", s.right_tab is .UpNext, Msg.SelectRightTab { tab: .UpNext })
+                tab_button(s.sanguine, mut v, 1u64, "Lyrics", s.right_tab is .Lyrics, Msg.SelectRightTab { tab: .Lyrics })
             })
             v.spacer("grow", .Fill, .Fixed { pt: 1.0 })
             if !s.playback.queue.is_empty() {
@@ -46,8 +46,8 @@ priv fn queue_header(s: AppState, mut v: ui.View<Msg>) {
     )
 }
 
-priv fn tab_button(mut v: ui.View<Msg>, ix: u64, label: str, active: bool, move msg: Msg) {
-    let pal = ytm.theme.palette()
+priv fn tab_button(sanguine: bool, mut v: ui.View<Msg>, ix: u64, label: str, active: bool, move msg: Msg) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
         hover_bg: .Some(pal.hover)
@@ -66,7 +66,7 @@ priv fn tab_button(mut v: ui.View<Msg>, ix: u64, label: str, active: bool, move 
 priv fn queue_body(s: AppState, mut v: ui.View<Msg>) {
     if s.playback.queue.is_empty() {
         v.col("queue-empty", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center }, |mut v| {
-            ytm.theme.label(mut v, "Nothing queued", ytm.theme.font(12.0, 500u16), ytm.theme.palette().text_secondary)
+            ytm.theme.label(mut v, "Nothing queued", ytm.theme.font(12.0, 500u16), ytm.theme.palette(s.sanguine).text_secondary)
         })
         return
     }

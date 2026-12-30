@@ -45,7 +45,7 @@ priv fn scroll_rows(mut v: ui.View<Msg>, max: f32) {
 }
 
 pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let bg_st = v.style(ui.Style { bg: .Some(pal.bg) })
     if s.liked {
         v.col(
@@ -89,7 +89,7 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
 }
 
 priv fn header(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.col("library-header", ui.Box { w: .Fill, h: .Hug }, |mut v| {
         v.row(
             "library-heading",
@@ -111,7 +111,7 @@ priv fn header(s: State, mut v: ui.View<Msg>, w: f32) {
 }
 
 priv fn sort_control(s: State, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     v.row(
         "library-sort",
         ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center },
@@ -149,7 +149,7 @@ priv fn sort_control(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn chip_bar(s: State, mut v: ui.View<Msg>, w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let tight = w < 540.0
     let chip_px: f32 = if tight { 12.0 } else { 16.0 }
     let gap: f32 = if tight { 6.0 } else { 8.0 }
@@ -269,10 +269,10 @@ priv fn card_grid(s: State, mut v: ui.View<Msg>, w: f32, key: str, count: u64, c
 priv fn row_list(s: State, mut v: ui.View<Msg>, key: str, rows: u64, row_h: f32, pad: ui.Insets, row: |mut ui.View<Msg>, u64, f32| -> ()) {
     let count = if s.has_more { rows + 1u64 } else { rows }
     let shown = visible_rows(s.scroll, count, row_h, list_height(s, v))
-    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) })
+    let st = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).bg) })
     v.list("${key}-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad, style: st }, shown.at, |mut v| {
         for i in shown.at.first..shown.at.end {
-            if i == rows { load_more_row(mut v) } else { row(mut v, i, shown.max) }
+            if i == rows { load_more_row(s.sanguine, mut v) } else { row(mut v, i, shown.max) }
         }
     })
     scroll_rows(mut v, shown.max)
@@ -324,8 +324,8 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track,
         cover(mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER, 4.0, false)
         let playing = s.playing_id is .Some(id) && id == track.id
         let credits = ytm.theme.credits_text(track.artists, track.album)
-        ytm.theme.track_row_text(mut v, track.title, credits, playing, if text_w < 40.0 { 40.0 } else { text_w })
-        ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette().text_secondary)
+        ytm.theme.track_row_text(s.sanguine, mut v, track.title, credits, playing, if text_w < 40.0 { 40.0 } else { text_w })
+        ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette(s.sanguine).text_secondary)
         ytm.theme.row_menu_button(mut v, Msg.OpenMenu { track_id: track.id.clone(), x: 620.0, y: 280.0 })
     })
     v.on_click(Msg.PlayAt { list, index: i })
@@ -340,8 +340,8 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, track: ytm.model.Track,
     })
 }
 
-priv fn load_more_row(mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+priv fn load_more_row(sanguine: bool, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette(sanguine)
     v.row(
         "load-more-row",
         ui.Box {

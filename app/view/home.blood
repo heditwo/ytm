@@ -27,8 +27,8 @@ fn home_page(s: AppState, mut v: ui.View<Msg>) {
     })
 }
 
-fn section_title(mut v: ui.View<Msg>, title: str) {
-    ytm.theme.label(mut v, title, ytm.theme.font(18.0, 700u16), ytm.theme.palette().text)
+fn section_title(sanguine: bool, mut v: ui.View<Msg>, title: str) {
+    ytm.theme.heading(mut v, sanguine, title, 18.0, 700u16)
 }
 
 priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
@@ -38,11 +38,11 @@ priv fn shelf(mut v: ui.View<Msg>, s: AppState, ix: u64, inner_w: f32) {
         if item is .Coll(_) { all_tracks = false }
     }
     v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        section_title(mut v, sh.title)
+        section_title(s.sanguine, mut v, sh.title)
         if all_tracks {
             track_shelf(mut v, s, sh, inner_w)
         } else {
-            ytm.theme.card_strip(mut v, |mut v| {
+            ytm.theme.card_strip(s.sanguine, mut v, |mut v| {
                 for j in 0..sh.items.len() {
                     match sh.items[j] {
                         .Song(t) => track_card(mut v, s, j, t),

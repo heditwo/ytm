@@ -1,8 +1,8 @@
 namespace ytm
 
 /// A page that could not load: the reason and a way to try again.
-fn failure_page(mut v: ui.View<Msg>, message: str, part: Part) {
-    let pal = ytm.theme.palette()
+fn failure_page(sanguine: bool, mut v: ui.View<Msg>, message: str, part: Part) {
+    let pal = ytm.theme.palette(sanguine)
     v.col("load-failed", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, align: .Center, justify: .Center, gap: 14.0 }, |mut v| {
         let text_st = v.style(ui.Style { font: ytm.theme.font_aligned(13.0, 400u16, .Center), color: .Some(pal.text_secondary) })
         v.text_box("load-failed-text", message, .Fill, .Hug, text_st)

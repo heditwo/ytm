@@ -1,6 +1,9 @@
 namespace ytm
 
 pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.pact_prefix != 0u64 && (msg is .Nav { .. } | .Back | .FocusSearch | .SeekBy { .. } | .NextTrack | .ToggleMute | .SetVolume { .. }) {
+        s.pact_prefix = 0u64
+    }
     let silent = msg is .Tick
         || msg is .PlayerTick { .. }
         || msg is .Seek { .. }
@@ -17,6 +20,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Nav { page } => on_nav(mut s, page),
         Msg.Back => on_back(mut s),
+        Msg.SettingsKey { ch } => settings_key(mut s, ch),
         Msg.QueryChanged { text } => on_query_changed(mut s, move text),
         Msg.SearchSubmitted => on_search_submitted(mut s),
         Msg.ClearSearch => on_clear_search(mut s),
@@ -201,6 +205,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.UpdateNotifyOnly { version, notes_url } => on_update_notify_only(mut s, move version, move notes_url),
         Msg.PlayerWake | Msg.PlayerSample | Msg.CaptionButton | Msg.MprisWake => (),
     }
+    if s.pact_prefix != 0u64 && !pact_available(s) { s.pact_prefix = 0u64 }
 }
 
 priv fn on_tick(mut s: AppState) {

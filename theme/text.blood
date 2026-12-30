@@ -87,3 +87,18 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
     if lo == 0u64 { return "…" }
     "${clean[0..lo]}…"
 }
+
+pub fn heading<M>(mut v: ui.View<M>, sanguine: bool, text: str, size: f32, weight: u16) {
+    if !sanguine {
+        label(mut v, text, font(size, weight), palette().text)
+        return
+    }
+    let title: str = ""
+    let at = 0u64
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        at += ch.len
+        title.push_char(if ch.c < 128u32 { std.text.Char(std.text.ascii_upper(ch.c.to_u8()).to_u32()) } else { ch.c })
+    }
+    label(mut v, title, ui.Font.sized(size * 1.28, ui.FACE_USER), palette(true).accent)
+}

@@ -13,6 +13,11 @@ priv fn square_card(mut v: ui.View<Msg>, s: AppState, ix: u64, id: str, title: s
     defer v.end(move g)
     v.on_click(move msg)
     cover(mut v, s.images, "cover", url, id, ytm.theme.CARD_COVER, false)
+    if s.sanguine {
+        // Anchor the stain to its card so it scrolls and clips with the artwork.
+        let length = 14.0 + (ytm.theme.fnv1a(id) % 29u64).to_f32()
+        rivulet(mut v, ytm.theme.CARD_COVER + 5.0, ytm.theme.CARD_COVER + 7.0, length, 2.8, 12.0)
+    }
     ytm.theme.card_text(mut v, title, subtitle, ytm.theme.CARD_COVER)
 }
 

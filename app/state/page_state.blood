@@ -43,6 +43,7 @@ pub fn explore_state(s: AppState) -> ytm.views.explore.State {
         return ytm.views.explore.genre_state(g, s.genre_title.clone(), [], s.live && !s.explore_loaded)
     }
     ytm.views.explore.State {
+        sanguine: s.sanguine
         explore: ytm.model.ExplorePage { shelves: s.explore_shelves.clone(), genres: s.explore_genres.clone() }
         loading: !s.explore_loaded
         now_playing: current_track_id(s)
@@ -52,6 +53,7 @@ pub fn explore_state(s: AppState) -> ytm.views.explore.State {
 
 pub fn downloads_state(s: AppState) -> ytm.views.downloads.State {
     ytm.views.downloads.State {
+        sanguine: s.sanguine
         snapshot: s.downloads.clone()
         playing: current_track_id(s)
         offline: s.offline
@@ -61,6 +63,7 @@ pub fn downloads_state(s: AppState) -> ytm.views.downloads.State {
 
 pub fn artist_state(s: AppState) -> ytm.views.artist.State {
     ytm.views.artist.State {
+        sanguine: s.sanguine
         page: s.artist_page.clone()
         failed: s.artist_failed
         playing_id: current_track_id(s)
@@ -81,6 +84,7 @@ pub fn library_state(s: AppState) -> ytm.views.library.State {
         }
     }
     ytm.views.library.State {
+        sanguine: s.sanguine
         library: data
         section: library_section_to_view(s.library_section)
         sort: library_sort_to_view(s.library_sort)
@@ -119,6 +123,7 @@ pub fn settings_state(s: AppState) -> ytm.views.settings.State {
         .Error { message } => .Error { message: message.clone() }
     }
     let state = ytm.views.settings.State {
+        sanguine: s.sanguine
         profile_loading: s.account.profile_loading || s.account.running
         audio_details_open: s.audio_details_open
         has_audio: !s.player_loaded_id.is_empty() && !s.stopped
@@ -157,6 +162,7 @@ pub fn lyrics_state(s: AppState) -> ytm.views.lyrics.State {
         .None => Option.None
     }
     ytm.views.lyrics.State {
+        sanguine: s.sanguine
         track: track
         lyrics: s.lyrics.clone()
         error: if s.lyrics_failed { .Some("Lyrics unavailable") } else { .None }
@@ -174,13 +180,14 @@ pub fn update_banner_state(s: AppState) -> ytm.views.menus.UpdateBannerState {
         .NotifyOnly { version, notes_url } => .NotifyOnly { version: version.clone(), notes_url: notes_url.clone() }
         .Error { message } => .Error { message: message.clone() }
     }
-    ytm.views.menus.UpdateBannerState { status: status }
+    ytm.views.menus.UpdateBannerState { status: status, sanguine: s.sanguine }
 }
 
 pub fn suggestions_state(s: AppState, vw: f32) -> ytm.views.menus.SuggestionsState {
     let placed = s.search_box.w > 0.0
     let left = if placed { s.search_box.x } else if vw > 900.0 { (vw - 421.0) / 2.0 } else { 40.0 }
     ytm.views.menus.SuggestionsState {
+        sanguine: s.sanguine
         query: s.query.clone()
         suggestions: s.search_suggestions.clone()
         open: s.suggestions_open && !s.search_suggestions.is_empty()
@@ -248,6 +255,7 @@ pub fn track_menu_state(s: AppState) -> ytm.views.menus.TrackMenuState {
         }
     }
     ytm.views.menus.TrackMenuState {
+        sanguine: s.sanguine
         open: open
         track: track
         origin: origin

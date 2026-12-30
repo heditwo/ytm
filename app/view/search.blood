@@ -27,14 +27,14 @@ priv fn filter_bar(s: AppState, mut v: ui.View<Msg>) {
             // Wider than all chips, so a narrow window cuts them off instead of squeezing them.
             v.row("search-filter-chips", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }, |mut v| {
                 let filters = all_filters()
-                for i in 0..6u64 { filter_chip(mut v, i, filters[i], s.filter == filters[i]) }
+                for i in 0..6u64 { filter_chip(s.sanguine, mut v, i, filters[i], s.filter == filters[i]) }
             })
         },
     )
 }
 
-priv fn filter_chip(mut v: ui.View<Msg>, ix: u64, filter: SearchFilter, active: bool) {
-    let pal = ytm.theme.palette()
+priv fn filter_chip(sanguine: bool, mut v: ui.View<Msg>, ix: u64, filter: SearchFilter, active: bool) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(if active { pal.text } else { pal.card })
         border_w: 1.0
@@ -77,32 +77,32 @@ priv fn top_results(s: AppState, mut v: ui.View<Msg>, res: ytm.model.SearchResul
             },
             |mut v| {
                 if res.top_result is .Some(top) {
-                    top_section(mut v, "top-result-section", "Top result", |mut v| hero_card(mut v, s, top, inner_w))
+                    top_section(s.sanguine, mut v, "top-result-section", "Top result", |mut v| hero_card(mut v, s, top, inner_w))
                 }
                 if !res.songs.is_empty() {
-                    top_section(mut v, "top-songs-section", "Songs", |mut v| top_songs(mut v, s, res.songs, inner_w - 162.0))
+                    top_section(s.sanguine, mut v, "top-songs-section", "Songs", |mut v| top_songs(mut v, s, res.songs, inner_w - 162.0))
                 }
                 if !res.albums.is_empty() {
-                    top_section(mut v, "top-albums-section", "Albums", |mut v| collection_strip(mut v, s, res.albums))
+                    top_section(s.sanguine, mut v, "top-albums-section", "Albums", |mut v| collection_strip(mut v, s, res.albums))
                 }
                 if !res.artists.is_empty() {
-                    top_section(mut v, "top-artists-section", "Artists", |mut v| {
+                    top_section(s.sanguine, mut v, "top-artists-section", "Artists", |mut v| {
                         clipped_cards(mut v, |mut v| {
                             for i in 0..res.artists.len() { artist_card(mut v, s, i, res.artists[i]) }
                         })
                     })
                 }
                 if !res.playlists.is_empty() {
-                    top_section(mut v, "top-playlists-section", "Community playlists", |mut v| collection_strip(mut v, s, res.playlists))
+                    top_section(s.sanguine, mut v, "top-playlists-section", "Community playlists", |mut v| collection_strip(mut v, s, res.playlists))
                 }
             },
         )
     })
 }
 
-priv fn top_section(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+priv fn top_section(sanguine: bool, mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        section_title(mut v, title)
+        section_title(sanguine, mut v, title)
         body(mut v)
     })
 }
@@ -145,7 +145,7 @@ priv fn collection_hero(kind: str, c: ytm.model.Collection) -> Hero {
 }
 
 priv fn hero_card(mut v: ui.View<Msg>, s: AppState, top: ytm.model.TopResult, max_w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let (hero, open) = hero_of(top)
     let st = v.style(ui.Style {
         bg: .Some(pal.card)
@@ -172,9 +172,9 @@ priv fn hero_card(mut v: ui.View<Msg>, s: AppState, top: ytm.model.TopResult, ma
             if top is .Song(t) && max_w >= 340.0 {
                 v.row("song-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
                     if max_w >= 440.0 {
-                        action_button(mut v, "play", "Play", .Some(.Play), true, Msg.PlayTrackId { id: t.id.clone() })
+                        action_button(s.sanguine, mut v, "play", "Play", .Some(.Play), true, Msg.PlayTrackId { id: t.id.clone() })
                     }
-                    action_button(mut v, "save", "Save to playlist", .None, false, Msg.OpenPlaylistPicker { track_id: t.id.clone() })
+                    action_button(s.sanguine, mut v, "save", "Save to playlist", .None, false, Msg.OpenPlaylistPicker { track_id: t.id.clone() })
                     ytm.theme.row_menu_button(mut v, Msg.OpenTrackMenuId {
                         track_id: t.id.clone(), origin: .List, index: 0u64, collection_id: "", x: 540.0, y: 260.0
                     })
@@ -191,7 +191,7 @@ priv fn track_results(s: AppState, mut v: ui.View<Msg>, tracks: Vec<ytm.model.Tr
     let pad = ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 24.0 }
     if tracks.is_empty() {
         v.col("results-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, pad }, |mut v| {
-            ytm.theme.label(mut v, title, ytm.theme.font(13.0, 400u16), ytm.theme.palette().text_secondary)
+            ytm.theme.label(mut v, title, ytm.theme.font(13.0, 400u16), ytm.theme.palette(s.sanguine).text_secondary)
         })
         return
     }

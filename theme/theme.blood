@@ -18,7 +18,27 @@ pub struct Palette {
     pub knob: ui.Color
 }
 
-pub fn palette() -> Palette {
+priv fn sanguine_palette() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x070204u32, 1.0)
+        card: ui.Color.from_rgb(0x140609u32, 1.0)
+        card_border: ui.Color.from_rgb(0x3D131Bu32, 1.0)
+        text: ui.Color.from_rgb(0xFFF0E6u32, 1.0)
+        text_secondary: ui.Color.from_rgb(0xCEB4AEu32, 1.0)
+        separator: ui.Color.from_rgb(0x46151Cu32, 1.0)
+        control_track: ui.Color.from_rgb(0x461820u32, 1.0)
+        control_off: ui.Color.from_rgb(0x38141Cu32, 1.0)
+        hover: ui.Color.from_rgb(0x41131Du32, 1.0)
+        press: ui.Color.from_rgb(0x5B1922u32, 1.0)
+        active: ui.Color.from_rgb(0x48111Au32, 1.0)
+        switch_off: ui.Color.from_rgb(0x52222Cu32, 1.0)
+        accent: ui.Color.from_rgb(0xFF413Du32, 1.0)
+        knob: ui.Color.from_rgb(0xFFF2E0u32, 1.0)
+    }
+}
+
+pub fn palette(sanguine: bool = false) -> Palette {
+    if sanguine { return sanguine_palette() }
     Palette {
         bg: ui.Color.from_rgb(0x121314u32, 1.0)
         card: ui.Color.from_rgb(0x1C1D20u32, 1.0)
@@ -46,7 +66,12 @@ pub const FACE_BOLD: u8 = ui.FACE_BOLD
 pub const FONT_SANS: str = "builtin:Inter"
 pub const FONT_MONO: str = "builtin:IBM Plex Mono"
 
+pub fn display_family() -> str {
+    if std.os.windows() { "Times New Roman" } else { "Liberation Serif" }
+}
+
 pub fn set_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(ui.FACE_USER, display_family(), 0u8)
     let _ = sh.font(FACE_REG, FONT_SANS, 0u8)
     let _ = sh.font(FACE_MED, FONT_SANS, 1u8)
     let _ = sh.font(FACE_SEMI, FONT_SANS, 2u8)

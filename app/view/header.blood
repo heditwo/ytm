@@ -3,7 +3,7 @@ namespace ytm
 pub const HEADER_H: f32 = 52.0
 
 fn header(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let bar_st = v.style(ui.Style { bg: .Some(pal.bg) })
     v.stack("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, style: bar_st }, |mut v| {
         v.col("header-bar", ui.Box { w: .Fill, h: .Fill }, |mut v| {
@@ -18,7 +18,7 @@ fn header(s: AppState, mut v: ui.View<Msg>) {
                 },
                 |mut v| {
                     header_brand(mut v, s.window_focused)
-                    header_button(mut v, "back", .Back, 18.0, if can_go_back(s) { pal.text } else { pal.text_secondary }, false, Msg.Back)
+                    header_button(s.sanguine, mut v, "back", .Back, 18.0, if can_go_back(s) { pal.text } else { pal.text_secondary }, false, Msg.Back)
                     v.row(
                         "header-center",
                         ui.Box { w: .Fill, h: .Fill, min_w: 0.0, align: .Center, justify: .Center },
@@ -60,8 +60,8 @@ priv fn header_brand(mut v: ui.View<Msg>, focused: bool) {
     })
 }
 
-priv fn header_button(mut v: ui.View<Msg>, key: str, icon: ytm.icons.Icon, icon_size: f32, ink: ui.Color, active: bool, move msg: Msg) {
-    let pal = ytm.theme.palette()
+priv fn header_button(sanguine: bool, mut v: ui.View<Msg>, key: str, icon: ytm.icons.Icon, icon_size: f32, ink: ui.Color, active: bool, move msg: Msg) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(if active { pal.control_off } else { pal.card })
         border_w: 1.0
@@ -80,7 +80,7 @@ priv fn header_button(mut v: ui.View<Msg>, key: str, icon: ytm.icons.Icon, icon_
 }
 
 priv fn header_search(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let st = v.style(ui.Style {
         bg: .Some(pal.card)
         border_w: 1.0
@@ -134,12 +134,12 @@ priv fn header_search(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn header_trailing(s: AppState, mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let small = ytm.theme.font(12.0, 500u16)
     if !s.status.is_empty() && s.status != "Signed out" && s.status != "Signed in" {
         ytm.theme.label(mut v, s.status, small, pal.text_secondary)
     }
-    if s.offline { offline_badge(mut v) }
+    if s.offline { offline_badge(s.sanguine, mut v) }
     update_banner_view(s, mut v)
     if !(s.sleep_mode is .Off) {
         ytm.theme.click_row(
@@ -152,6 +152,7 @@ priv fn header_trailing(s: AppState, mut v: ui.View<Msg>) {
     }
     let on_settings = !has_query(s) && s.page is .Settings
     header_button(
+        s.sanguine,
         mut v,
         "open-settings",
         .Settings,
@@ -160,11 +161,11 @@ priv fn header_trailing(s: AppState, mut v: ui.View<Msg>) {
         on_settings,
         Msg.Nav { page: .Settings },
     )
-    account_button(mut v, s.signed_in)
+    account_button(s.sanguine, mut v, s.signed_in)
 }
 
-priv fn offline_badge(mut v: ui.View<Msg>) {
-    let pal = ytm.theme.palette()
+priv fn offline_badge(sanguine: bool, mut v: ui.View<Msg>) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(pal.control_off)
         border_w: 1.0
@@ -182,8 +183,8 @@ priv fn offline_badge(mut v: ui.View<Msg>) {
     )
 }
 
-priv fn account_button(mut v: ui.View<Msg>, signed_in: bool) {
-    let pal = ytm.theme.palette()
+priv fn account_button(sanguine: bool, mut v: ui.View<Msg>, signed_in: bool) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(if signed_in { ui.Color.clear() } else { pal.text })
         border_w: 1.0

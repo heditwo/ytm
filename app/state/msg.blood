@@ -3,6 +3,7 @@ namespace ytm
 pub enum Msg {
     Nav { page: Page }
     Back
+    SettingsKey { ch: u8 }
     QueryChanged { text: str }
     SearchSubmitted
     ClearSearch

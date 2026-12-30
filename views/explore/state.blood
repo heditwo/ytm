@@ -10,6 +10,7 @@ pub struct GenreView {
 
 @derive(Eq)
 pub struct State {
+    pub sanguine: bool = false
     pub explore: ytm.model.ExplorePage = ytm.model.ExplorePage {}
     pub genre: Option<GenreView> = .None
     pub loading: bool = false

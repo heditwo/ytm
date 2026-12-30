@@ -204,6 +204,7 @@ fn search_input_id() -> ui.Id {
 fn note_focus(mut s: AppState, focused: ui.Id) -> bool {
     let search = focused == search_input_id()
     if search == s.query_focused { return false }
+    s.pact_prefix = 0u64
     s.query_focused = search
     if search { request_suggestions(mut s) } else { s.suggestions_open = false }
     s.ui_rev += 1u64

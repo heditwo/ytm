@@ -4,7 +4,7 @@ const SIDEBAR_W: f32 = 224.0
 const RIGHT_PANEL_W: f32 = 340.0
 
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
-    let root_st = v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) })
+    let root_st = v.style(ui.Style { bg: .Some(ytm.theme.palette(s.sanguine).bg) })
     let rev = s.ui_rev
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
         v.col("base", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
@@ -20,6 +20,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             })
             player_bar(s, mut v)
         })
+        if s.sanguine { sanguine_glass(s, mut v) }
         overlays(s, mut v)
         shortcuts(s, mut v)
     })
@@ -27,7 +28,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
 
 priv fn content(s: AppState, mut v: ui.View<Msg>) {
     if shown_part(s) is .Some(part) && load_error(s, part) is .Some(message) {
-        failure_page(mut v, message, part)
+        failure_page(s.sanguine, mut v, message, part)
         return
     }
     if has_query(s) {

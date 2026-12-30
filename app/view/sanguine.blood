@@ -1,0 +1,95 @@
+namespace ytm
+
+priv fn wet_mark(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - w * 0.5, y, w, h), fill: ink, radius: std.f32.min(w, h) * 0.5 })
+}
+
+priv fn smooth_step(x: f32) -> f32 {
+    let z = std.f32.clamp(x, 0.0, 1.0)
+    z * z * (3.0 - 2.0 * z)
+}
+
+/// Surface tension holds the front between surges. The stain behind it stays in place.
+priv fn trail_progress(seconds: f32, phase: f32) -> f32 {
+    let t = seconds - phase
+    0.12 + 0.32 * smooth_step(t / 1.6) + 0.24 * smooth_step((t - 2.1) / 0.9)
+        + 0.23 * smooth_step((t - 4.0) / 1.4) + 0.09 * smooth_step((t - 6.0) / 2.0)
+}
+
+fn rivulet(mut v: ui.View<Msg>, x: f32, y: f32, length: f32, width: f32, seconds: f32) {
+    let seed = x * 0.37 + y * 0.19
+    let phase = 1.1 + std.f32.sin(seed)
+    let front = length * trail_progress(seconds, phase)
+    // Fresh blood follows an existing trail without moving the dry edges back up.
+    let cycle = 6.0 + phase
+    let lap = (seconds + phase) / cycle
+    let wave = length * (lap - std.f32.floor(lap)) * 1.6
+    let stain = ui.Color.from_rgb(0x84080Eu32, 0.90)
+    let thick = ui.Color.from_rgb(0x440307u32, 0.97)
+    let rim = ui.Color.from_rgb(0xDF4238u32, 0.45)
+    wet_mark(mut v, x, y - 1.0, width * 7.0, 2.2, thick)
+    wet_mark(mut v, x, y, width * 3.8, 3.1, stain)
+    // Bound the number of paint commands on very tall displays.
+    let step = std.f32.max(3.5, length / 96.0)
+    let at = 0.0
+    let cx = x
+    while at < front {
+        let bend = std.f32.sin(seed + at * 0.082) + 0.34 * std.f32.sin(at * 0.33 + seed)
+        cx = x + bend * std.f32.min(1.0, width * 0.27)
+        let w = width * (0.82 + 0.13 * std.f32.sin(at * 0.23 + seed) + 0.67 / (1.0 + at))
+        let h = std.f32.min(step, front - at)
+        wet_mark(mut v, cx, y + at, w, h + 1.7, stain)
+        wet_mark(mut v, cx + w * 0.08, y + at, w * 0.61, h + 1.7, thick)
+        if bend > 0.45 { wet_mark(mut v, cx - w * 0.35, y + at, 0.55, h, rim) }
+        let fresh = 1.0 - std.f32.abs(at - wave) / 18.0
+        if seconds > 9.0 && fresh > 0.0 {
+            wet_mark(mut v, cx, y + at, w * 0.8, h + 1.0, ui.Color.from_rgb(0xAD1018u32, fresh * 0.65))
+        }
+        at += step
+    }
+    wet_mark(mut v, cx, y + front - width, width, width * 1.5, thick)
+    wet_mark(mut v, cx - width * 0.24, y + front, width * 0.18, width * 0.32, ui.Color.from_rgb(0xFFB69Au32, 0.58))
+}
+
+/// Only drops on a free edge detach and accelerate.
+priv fn falling_drop(mut v: ui.View<Msg>, x: f32, y: f32, ms: u64, period: u64) {
+    let age = (ms % period).to_f32() * 0.001
+    let dt = age - 2.0
+    let r = 2.5 * smooth_step(age * 0.5)
+    if r <= 0.0 { return }
+    let offset = if dt > 0.0 { 65.0 * dt + 3900.0 * dt * dt } else { 0.0 }
+    if offset + y >= v.vp().h { return }
+    wet_mark(mut v, x, y + offset, r * 1.7, r * 2.1, ui.Color.from_rgb(0x850910u32, 0.96))
+    wet_mark(mut v, x - r * 0.42, y + offset + 1.0, r * 0.26, r * 0.6, ui.Color.from_rgb(0xFFA991u32, 0.72))
+}
+
+fn sanguine_glass(s: AppState, mut v: ui.View<Msg>) {
+    let ms = if s.now_ms >= s.sanguine_start_ms { s.now_ms - s.sanguine_start_ms } else { 0u64 }
+    let seconds = ms.to_f32() * 0.001
+    let size = v.vp()
+    let panel = size.w - RIGHT_PANEL_W
+    let bottom = size.h - 84.0
+    if bottom <= HEADER_H || size.w < SIDEBAR_W { return }
+    let room = bottom - HEADER_H
+    v.stack("sanguine", ui.Box.fill(), |mut v| {
+        for i in 0u64..9u64 {
+            let radius = 24.0 + 2.5 * i.to_f32()
+            wet_mark(mut v, size.w * 0.5, bottom + 28.0 - radius, 2.0 * radius, 2.0 * radius, ui.Color.from_rgb(0xDA0019u32, 0.009))
+        }
+        rivulet(mut v, 6.0, HEADER_H, room * 0.42, 3.1, seconds)
+        rivulet(mut v, SIDEBAR_W - 20.0, HEADER_H, room * 0.14, 2.3, seconds)
+        rivulet(mut v, SIDEBAR_W - 5.0, HEADER_H, room * 0.61, 5.4, seconds)
+        rivulet(mut v, SIDEBAR_W + 3.0, HEADER_H, room * 0.21, 1.6, seconds)
+        if panel > SIDEBAR_W + 100.0 {
+            rivulet(mut v, panel - 11.0, HEADER_H, room * 0.53, 4.3, seconds)
+            rivulet(mut v, panel - 21.0, HEADER_H, room * 0.12, 1.8, seconds)
+            falling_drop(mut v, panel - 30.0, HEADER_H, ms, 11371u64)
+            }
+        rivulet(mut v, size.w - 7.0, HEADER_H, room * 0.62, 4.2, seconds)
+        rivulet(mut v, size.w - 16.0, HEADER_H, room * 0.18, 1.9, seconds)
+        rivulet(mut v, size.w * 0.39, bottom, 76.0, 2.5, seconds)
+        rivulet(mut v, size.w * 0.69, bottom, 55.0, 2.9, seconds)
+        falling_drop(mut v, SIDEBAR_W + 12.0, HEADER_H, ms + 3174u64, 8399u64)
+    })
+    v.decorative()
+}

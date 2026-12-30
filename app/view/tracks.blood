@@ -13,7 +13,7 @@ fn track_row(
     collection_id: str,
     list: ScrollList,
 ) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let playing = s.playback.index() is .Some(at) && s.playback.queue[at].id == track.id
     let row = ytm.theme.track_row_box(mut v)
     v.row_ix(ix, row, |mut v| {

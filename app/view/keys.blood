@@ -14,9 +14,20 @@ pub fn shortcuts(s: AppState, mut v: ui.View<Msg>) {
     v.key(char_key('q'), ui.Mods { cmd: true }, Msg.QuitApp)
     v.key(char_key('q'), ui.Mods { ctrl: true }, Msg.QuitApp)
     if s.query_focused || !s.dialog_open.is_empty() { return }
-    v.key(.Space, ui.Mods {}, Msg.TogglePause)
+    if pact_available(s) {
+        // Match in the reducer: a batch of keys can arrive before the next draw.
+        v.key(.Backspace, ui.Mods {}, Msg.SettingsKey { ch: 0u8 })
+        for code in 32u64..127u64 {
+            let ch = code.to_u8()
+            if ch == '/' || ch == '+' || ch == '=' || ch == '-' || ch == 'n' || ch == 'm' { continue }
+            let key = if ch == ' ' { ui.KeyIn.Space } else { char_key(ch) }
+            v.key(key, ui.Mods {}, Msg.SettingsKey { ch })
+        }
+    } else {
+        v.key(.Space, ui.Mods {}, Msg.TogglePause)
+        v.key(char_key('p'), ui.Mods {}, Msg.PrevTrack)
+    }
     v.key(char_key('n'), ui.Mods {}, Msg.NextTrack)
-    v.key(char_key('p'), ui.Mods {}, Msg.PrevTrack)
     v.key(char_key('m'), ui.Mods {}, Msg.ToggleMute)
     v.key(.Right, ui.Mods {}, Msg.SeekBy { delta: SEEK_STEP })
     v.key(.Left, ui.Mods {}, Msg.SeekBy { delta: -SEEK_STEP })

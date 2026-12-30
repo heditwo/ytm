@@ -149,8 +149,8 @@ priv fn separator_row(mut v: ui.View<TrackMenuMsg>, key: str) {
     })
 }
 
-priv fn item_row(mut v: ui.View<TrackMenuMsg>, key: str, label: str, active: bool, submenu: bool, move msg: TrackMenuMsg) {
-    let pal = ytm.theme.palette()
+priv fn item_row(sanguine: bool, mut v: ui.View<TrackMenuMsg>, key: str, label: str, active: bool, submenu: bool, move msg: TrackMenuMsg) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         bg: .Some(if active { pal.control_off } else { ui.Color.clear() })
         hover_bg: .Some(pal.hover)
@@ -176,8 +176,8 @@ priv fn item_row(mut v: ui.View<TrackMenuMsg>, key: str, label: str, active: boo
     }
 }
 
-priv fn panel(mut v: ui.View<TrackMenuMsg>, key: str, place: Placement, size: (f32, f32), rows: |mut ui.View<TrackMenuMsg>| -> ()) {
-    let pal = ytm.theme.palette()
+priv fn panel(sanguine: bool, mut v: ui.View<TrackMenuMsg>, key: str, place: Placement, size: (f32, f32), rows: |mut ui.View<TrackMenuMsg>| -> ()) {
+    let pal = ytm.theme.palette(sanguine)
     let st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -218,12 +218,12 @@ pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport
         v.key(.Left, ui.Mods {}, .Left)
         v.key(.Right, ui.Mods {}, .Right)
         if s.picker_only { return }
-        panel(mut v, "track-menu", place, (w, h), |mut v| {
+        panel(s.sanguine, mut v, "track-menu", place, (w, h), |mut v| {
             for i in 0..rows.len() {
                 match rows[i] {
                     .Separator => separator_row(mut v, "track-menu-sep-$i")
                     .Item { action, label } => {
-                        item_row(mut v, "track-menu-row-$i", label, s.highlighted == .Some(i), action is .AddToPlaylist, .Activate { action })
+                        item_row(s.sanguine, mut v, "track-menu-row-$i", label, s.highlighted == .Some(i), action is .AddToPlaylist, .Activate { action })
                     }
                 }
             }
@@ -239,9 +239,9 @@ pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport
         place_submenu(place.x, place.y + MENU_PAD + submenu_row_top(rows), w, sub_w, sub_h, vw, vh, MENU_MARGIN)
     }
     v.stack("submenu-layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }, |mut v| {
-        panel(mut v, "track-submenu", sub_place, (sub_w, sub_h), |mut v| {
+        panel(s.sanguine, mut v, "track-submenu", sub_place, (sub_w, sub_h), |mut v| {
             if s.loading {
-                ytm.theme.label(mut v, "Loading playlists…", menu_font(), ytm.theme.palette().text_secondary)
+                ytm.theme.label(mut v, "Loading playlists…", menu_font(), ytm.theme.palette(s.sanguine).text_secondary)
                 return
             }
             v.scroll("playlist-scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
@@ -250,8 +250,8 @@ pub fn track_menu_view(s: TrackMenuState, mut v: ui.View<TrackMenuMsg>, viewport
                         let active = s.submenu_highlighted == .Some(i)
                         match sub_rows[i] {
                             .Separator => separator_row(mut v, "track-submenu-sep-$i")
-                            .Playlist { index, title } => item_row(mut v, "track-submenu-row-$i", title, active, false, .ChoosePlaylist { index })
-                            .NewPlaylist => item_row(mut v, "track-submenu-row-$i", NEW_PLAYLIST, active, false, .NewPlaylist)
+                            .Playlist { index, title } => item_row(s.sanguine, mut v, "track-submenu-row-$i", title, active, false, .ChoosePlaylist { index })
+                            .NewPlaylist => item_row(s.sanguine, mut v, "track-submenu-row-$i", NEW_PLAYLIST, active, false, .NewPlaylist)
                         }
                     }
                 })

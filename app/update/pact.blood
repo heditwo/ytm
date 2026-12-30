@@ -1,0 +1,27 @@
+namespace ytm
+
+priv const PACT: str = "blood pact"
+
+fn pact_available(s: AppState) -> bool {
+    s.page is .Settings && !has_query(s) && !s.query_focused && s.dialog_open.is_empty() && s.menu is .None
+}
+
+fn settings_key(mut s: AppState, ch: u8) {
+    if !pact_available(s) { return }
+    // A forgotten partial phrase must not suppress the next playback shortcut.
+    if s.now_ms > s.pact_last_ms + 4000u64 { s.pact_prefix = 0u64 }
+    if ch != PACT.byte(s.pact_prefix) {
+        s.pact_prefix = 0u64
+        if ch == ' ' { on_toggle_pause(mut s) }
+        if ch == 'p' { on_prev_track(mut s) }
+        if ch != PACT.byte(0u64) { return }
+    }
+    s.pact_last_ms = s.now_ms
+    s.pact_prefix += 1u64
+    if s.pact_prefix == PACT.len() {
+        s.pact_prefix = 0u64
+        s.sanguine = !s.sanguine
+        s.sanguine_start_ms = s.now_ms
+        s.settings_dirty = true
+    }
+}

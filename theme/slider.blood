@@ -1,7 +1,7 @@
 namespace ytm.theme
 
 /// How a slider at `ratio` looks. It takes no input: put it over the control that does.
-pub fn slider_visual<Msg>(mut v: ui.View<Msg>, ratio: f32, width: f32, knob: f32, track: ui.Color, knob_style: ui.StyleId) {
+pub fn slider_visual<Msg>(sanguine: bool, mut v: ui.View<Msg>, ratio: f32, width: f32, knob: f32, track: ui.Color, knob_style: ui.StyleId) {
     let travel = width - knob
     let knob_x = travel * ratio
     let fill_w = if ratio > 0.0 { knob_x + knob * 0.5 } else { 0.0 }
@@ -11,7 +11,7 @@ pub fn slider_visual<Msg>(mut v: ui.View<Msg>, ratio: f32, width: f32, knob: f32
             let track_st = v.style(ui.Style { bg: .Some(track), corners: .Capsule, clip_children: true })
             v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track_st }, |mut v| {
                 let fill_st = v.style(ui.Style {
-                    bg: .Some(palette().accent)
+                    bg: .Some(palette(sanguine).accent)
                     corners: .Capsule
                     opacity: if ratio > 0.0 { 1.0 } else { 0.0 }
                 })

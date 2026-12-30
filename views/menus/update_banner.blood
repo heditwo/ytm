@@ -11,6 +11,7 @@ pub enum UpdateStatus {
 }
 
 pub struct UpdateBannerState {
+    pub sanguine: bool = false
     pub status: UpdateStatus = .Idle
 }
 
@@ -85,7 +86,7 @@ pub fn update_banner_render<Msg>(s: UpdateBannerState, mut v: ui.View<Msg>, move
         .Some(text) => text,
         .None => return,
     }
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let ink = banner_ink(s.status, pal)
     let fill = banner_fill(s.status, pal)
     let border = banner_border(s.status, pal)

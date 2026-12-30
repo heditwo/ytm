@@ -10,6 +10,7 @@ pub enum Sort { Recent, Name }
 pub enum ListKind { Songs, Uploads, Liked }
 
 pub struct State {
+    pub sanguine: bool = false
     pub library: ytm.model.LibraryData = ytm.model.LibraryData {}
     pub section: Section = .Playlists
     pub sort: Sort = .Recent

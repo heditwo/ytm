@@ -68,6 +68,7 @@ pub fn font_set() -> ui.app.FontSet {
     fs.add(theme.FACE_MED, theme.FONT_SANS, 1u8)
     fs.add(theme.FACE_SEMI, theme.FONT_SANS, 2u8)
     fs.add(theme.FACE_BOLD, theme.FONT_SANS, 3u8)
+    fs.add(ui.FACE_USER, theme.display_family(), 0u8)
     fs.add(ui.FACE_MONO, theme.FONT_MONO, 0u8)
     fs
 }

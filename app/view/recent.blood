@@ -6,7 +6,7 @@ fn recent_page(s: AppState, mut v: ui.View<Msg>) {
         v.row(
             "page-heading",
             ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 8.0 } },
-            |mut v| ytm.theme.fitted_label(mut v, "Recently played", ytm.theme.font(22.0, 700u16), ytm.theme.palette().text, w),
+            |mut v| ytm.theme.fitted_label(mut v, "Recently played", ytm.theme.font(22.0, 700u16), ytm.theme.palette(s.sanguine).text, w),
         )
         if s.browse_tracks.is_empty() {
             ytm.theme.hint(mut v, "empty", if s.live && !s.recent_loaded { "Loading…" } else { "Nothing played yet" })

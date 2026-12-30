@@ -20,7 +20,7 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
                 hint(mut v, "No lyrics")
                 return
             }
-            lines(mut v, lyrics, s.position_ms)
+            lines(s.sanguine, mut v, lyrics, s.position_ms)
             if !lyrics.source.is_empty() { footer(mut v, lyrics.source, w) }
         } else {
             hint(mut v, if s.error is .Some(_) { "Lyrics unavailable" } else { "Loading lyrics…" })
@@ -34,11 +34,11 @@ priv fn hint(mut v: ui.View<Msg>, message: str) {
     })
 }
 
-priv fn lines(mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, position_ms: u32) {
-    let pal = ytm.theme.palette()
+priv fn lines(sanguine: bool, mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, position_ms: u32) {
+    let pal = ytm.theme.palette(sanguine)
     let synced_font = ytm.theme.font(16.0, 600u16)
     let styles = Styles {
-        active: v.style(ui.Style { font: synced_font, color: .Some(pal.text), opacity: 1.0, animate: true })
+        active: v.style(ui.Style { font: synced_font, color: .Some(if sanguine { pal.accent } else { pal.text }), opacity: 1.0, animate: true })
         inactive: v.style(ui.Style { font: synced_font, color: .Some(pal.text), opacity: 0.42, animate: true })
         plain: v.style(ui.Style { font: ytm.theme.font(15.0, 500u16), color: .Some(pal.text), opacity: 0.86 })
         row: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(pal.hover), radius: 6.0, animate: true })
@@ -54,7 +54,7 @@ priv fn lines(mut v: ui.View<Msg>, lyrics: ytm.model.Lyrics, position_ms: u32) {
             for i in 0..count {
                 let line = lyrics.lines[i]
                 let is_active = active == .Some(i)
-                v.memo_prefixed("lyric-line", i, line_stamp(line.text, line.start_ms, is_active, lyrics.synced), |mut v| {
+                v.memo_prefixed("lyric-line", i, line_stamp(line.text, line.start_ms, is_active, lyrics.synced) ^ if sanguine { 1u64 } else { 0u64 }, |mut v| {
                     lyric_line(mut v, i, line.text, is_active, lyrics.synced, styles)
                 })
             }

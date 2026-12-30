@@ -12,20 +12,20 @@ pub fn view(s: State, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn page_box(mut v: ui.View<Msg>) -> ui.Box {
-    ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: v.style(ui.Style { bg: .Some(ytm.theme.palette().bg) }) }
+priv fn page_box(sanguine: bool, mut v: ui.View<Msg>) -> ui.Box {
+    ui.Box { w: .Fill, h: .Fill, min_h: 0.0, style: v.style(ui.Style { bg: .Some(ytm.theme.palette(sanguine).bg) }) }
 }
 
-priv fn page_title(mut v: ui.View<Msg>, text: str) {
-    ytm.theme.label(mut v, text, ytm.theme.font(22.0, 700u16), ytm.theme.palette().text)
+priv fn page_title(sanguine: bool, mut v: ui.View<Msg>, text: str) {
+    ytm.theme.heading(mut v, sanguine, text, 22.0, 700u16)
 }
 
-priv fn section_title(mut v: ui.View<Msg>, text: str) {
-    ytm.theme.label(mut v, text, ytm.theme.font(18.0, 650u16), ytm.theme.palette().text)
+priv fn section_title(sanguine: bool, mut v: ui.View<Msg>, text: str) {
+    ytm.theme.heading(mut v, sanguine, text, 18.0, 650u16)
 }
 
-priv fn scrolled_page(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
-    let page = page_box(mut v)
+priv fn scrolled_page(sanguine: bool, mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let page = page_box(sanguine, mut v)
     v.col(key, page, |mut v| {
         v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
             v.col(
@@ -47,9 +47,9 @@ priv fn explore_page(mut v: ui.View<Msg>, s: State, inner_w: f32) {
         ytm.theme.hint(mut v, "explore-empty", if s.loading { "Loading…" } else { "Nothing here yet" })
         return
     }
-    scrolled_page(mut v, "explore-page", |mut v| {
-        page_title(mut v, "Explore")
-        if !s.explore.genres.is_empty() { genres_section(mut v, s.explore.genres) }
+    scrolled_page(s.sanguine, mut v, "explore-page", |mut v| {
+        page_title(s.sanguine, mut v, "Explore")
+        if !s.explore.genres.is_empty() { genres_section(s.sanguine, mut v, s.explore.genres) }
         for i in 0..s.explore.shelves.len() { shelf_view(mut v, s, s.explore.shelves[i], i, inner_w) }
     })
 }
@@ -57,27 +57,27 @@ priv fn explore_page(mut v: ui.View<Msg>, s: State, inner_w: f32) {
 priv fn genre_page(mut v: ui.View<Msg>, s: State, g: GenreView, inner_w: f32) {
     let title = if g.title.is_empty() { g.genre.name.clone() } else { g.title.clone() }
     if g.shelves.is_empty() {
-        let page = page_box(mut v)
+        let page = page_box(s.sanguine, mut v)
         v.col("genre-page", page, |mut v| {
             v.col(
                 "genre-header",
                 ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 0.0 } },
-                |mut v| page_title(mut v, title),
+                |mut v| page_title(s.sanguine, mut v, title),
             )
             ytm.theme.hint(mut v, "genre-empty", if g.loading { "Loading…" } else { "Nothing here yet" })
         })
         return
     }
-    scrolled_page(mut v, "genre-root", |mut v| {
-        page_title(mut v, title)
+    scrolled_page(s.sanguine, mut v, "genre-root", |mut v| {
+        page_title(s.sanguine, mut v, title)
         for i in 0..g.shelves.len() { shelf_view(mut v, s, g.shelves[i], i, inner_w) }
     })
 }
 
-priv fn genres_section(mut v: ui.View<Msg>, genres: Vec<ytm.model.Genre>) {
+priv fn genres_section(sanguine: bool, mut v: ui.View<Msg>, genres: Vec<ytm.model.Genre>) {
     let clip_st = v.style(ui.Style { clip_children: true })
     v.col("genres-section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        section_title(mut v, "Moods & genres")
+        section_title(sanguine, mut v, "Moods & genres")
         v.col(
             "genres-clip",
             ui.Box { w: .Fill, h: .Fixed { pt: CHIP_HEIGHT }, style: clip_st },
@@ -157,7 +157,7 @@ priv fn shelf_view(
 ) {
     let all_tracks = is_all_tracks(sh)
     v.col("shelf/$index", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        section_title(mut v, sh.title)
+        section_title(s.sanguine, mut v, sh.title)
         if all_tracks {
             track_shelf(mut v, s, sh, inner_w)
         } else {
@@ -191,13 +191,13 @@ priv fn track_row(mut v: ui.View<Msg>, s: State, track: ytm.model.Track, ix: u64
     defer v.end(move g)
     v.on_click(Msg.PlayTrack { id: track.id.clone() })
     cover(mut v, s.images, track.cover, track.id, ytm.theme.TRACK_ROW_COVER)
-    ytm.theme.track_row_text(mut v, track.title, track.artists, s.now_playing is .Some(id) && id == track.id, text_w)
-    ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette().text_secondary)
+    ytm.theme.track_row_text(s.sanguine, mut v, track.title, track.artists, s.now_playing is .Some(id) && id == track.id, text_w)
+    ytm.theme.label(mut v, duration, duration_font, ytm.theme.palette(s.sanguine).text_secondary)
     v.spacer("track-menu-space", .Fixed { pt: 28.0 }, .Fixed { pt: 1.0 })
 }
 
 priv fn card_shelf(mut v: ui.View<Msg>, s: State, sh: ytm.model.Shelf) {
-    ytm.theme.card_strip(mut v, |mut v| {
+    ytm.theme.card_strip(s.sanguine, mut v, |mut v| {
         for i in 0..sh.items.len() {
             match sh.items[i] {
                 .Coll(c) => card(mut v, s, i, c.id, c.title, c.subtitle, c.cover, Msg.OpenCollection { id: c.id.clone() }),

@@ -7,7 +7,7 @@ priv const SEEK_TIP_W: f32 = 48.0
 
 /// The elapsed time, the bar and the length of the track. The bar lifts while the pointer is on it.
 fn seek_bar(s: AppState, mut v: ui.View<Msg>, bar_w: f32) {
-    let pal = ytm.theme.palette()
+    let pal = ytm.theme.palette(s.sanguine)
     let duration = s.playback.duration
     let elapsed_text = if s.playback.index() is .None { "" } else { ytm.theme.duration_text(s.playback.elapsed.to_u32()) }
     let total_text = if duration > 0.0 { ytm.theme.duration_text(duration.to_u32()) } else { "" }
@@ -44,7 +44,7 @@ fn seek_bar(s: AppState, mut v: ui.View<Msg>, bar_w: f32) {
                     fill: pal.text
                     radius: 6.0
                 })
-                seek_tip(mut v, bar_w, hover_at, ytm.theme.duration_text((hover_at * duration).to_u32()))
+                seek_tip(s.sanguine, mut v, bar_w, hover_at, ytm.theme.duration_text((hover_at * duration).to_u32()))
             }
             let later = if s.playback.elapsed + 5.0 > duration { duration } else { s.playback.elapsed + 5.0 }
             v.button_box("action", "Seek", .Fill, .Fill, ytm.theme.slider_action_style(mut v), Msg.Seek { seconds: later })
@@ -66,8 +66,8 @@ priv fn seek_track(mut v: ui.View<Msg>, w: f32, lifted: bool, fill: ui.Color) {
 }
 
 /// The time under the pointer, above the bar.
-priv fn seek_tip(mut v: ui.View<Msg>, bar_w: f32, hover_at: f32, text: str) {
-    let pal = ytm.theme.palette()
+priv fn seek_tip(sanguine: bool, mut v: ui.View<Msg>, bar_w: f32, hover_at: f32, text: str) {
+    let pal = ytm.theme.palette(sanguine)
     let left = SEEK_LEFT + hover_at * bar_w - SEEK_TIP_W / 2.0
     let last = bar_w + SEEK_SIDES - SEEK_TIP_W
     let x = if left < 0.0 { 0.0 } else if left > last { last } else { left }

@@ -136,6 +136,7 @@ priv fn sync_focus(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) need
 priv fn sync_titlebar(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) needs { Titlebar, ui.WindowHost } {
     let .Some(info) = r.window(ui.app.MAIN) else { return }
     if info.focused != s.window_focused || info.scale != s.window_scale {
+        if !info.focused { s.pact_prefix = 0u64 }
         s.window_focused = info.focused
         s.window_scale = info.scale
         redraw(mut r, mut s)

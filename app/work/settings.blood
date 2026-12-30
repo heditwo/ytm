@@ -43,6 +43,7 @@ pub struct Settings {
     pub normalize_volume: bool = true
     /// Report plays to YouTube, so the phone's YouTube Music history shows them.
     pub report_history: bool = true
+    pub sanguine: bool = false
     /// Discord Rich Presence.
     pub discord_presence: bool = true
     /// Audio cache cap in bytes.
@@ -67,6 +68,7 @@ fn normalize_settings(settings: Settings) -> Settings {
         crossfade_seconds: clamp_crossfade(settings.crossfade_seconds),
         normalize_volume: settings.normalize_volume,
         report_history: settings.report_history,
+        sanguine: settings.sanguine,
         discord_presence: settings.discord_presence,
         audio_cache_limit_bytes: clamp_audio_cache_limit(settings.audio_cache_limit_bytes),
         auto_update: settings.auto_update,
@@ -125,6 +127,8 @@ fn apply_loaded_settings(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
     s.normalize_volume = settings.normalize_volume
     s.audio_quality = ytm.player.audio_quality_from_name(settings.audio_quality)
     s.report_history = settings.report_history
+    s.sanguine = settings.sanguine
+    s.sanguine_start_ms = s.now_ms
     s.discord_presence = settings.discord_presence
     s.auto_update = settings.auto_update
     s.cache_limit_bytes = settings.audio_cache_limit_bytes
@@ -143,6 +147,7 @@ fn persist_settings(s: AppState) -> bool needs { std.sys.Env, std.sys.Fs } {
         crossfade_seconds: s.playback.crossfade_seconds.to_f64()
         normalize_volume: s.normalize_volume
         report_history: s.report_history
+        sanguine: s.sanguine
         discord_presence: s.discord_presence
         audio_cache_limit_bytes: s.cache_limit_bytes
         auto_update: s.auto_update

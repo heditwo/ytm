@@ -15,8 +15,8 @@ pub fn track_row_box<Msg>(mut v: ui.View<Msg>) -> ui.Box {
 }
 
 /// Title and credits of a track, cut to `w` points. The playing track has an accent title.
-pub fn track_row_text<Msg>(mut v: ui.View<Msg>, title: str, credits: str, playing: bool, w: f32) {
-    let pal = palette()
+pub fn track_row_text<Msg>(sanguine: bool, mut v: ui.View<Msg>, title: str, credits: str, playing: bool, w: f32) {
+    let pal = palette(sanguine)
     v.col("info", ui.Box { w: .Fill, h: .Hug, min_w: 0.0, gap: 2.0 }, |mut v| {
         fitted_label(mut v, title, font(13.0, 400u16), if playing { pal.accent } else { pal.text }, w)
         fitted_label(mut v, credits, font(12.0, 500u16), pal.text_secondary, w)

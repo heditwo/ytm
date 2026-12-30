@@ -43,19 +43,19 @@ pub fn card_text_centered<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, w
 }
 
 /// A row of cards that scrolls sideways and fades out at the right edge.
-pub fn card_strip<Msg>(mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
+pub fn card_strip<Msg>(sanguine: bool, mut v: ui.View<Msg>, cards: |mut ui.View<Msg>| -> ()) {
     v.stack("strip", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
         v.scroll_x("scroll", ui.Box { w: .Fill, h: .Fixed { pt: CARD_H } }, |mut v| {
             v.row("cards", ui.Box { w: .Hug, h: .Fixed { pt: CARD_H }, gap: CARD_GAP }, |mut v| cards(mut v))
         })
-        edge_fade(mut v)
+        edge_fade(sanguine, mut v)
     })
 }
 
 /// Fades the right edge of the strip under it into the page.
-priv fn edge_fade<Msg>(mut v: ui.View<Msg>) {
+priv fn edge_fade<Msg>(sanguine: bool, mut v: ui.View<Msg>) {
     v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
-        let bg = palette().bg
+        let bg = palette(sanguine).bg
         let fade = v.style(ui.Style {
             gradient: .Some(ui.Gradient { from: bg.with_alpha(0.0), to: bg, vertical: false })
         })

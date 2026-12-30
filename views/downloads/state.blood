@@ -2,6 +2,7 @@ namespace ytm.views.downloads
 
 @derive(Eq)
 pub struct State {
+    pub sanguine: bool = false
     pub snapshot: ytm.model.DownloadsSnapshot
     pub playing: Option<str> = .None
     pub offline: bool = false

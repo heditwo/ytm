@@ -183,3 +183,43 @@ test "player title, featured artist and album open details without changing play
         assert st.playback.current is .Some(2u64) && !st.playback.paused
     }
 }
+
+
+test "Sanguine keeps player controls clickable and lets search take the phrase" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(1120.0, 740.0, "pact", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+        assert sh.is_open()
+        defer sh.close()
+        theme.set_fonts(mut sh)
+        let st = fixtures.home_scene()
+        let sc = ui.Scene.new<Msg>(1120.0, 740.0)
+        present_menu(st, mut sc, mut sh)
+        click(mut st, mut sc, 124.0, 612.0)
+        assert st.page is .Settings
+        present_menu(st, mut sc, mut sh)
+        for i in 0u64.."blood pact".len() {
+            let ch = "blood pact".byte(i).to_i32()
+            let ev = if ch == 32i32 {
+                ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: ch, b: 0i32, t_ns: i + 1u64 }
+            } else {
+                ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0i32, b: ch, t_ns: i + 1u64 }
+            }
+            let _ = ui.engine.route_event_dispatch_with(sh, ev, mut sc, mut st, |s, mut v| draw(s, mut v), |mut s, move msg, move sink| {
+                let cmds = move sink
+                on(mut s, move msg, mut cmds)
+                cmds
+            })
+        }
+        assert st.sanguine && !st.playback.paused && st.playback.elapsed == 89.0
+        st.now_ms = 7200u64
+        present_menu(st, mut sc, mut sh)
+        click(mut st, mut sc, 560.0, 684.0)
+        assert st.playback.paused
+        click(mut st, mut sc, 500.0, 26.0)
+        let _ = note_focus(mut st, sc.focused())
+        assert st.query_focused
+        present_menu(st, mut sc, mut sh)
+        send_input(mut st, mut sc, .Commit { text: "blood pact" })
+        assert st.query == "blood pact" && st.sanguine
+    }
+}
